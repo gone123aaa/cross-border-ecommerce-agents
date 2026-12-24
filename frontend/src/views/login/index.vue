@@ -33,6 +33,9 @@
               <li>风险分级 · 按货值自动路由审批</li>
               <li>采购执行 · 幂等下单与动作审计</li>
             </ul>
+            <router-link to="/portal" class="brand-portal-link">
+              了解平台 →
+            </router-link>
           </div>
         </div>
       </section>
@@ -283,6 +286,22 @@ async function handleSubmit() {
   height: 6px;
   border-radius: 50%;
   background: #87baff;
+}
+.brand-portal-link {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 24px;
+  padding: 9px 18px;
+  border: 1px solid rgb(255 255 255 / 45%);
+  border-radius: 999px;
+  background: rgb(255 255 255 / 10%);
+  color: #ffffff;
+  font-size: 13px;
+  text-decoration: none;
+  transition: background-color 0.2s ease;
+}
+.brand-portal-link:hover {
+  background: rgb(255 255 255 / 22%);
 }
 .login-form-panel {
   display: flex;

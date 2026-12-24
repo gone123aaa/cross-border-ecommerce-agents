@@ -15,6 +15,12 @@ const APP_TITLE = '跨境电商 Agent 平台'
 
 const routes = [
   {
+    path: '/portal',
+    name: 'Portal',
+    component: () => import('@/views/portal/index.vue'),
+    meta: { title: '平台介绍' }
+  },
+  {
     path: '/login',
     name: 'Login',
     component: () => import('@/views/login/index.vue'),
