@@ -677,6 +677,58 @@ export function buildTrendChartOption(data) {
 }
 
 /**
+ * 整理趋势步骤峰值月份明细（Top3）为表格行；空数组或非法输入返回空列表。
+ *
+ * @param {Record<string, unknown>|null|undefined} data 趋势步骤 data（含 peakMonthsDetail）。
+ * @returns {Array<{ rank: string, month: string, value: string }>} 峰值月份行。
+ */
+export function buildTrendPeakRows(data) {
+  const source = asObject(data)
+  const list = Array.isArray(source.peakMonthsDetail) ? source.peakMonthsDetail : []
+  return list
+    .map((item) => {
+      const row = asObject(item)
+      return {
+        rank: formatInteger(row.rank),
+        month: formatText(row.month),
+        value: formatNumber(row.value, { maximumFractionDigits: 2 })
+      }
+    })
+    .filter(
+      (row) =>
+        row.rank !== EMPTY_TEXT || row.month !== EMPTY_TEXT || row.value !== EMPTY_TEXT
+    )
+}
+
+/**
+ * 构造趋势步骤证据区间与公式说明；无有效证据且公式为空时返回 null。
+ *
+ * @param {Record<string, unknown>|null|undefined} data 趋势步骤 data（含 evidence/formula）。
+ * @returns {{ earlierPeriod: string, recentPeriod: string, earlierAvg: string, recentAvg: string, formula: string, hasEvidence: boolean }|null} 证据展示对象或 null。
+ */
+export function buildTrendEvidence(data) {
+  const source = asObject(data)
+  const raw = asObject(source.evidence)
+  const formula = formatText(source.formula, '')
+  const earlierPeriod = formatText(raw.earlierPeriod)
+  const recentPeriod = formatText(raw.recentPeriod)
+  const earlierAvg = formatNumber(raw.earlierAvg, { maximumFractionDigits: 4 })
+  const recentAvg = formatNumber(raw.recentAvg, { maximumFractionDigits: 4 })
+  const hasEvidence = [earlierPeriod, recentPeriod, earlierAvg, recentAvg].some(
+    (value) => value !== EMPTY_TEXT
+  )
+  if (!hasEvidence && !formula) return null
+  return {
+    earlierPeriod,
+    recentPeriod,
+    earlierAvg,
+    recentAvg,
+    formula,
+    hasEvidence
+  }
+}
+
+/**
  * 构建竞品价格横向条形图配置；跳过空价格，无有效价格时返回 null。
  *
  * @param {Record<string, unknown>|null|undefined} data 竞品步骤 data（含 competitors）。

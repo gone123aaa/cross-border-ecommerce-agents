@@ -191,6 +191,42 @@
               <ResearchChart :option="trendOption" label="趋势折线图" height="300px" />
             </div>
 
+            <!-- 趋势步骤：峰值月份明细、证据区间与公式 -->
+            <template v-if="step.step === 'trend'">
+              <el-table
+                v-if="trendPeakRows.length"
+                :data="trendPeakRows"
+                size="small"
+                class="p1-table"
+              >
+                <el-table-column prop="rank" label="排名" min-width="70" align="right" />
+                <el-table-column prop="month" label="峰值月份" min-width="110" />
+                <el-table-column
+                  prop="value"
+                  label="月度热度值"
+                  min-width="110"
+                  align="right"
+                />
+              </el-table>
+              <div v-if="trendEvidence" class="trend-evidence">
+                <template v-if="trendEvidence.hasEvidence">
+                  <div class="evidence-item">
+                    <span class="evidence-label">前半段</span>
+                    <strong class="evidence-period">{{ trendEvidence.earlierPeriod }}</strong>
+                    <span class="evidence-avg">均值 {{ trendEvidence.earlierAvg }}</span>
+                  </div>
+                  <div class="evidence-item">
+                    <span class="evidence-label">后半段</span>
+                    <strong class="evidence-period">{{ trendEvidence.recentPeriod }}</strong>
+                    <span class="evidence-avg">均值 {{ trendEvidence.recentAvg }}</span>
+                  </div>
+                </template>
+                <p v-if="trendEvidence.formula" class="trend-formula">
+                  公式：{{ trendEvidence.formula }}
+                </p>
+              </div>
+            </template>
+
             <!-- 竞品步骤：价格条形图与竞品明细表 -->
             <template v-if="step.step === 'competitor'">
               <div v-if="competitorPriceOption" class="chart-block">
@@ -458,6 +494,8 @@ import {
   buildStepProgress,
   buildSupplierRows,
   buildTrendChartOption,
+  buildTrendEvidence,
+  buildTrendPeakRows,
   findStepData
 } from '@/utils/productResearch'
 
@@ -528,6 +566,8 @@ const degradedText = computed(() =>
 
 const trendData = computed(() => findStepData(props.run?.steps, 'trend'))
 const trendOption = computed(() => buildTrendChartOption(trendData.value))
+const trendPeakRows = computed(() => buildTrendPeakRows(trendData.value))
+const trendEvidence = computed(() => buildTrendEvidence(trendData.value))
 const competitorData = computed(() => findStepData(props.run?.steps, 'competitor'))
 const competitorRows = computed(() => buildCompetitorRows(competitorData.value))
 const competitorPriceOption = computed(() =>
@@ -765,6 +805,41 @@ const resultText = computed(() => buildResearchResultText(props.run))
 }
 .p1-table {
   margin-top: 12px;
+}
+.trend-evidence {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 24px;
+  margin-top: 12px;
+  padding: 10px 14px;
+  border: 1px solid #eceff4;
+  border-radius: 8px;
+  background: #fafbfc;
+}
+.evidence-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  color: #4b5563;
+  font-size: 13px;
+}
+.evidence-label {
+  color: #697483;
+  font-size: 12px;
+}
+.evidence-period {
+  color: #1f2d3d;
+  font-weight: 600;
+}
+.trend-formula {
+  flex-basis: 100%;
+  margin: 0;
+  color: #697483;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 .review-tables {
   display: grid;

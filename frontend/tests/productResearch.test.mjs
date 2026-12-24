@@ -52,6 +52,8 @@ import {
   buildStepProgress,
   buildSupplierRows,
   buildTrendChartOption,
+  buildTrendEvidence,
+  buildTrendPeakRows,
   canManageCache,
   canRunResearch,
   describeSupplyChainTier,
@@ -812,6 +814,78 @@ test('buildTrendChartOption 构建折线图并在无有效点时返回 null', ()
   assert.equal(buildTrendChartOption({}), null)
   assert.equal(buildTrendChartOption({ trendData: [] }), null)
   assert.equal(buildTrendChartOption({ trendData: [{ date: '2026-01', value: null }] }), null)
+})
+
+test('buildTrendPeakRows 格式化峰值月份明细并容错', () => {
+  const rows = buildTrendPeakRows({
+    peakMonthsDetail: [
+      { rank: 1, month: '2026-11', year: 2026, value: 88.5 },
+      { rank: '2', month: '2026-10', value: '76.25' },
+      { rank: 3, month: '', value: null },
+      'bad',
+      null,
+      {}
+    ]
+  })
+  assert.deepEqual(rows, [
+    { rank: '1', month: '2026-11', value: '88.5' },
+    { rank: '2', month: '2026-10', value: '76.25' },
+    { rank: '3', month: '—', value: '—' }
+  ])
+
+  assert.deepEqual(buildTrendPeakRows({ peakMonthsDetail: [] }), [])
+  assert.deepEqual(buildTrendPeakRows({ peakMonthsDetail: 'bad' }), [])
+  assert.deepEqual(buildTrendPeakRows({}), [])
+  assert.deepEqual(buildTrendPeakRows(null), [])
+})
+
+test('buildTrendEvidence 格式化证据区间、均值与公式并回退空值', () => {
+  const evidence = buildTrendEvidence({
+    evidence: {
+      earlierPeriod: '2025-12~2026-05',
+      recentPeriod: '2026-06~2026-11',
+      earlierAvg: 30.1234,
+      recentAvg: 40.5
+    },
+    formula: 'growth_rate = (recent_avg / earlier_avg - 1) = (40.5 / 30.1234 - 1)'
+  })
+  assert.deepEqual(evidence, {
+    earlierPeriod: '2025-12~2026-05',
+    recentPeriod: '2026-06~2026-11',
+    earlierAvg: '30.1234',
+    recentAvg: '40.5',
+    formula: 'growth_rate = (recent_avg / earlier_avg - 1) = (40.5 / 30.1234 - 1)',
+    hasEvidence: true
+  })
+
+  const partial = buildTrendEvidence({
+    evidence: { earlierPeriod: '2026-01~2026-06', earlierAvg: 'bad' }
+  })
+  assert.deepEqual(partial, {
+    earlierPeriod: '2026-01~2026-06',
+    recentPeriod: '—',
+    earlierAvg: '—',
+    recentAvg: '—',
+    formula: '',
+    hasEvidence: true
+  })
+
+  const formulaOnly = buildTrendEvidence({ evidence: null, formula: 'growth_rate = 0' })
+  assert.deepEqual(formulaOnly, {
+    earlierPeriod: '—',
+    recentPeriod: '—',
+    earlierAvg: '—',
+    recentAvg: '—',
+    formula: 'growth_rate = 0',
+    hasEvidence: false
+  })
+
+  assert.equal(buildTrendEvidence({ evidence: null, formula: '' }), null)
+  assert.equal(buildTrendEvidence({ evidence: {}, formula: '' }), null)
+  assert.equal(buildTrendEvidence({ evidence: 'bad', formula: '   ' }), null)
+  assert.equal(buildTrendEvidence({ evidence: [] }), null)
+  assert.equal(buildTrendEvidence({}), null)
+  assert.equal(buildTrendEvidence(null), null)
 })
 
 test('buildCompetitorPriceOption 构建竞品价格条形图并跳过无效价格', () => {
