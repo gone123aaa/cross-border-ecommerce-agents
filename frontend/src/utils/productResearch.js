@@ -194,6 +194,15 @@ export const SCORE_DIMENSION_LABELS = Object.freeze({
   supply_chain: '供应链'
 })
 
+/** 评分类步骤 data 经接口层递归转 camelCase 后的维度键映射（兼容 snake_case 输入）。 */
+const SCORE_DIMENSION_API_KEYS = Object.freeze({
+  market_demand: 'marketDemand',
+  trend: 'trend',
+  competition: 'competition',
+  profit: 'profit',
+  supply_chain: 'supplyChain'
+})
+
 /** 竞品月销量估算依据中文名映射。 */
 const SALES_BASIS_LABELS = Object.freeze({
   bsr: '按 BSR 估算',
@@ -727,7 +736,7 @@ export function buildScoreChartOption(data) {
   const values = []
   let hasValid = false
   for (const key of SCORE_DIMENSION_ORDER) {
-    const value = toNumber(breakdown[key])
+    const value = toNumber(readDimensionValue(breakdown, key))
     if (value === null) {
       values.push(0)
     } else {
@@ -775,8 +784,8 @@ export function buildScoreRows(data) {
   return SCORE_DIMENSION_ORDER.map((key) => ({
     key,
     label: SCORE_DIMENSION_LABELS[key],
-    score: formatNumber(breakdown[key], { maximumFractionDigits: 1 }),
-    weight: formatRatePercent(weights[key]),
+    score: formatNumber(readDimensionValue(breakdown, key), { maximumFractionDigits: 1 }),
+    weight: formatRatePercent(readDimensionValue(weights, key)),
     missing: missing.includes(key)
   }))
 }
@@ -856,8 +865,8 @@ export function buildReviewSentimentRows(data) {
 export function buildReviewPoints(data) {
   const source = asObject(data)
   return {
-    praise: normalizeStringList(source.topPraisePoints),
-    pain: normalizeStringList(source.topPainPoints),
+    praise: normalizeReviewPointList(source.topPraisePoints),
+    pain: normalizeReviewPointList(source.topPainPoints),
     suggestions: normalizeStringList(source.improvementSuggestions)
   }
 }
@@ -1251,6 +1260,52 @@ function normalizeStringList(value) {
     .filter((item) => typeof item === 'string')
     .map((item) => item.trim())
     .filter((item) => item.length > 0)
+}
+
+/**
+ * 整理评论要点列表：兼容后端 { keyword, count } 对象与纯字符串两种形态。
+ * 带有效次数的对象展示为「keyword（N 次）」，无效项忽略。
+ *
+ * @param {unknown} value 原始要点数组。
+ * @returns {string[]} 清洗后的展示文本列表。
+ */
+function normalizeReviewPointList(value) {
+  if (!Array.isArray(value)) return []
+  const result = []
+  for (const item of value) {
+    if (typeof item === 'string') {
+      const text = item.trim()
+      if (text) result.push(text)
+      continue
+    }
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const keyword = cleanText(item.keyword)
+      if (!keyword) continue
+      const count = toNumber(item.count)
+      result.push(
+        count !== null && count >= 0
+          ? `${keyword}（${Math.floor(count)} 次）`
+          : keyword
+      )
+    }
+  }
+  return result
+}
+
+/**
+ * 读取评分维度值：优先接口层 camelCase 键（如 marketDemand），缺失时回退 snake_case。
+ *
+ * @param {Record<string, unknown>} source 维度映射（scoreBreakdown 或 weights）。
+ * @param {string} key 维度 snake_case 键。
+ * @returns {unknown} 维度值。
+ */
+function readDimensionValue(source, key) {
+  const object = asObject(source)
+  const apiKey = SCORE_DIMENSION_API_KEYS[key]
+  if (apiKey && Object.prototype.hasOwnProperty.call(object, apiKey)) {
+    return object[apiKey]
+  }
+  return object[key]
 }
 
 /**

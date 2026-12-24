@@ -907,6 +907,56 @@ test('buildScoreChartOption 与 buildScoreRows 构建五维评分雷达与明细
   }
 })
 
+test('评分雷达与明细兼容 API camelCase 维度键并回退 snake_case', () => {
+  const apiData = {
+    scoreBreakdown: {
+      marketDemand: 90,
+      trend: 85,
+      competition: 65,
+      profit: 80,
+      supplyChain: 90
+    },
+    weights: {
+      marketDemand: 0.3,
+      trend: 0.15,
+      competition: 0.25,
+      profit: 0.2,
+      supplyChain: 0.1
+    },
+    missingDimensions: []
+  }
+  const option = buildScoreChartOption(apiData)
+  assert.ok(option)
+  assert.deepEqual(option.series[0].data[0].value, [90, 85, 65, 80, 90])
+
+  const rows = buildScoreRows(apiData)
+  assert.deepEqual(
+    rows.map((row) => row.score),
+    ['90', '85', '65', '80', '90']
+  )
+  assert.deepEqual(
+    rows.map((row) => row.weight),
+    ['30%', '15%', '25%', '20%', '10%']
+  )
+  assert.equal(rows.every((row) => row.missing === false), true)
+
+  const mixed = {
+    scoreBreakdown: { marketDemand: 88, trend: 70, supplyChain: 75 },
+    weights: { marketDemand: 0.3 }
+  }
+  assert.deepEqual(
+    buildScoreChartOption(mixed).series[0].data[0].value,
+    [88, 70, 0, 0, 75]
+  )
+  const mixedRows = buildScoreRows(mixed)
+  assert.deepEqual(
+    mixedRows.map((row) => row.score),
+    ['88', '70', '—', '—', '75']
+  )
+  assert.equal(mixedRows[0].weight, '30%')
+  assert.equal(mixedRows[4].weight, '—')
+})
+
 test('buildRunDetailPath 根据运行 ID 生成结果详情路径并容错', () => {
   assert.equal(buildRunDetailPath('run-001'), '/product-research/runs/run-001')
   assert.equal(buildRunDetailPath('  run 001  '), '/product-research/runs/run%20001')
@@ -1177,6 +1227,42 @@ test('评论分析展示行：评分分布、情感占比与要点分组', () =>
   assert.deepEqual(buildReviewSentimentRows({ sentimentScores: {} }), [])
   assert.deepEqual(buildReviewSentimentRows(null), [])
   assert.deepEqual(buildReviewPoints(null), { praise: [], pain: [], suggestions: [] })
+})
+
+test('buildReviewPoints 兼容后端 {keyword, count} 要点对象与字符串变体', () => {
+  const backendShape = {
+    topPraisePoints: [
+      { keyword: 'quiet', count: 3 },
+      { keyword: ' durable ', count: 2 },
+      { keyword: 'easy to clean', count: '2' }
+    ],
+    topPainPoints: [{ keyword: 'leaks', count: 2 }, { keyword: 'noisy' }],
+    improvementSuggestions: ['改进密封与水箱结构，解决漏水问题']
+  }
+  assert.deepEqual(buildReviewPoints(backendShape), {
+    praise: ['quiet（3 次）', 'durable（2 次）', 'easy to clean（2 次）'],
+    pain: ['leaks（2 次）', 'noisy'],
+    suggestions: ['改进密封与水箱结构，解决漏水问题']
+  })
+
+  const mixed = buildReviewPoints({
+    topPraisePoints: [
+      'durable',
+      { keyword: 'quiet', count: 0 },
+      { keyword: 'bad', count: -1 },
+      { keyword: '', count: 2 },
+      { keyword: 'great', count: 'bad' },
+      { count: 3 },
+      null
+    ],
+    topPainPoints: 'bad',
+    improvementSuggestions: [{ keyword: 'ignored', count: 1 }, '可改进项']
+  })
+  assert.deepEqual(mixed, {
+    praise: ['durable', 'quiet（0 次）', 'bad', 'great'],
+    pain: [],
+    suggestions: ['可改进项']
+  })
 })
 
 test('buildKeywordRows 格式化关键词列表并标识竞争度与长尾', () => {
