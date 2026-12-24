@@ -140,6 +140,7 @@ class ProductResearchContainer:
                     self._settings.llm_api_key,
                     self._settings.llm_model,
                     max_calls=self._settings.llm_max_calls_per_run,
+                    timeout_seconds=self._settings.llm_timeout_seconds,
                 )
         pending = (
             self._amazon is None

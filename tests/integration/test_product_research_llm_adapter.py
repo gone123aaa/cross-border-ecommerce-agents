@@ -10,6 +10,7 @@ import pytest
 from contexts.product_research.domain.models import DEFAULT_LLM_MAX_CALLS_PER_RUN
 from contexts.product_research.infrastructure.llm_adapter import (
     DEFAULT_LLM_TEMPERATURE,
+    DEFAULT_LLM_TIMEOUT_SECONDS,
     LLMBudgetExceededError,
     LLMCallBudget,
     LLMConfigurationError,
@@ -73,6 +74,54 @@ def test_chat_posts_openai_compatible_request_and_returns_content():
     }
     assert adapter.budget.used == 1
     assert adapter.budget.limit == DEFAULT_LLM_MAX_CALLS_PER_RUN
+
+
+def test_default_timeout_is_ninety_seconds_for_report_generation():
+    """LLM 请求默认超时为 90 秒（真实报告生成长请求验证后由 30 秒调整）。"""
+    assert DEFAULT_LLM_TIMEOUT_SECONDS == 90.0
+    adapter = _adapter(lambda request: _ok())
+    assert adapter._client.timeout.read == 90.0
+    assert adapter._client.timeout.connect == 90.0
+
+
+def test_container_wires_configured_llm_timeout():
+    """容器构造真实 LLM 适配器时透传配置的 llm_timeout_seconds（默认 90 秒）。"""
+    from contexts.product_research.infrastructure.fake_data_adapters import (
+        FakeAmazonProductAdapter,
+        FakeCategoryAdapter,
+        FakeKeywordAdapter,
+        FakeReviewAdapter,
+        FakeSupplierAdapter,
+        FakeTrendAdapter,
+    )
+    from contexts.product_research.interface.dependencies import (
+        build_product_research_container,
+    )
+    from shared.infrastructure.config import Settings
+
+    settings = Settings(
+        _env_file=None,
+        database_url="sqlite:///:memory:",
+        jwt_secret="unit-test-jwt-secret-0123456789abcdef",
+        llm_base_url="https://llm.example.local/v1",
+        llm_api_key="sk-test-secret-key",
+        llm_model="test-model",
+        llm_timeout_seconds=75.0,
+    )
+    container = build_product_research_container(
+        settings,
+        None,  # type: ignore[arg-type]
+        amazon=FakeAmazonProductAdapter(),
+        trend=FakeTrendAdapter(),
+        category=FakeCategoryAdapter(),
+        review=FakeReviewAdapter(),
+        keyword=FakeKeywordAdapter(),
+        supplier=FakeSupplierAdapter(),
+    )
+
+    llm, *_ = container._resolve_adapters()
+    assert llm._client.timeout.read == 75.0
+    assert llm._client.timeout.connect == 75.0
 
 
 def test_chat_supports_custom_temperature():

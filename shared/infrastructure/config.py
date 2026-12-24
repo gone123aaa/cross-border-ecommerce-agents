@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     llm_model: str = ""
     # 单次调研 LLM 调用总次数硬上限。
     llm_max_calls_per_run: int = 12
+    # LLM 单次 HTTP 请求超时（秒）；报告生成长请求较慢，默认 90 秒。
+    llm_timeout_seconds: float = 90.0
 
     # 选品调研爬虫与默认业务参数（FR-015 / FR-016 / FR-018）。
     crawler_timeout_seconds: float = 10.0

@@ -17,6 +17,7 @@ def test_settings_can_be_constructed_explicitly_without_env(monkeypatch) -> None
         "LLM_API_KEY",
         "LLM_MODEL",
         "LLM_MAX_CALLS_PER_RUN",
+        "LLM_TIMEOUT_SECONDS",
         "CRAWLER_TIMEOUT_SECONDS",
         "CRAWLER_MAX_RETRIES",
         "CRAWLER_MIN_DELAY_SECONDS",
@@ -46,6 +47,7 @@ def test_settings_can_be_constructed_explicitly_without_env(monkeypatch) -> None
     assert cfg.llm_api_key == ""
     assert cfg.llm_model == ""
     assert cfg.llm_max_calls_per_run == 12
+    assert cfg.llm_timeout_seconds == 90.0
     assert cfg.crawler_timeout_seconds == 10.0
     assert cfg.crawler_max_retries == 2
     assert cfg.crawler_min_delay_seconds == 1.0
@@ -85,6 +87,7 @@ def test_research_settings_can_be_overridden_by_env(monkeypatch) -> None:
     monkeypatch.setenv("LLM_API_KEY", "test-key")
     monkeypatch.setenv("LLM_MODEL", "demo-model")
     monkeypatch.setenv("LLM_MAX_CALLS_PER_RUN", "8")
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "120")
     monkeypatch.setenv("CRAWLER_TIMEOUT_SECONDS", "5.5")
     monkeypatch.setenv("CRAWLER_MAX_RETRIES", "1")
     monkeypatch.setenv("CRAWLER_MIN_DELAY_SECONDS", "0.2")
@@ -103,6 +106,7 @@ def test_research_settings_can_be_overridden_by_env(monkeypatch) -> None:
     assert cfg.llm_api_key == "test-key"
     assert cfg.llm_model == "demo-model"
     assert cfg.llm_max_calls_per_run == 8
+    assert cfg.llm_timeout_seconds == 120.0
     assert cfg.crawler_timeout_seconds == 5.5
     assert cfg.crawler_max_retries == 1
     assert cfg.crawler_min_delay_seconds == 0.2
