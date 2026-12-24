@@ -39,6 +39,12 @@ const routes = [
         meta: { title: '选品调研发起', requiresAuth: true, permission: PERMISSIONS.READ }
       },
       {
+        path: '/product-research/history',
+        name: 'ProductResearchHistory',
+        component: () => import('@/views/product-research/History.vue'),
+        meta: { title: '选品调研历史', requiresAuth: true, permission: PERMISSIONS.READ }
+      },
+      {
         path: '/product-research/runs/:runId',
         name: 'ProductResearchRunDetail',
         component: () => import('@/views/product-research/RunDetail.vue'),

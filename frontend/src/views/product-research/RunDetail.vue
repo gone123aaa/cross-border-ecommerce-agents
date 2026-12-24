@@ -6,7 +6,7 @@
         <h1>选品调研结果</h1>
         <p>
           按运行 ID 查看单次调研的意图识别、步骤进度、来源与置信度标识、关键图表与调研报告；
-          历史记录列表与强制刷新留待后续阶段提供。
+          历史记录列表可在历史记录页查看，强制刷新在调研发起页由计划员使用。
         </p>
       </div>
       <div class="header-actions">
@@ -14,6 +14,7 @@
           刷新结果
         </el-button>
         <router-link to="/product-research" class="back-link">返回调研发起</router-link>
+        <router-link to="/product-research/history" class="back-link">历史记录</router-link>
       </div>
     </section>
 

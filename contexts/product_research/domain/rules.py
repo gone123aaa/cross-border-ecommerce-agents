@@ -6,9 +6,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
@@ -1175,3 +1178,75 @@ def ensure_permission(role: Role, permission: Permission) -> None:
     """
     if not check_permission(role, permission):
         raise PermissionError(f"角色 {role.value} 无权执行 {permission.value} 操作")
+
+
+# 选品调研缓存键前缀（运行级缓存：同一组输入参数 + 站点 + 语言复用结果）。
+RESEARCH_CACHE_KEY_PREFIX = "product_research:run:"
+# 默认缓存 TTL（小时，与需求 FR-016 口径一致）。
+DEFAULT_RESEARCH_CACHE_TTL_HOURS = 6
+
+
+def _normalize_cache_marketplace(marketplace: Marketplace | str | None) -> str:
+    """规范化缓存键中的站点：缺省按默认站点 US，字符串转大写。"""
+    if marketplace is None:
+        return DEFAULT_MARKETPLACE.value
+    if isinstance(marketplace, Marketplace):
+        return marketplace.value
+    text = marketplace.strip().upper()
+    return text or DEFAULT_MARKETPLACE.value
+
+
+def build_research_cache_key(
+    query: str,
+    marketplace: Marketplace | str | None = None,
+    language: str | None = None,
+) -> str:
+    """按运行级缓存口径生成缓存键：执行路径/意图不可预知，故使用规范化输入参数。
+
+    规则：查询文本收拢空白并大小写不敏感；站点缺省按 US；语言去空白且空值等价；
+    使用 JSON 稳定序列化后做 SHA-256，保证同参数稳定同键、不同参数不同键。
+
+    Args:
+        query: 用户调研问题或关键词。
+        marketplace: 可选显式站点（枚举或字符串）；None 按默认站点 US。
+        language: 可选输出语言；None 或空白等价为空字符串。
+
+    Returns:
+        形如 ``product_research:run:<sha256>`` 的缓存键。
+
+    Raises:
+        DomainError: 查询为空或仅含空白。
+    """
+    normalized_query = " ".join((query or "").split()).casefold()
+    if not normalized_query:
+        raise DomainError("用户输入不能为空")
+    payload = {
+        "query": normalized_query,
+        "marketplace": _normalize_cache_marketplace(marketplace),
+        "language": (language or "").strip(),
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return f"{RESEARCH_CACHE_KEY_PREFIX}{digest}"
+
+
+def is_cache_expired(
+    created_at: datetime,
+    ttl_hours: float,
+    now: datetime,
+) -> bool:
+    """判断缓存条目是否已过期：到达 TTL 边界即过期；TTL 非正数视为过期。
+
+    Args:
+        created_at: 条目写入时间（naive 时间按 UTC 解释）。
+        ttl_hours: 缓存有效期（小时）。
+        now: 当前时间（naive 时间按 UTC 解释）。
+
+    Returns:
+        已过期返回 True，否则 False。
+    """
+    if ttl_hours <= 0:
+        return True
+    created = created_at if created_at.tzinfo is not None else created_at.replace(tzinfo=UTC)
+    current = now if now.tzinfo is not None else now.replace(tzinfo=UTC)
+    return current >= created + timedelta(hours=ttl_hours)

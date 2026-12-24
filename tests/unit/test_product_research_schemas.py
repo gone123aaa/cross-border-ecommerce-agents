@@ -206,6 +206,7 @@ def test_serialize_run_summary_fields_and_naive_utc_time() -> None:
         "createdBy",
         "createdAt",
         "updatedAt",
+        "cached",
     }
     assert data["runId"] == "run-1"
     assert data["intent"] == "full_pipeline"
@@ -219,7 +220,7 @@ def test_serialize_run_summary_fields_and_naive_utc_time() -> None:
 
 
 def test_serialize_run_detail_has_expected_keys_and_content() -> None:
-    """详情包含 17 个顶层字段，含意图结果、步骤、报告、问答与调用次数。"""
+    """详情包含 18 个顶层字段，含意图结果、步骤、报告、问答、调用次数与 cached。"""
     data = serialize_run_detail(_run_record())
     assert set(data) == {
         "runId",
@@ -233,6 +234,7 @@ def test_serialize_run_detail_has_expected_keys_and_content() -> None:
         "createdBy",
         "createdAt",
         "updatedAt",
+        "cached",
         "intentResult",
         "steps",
         "report",
@@ -240,6 +242,7 @@ def test_serialize_run_detail_has_expected_keys_and_content() -> None:
         "message",
         "llmCalls",
     }
+    assert data["cached"] is False
     assert data["runId"] == "run-1"
     assert data["status"] == "stopped"
     assert data["stopReason"] == "profit_below_target"
@@ -274,3 +277,44 @@ def test_serialize_run_page_wraps_items_and_pagination() -> None:
     assert data["pageSize"] == 2
     assert [item["runId"] for item in data["items"]] == ["run-1"]
     assert data["items"][0]["stopReason"] is None
+
+
+def test_request_accepts_force_refresh_and_rejects_unknown_fields() -> None:
+    """请求体支持 forceRefresh（camelCase），默认 False，未知字段仍拒绝。"""
+    default = ResearchRunCreateRequest(query="宠物饮水机")
+    assert default.force_refresh is False
+
+    forced = ResearchRunCreateRequest.model_validate(
+        {"query": "宠物饮水机", "forceRefresh": True}
+    )
+    assert forced.force_refresh is True
+
+    with pytest.raises(ValidationError):
+        ResearchRunCreateRequest.model_validate(
+            {"query": "宠物饮水机", "force_refresh": True, "unexpected": 1}
+        )
+
+
+def test_serialize_run_maps_cached_flag_in_summary_and_detail() -> None:
+    """cached 标记在列表摘要与详情中均序列化为 camelCase 的 cached 字段。"""
+    from dataclasses import replace
+
+    record = replace(_run_record(), cached=True)
+    detail = serialize_run_detail(record)
+    assert detail["cached"] is True
+
+    summary = ResearchRunSummaryRecord(
+        run_id="run-1",
+        query="q",
+        keyword="k",
+        intent=Intent.FULL_PIPELINE,
+        marketplace=Marketplace.US,
+        status=RunStatus.COMPLETED,
+        stop_reason=None,
+        path=ExecutionPath.PIPELINE,
+        created_by="planner",
+        created_at=NOW,
+        updated_at=NOW,
+        cached=True,
+    )
+    assert serialize_run_summary(summary)["cached"] is True

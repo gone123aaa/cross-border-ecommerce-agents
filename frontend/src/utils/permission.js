@@ -14,7 +14,8 @@ export const PERMISSIONS = Object.freeze({
   APPROVE: 'approve',
   REJECT: 'reject',
   ROLLBACK_POLICY: 'rollback_policy',
-  CONFIGURE_AUTONOMY: 'configure_autonomy'
+  CONFIGURE_AUTONOMY: 'configure_autonomy',
+  MANAGE_CACHE: 'manage_cache'
 })
 
 /** 角色权限矩阵：只读冻结，避免运行时被误改。 */
@@ -39,7 +40,8 @@ export const PERMISSION_LABELS = Object.freeze({
   [PERMISSIONS.APPROVE]: '审批通过',
   [PERMISSIONS.REJECT]: '审批驳回',
   [PERMISSIONS.ROLLBACK_POLICY]: '回滚策略',
-  [PERMISSIONS.CONFIGURE_AUTONOMY]: '配置自治档'
+  [PERMISSIONS.CONFIGURE_AUTONOMY]: '配置自治档',
+  [PERMISSIONS.MANAGE_CACHE]: '管理调研缓存'
 })
 
 /**

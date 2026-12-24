@@ -412,6 +412,8 @@ class ResearchRunRecord:
     created_by: str
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    # 是否由命中内存缓存返回（FR-016），默认 False。
+    cached: bool = False
 
 
 @dataclass(frozen=True)
@@ -429,6 +431,28 @@ class ResearchRunSummaryRecord:
     created_by: str
     created_at: datetime | None
     updated_at: datetime | None
+    cached: bool = False
+
+
+@dataclass(frozen=True)
+class ResearchCacheEntry:
+    """选品调研运行结果缓存条目（只存结果快照，不存爬虫原始页面）。"""
+
+    key: str
+    record: ResearchRunRecord
+    created_at: datetime
+    ttl_hours: float
+    hit_count: int = 0
+
+
+@dataclass(frozen=True)
+class ResearchCacheStats:
+    """内存缓存统计视图（条目数、命中/未命中次数与 TTL 小时数）。"""
+
+    entries: int
+    hits: int
+    misses: int
+    ttl_hours: float
 
 
 class DomainError(ValueError):

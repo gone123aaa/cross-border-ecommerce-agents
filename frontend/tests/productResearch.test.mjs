@@ -7,6 +7,8 @@ import {
   DATA_SOURCE_LABELS,
   DATA_SOURCE_TAG_TYPES,
   GRADE_TAG_TYPES,
+  KEYWORD_COMPETITION_LABELS,
+  KEYWORD_COMPETITION_TAG_TYPES,
   MARKETPLACE_LABELS,
   MARKETPLACE_OPTIONS,
   RECOMMENDATION_LABELS,
@@ -23,11 +25,17 @@ import {
   RESEARCH_STEP_STATUS_TAG_TYPES,
   RESEARCH_STOP_REASON_LABELS,
   RESEARCH_STOP_REASON_TAG_TYPES,
+  REVIEW_SENTIMENT_LABELS,
   SCORE_DIMENSION_LABELS,
   SCORE_DIMENSION_ORDER,
+  SUPPLIER_PLATFORM_LABELS,
+  SUPPLY_CHAIN_TIER_NOTE,
   TREND_DIRECTION_LABELS,
+  buildCategoryRows,
+  buildCacheStatsItems,
   buildCompetitorPriceOption,
   buildCompetitorRows,
+  buildKeywordRows,
   buildResearchIntentParamRows,
   buildResearchResultText,
   buildRunDetailPath,
@@ -35,12 +43,18 @@ import {
   buildResearchRunQuery,
   buildResearchRunRows,
   buildResearchRunSummary,
+  buildReviewPoints,
+  buildReviewRatingRows,
+  buildReviewSentimentRows,
   buildScoreChartOption,
   buildScoreRows,
   buildStepDataItems,
   buildStepProgress,
+  buildSupplierRows,
   buildTrendChartOption,
+  canManageCache,
   canRunResearch,
+  describeSupplyChainTier,
   findStepData,
   validateResearchForm
 } from '../src/utils/productResearch.js'
@@ -696,7 +710,14 @@ test('buildStepDataItems 提取利润、竞品与综合评分指标', () => {
   })
   assert.equal(scoreNoMissing[4].value, '无')
 
-  assert.deepEqual(buildStepDataItems({ step: 'category', data: { available: false } }), [])
+  const categoryUnavailable = buildStepDataItems({
+    step: 'category',
+    data: { available: false }
+  })
+  assert.deepEqual(
+    categoryUnavailable.map((item) => item.value),
+    ['—', '—', '—', '—', '不可用']
+  )
   assert.deepEqual(buildStepDataItems({ step: 'unknown', data: {} }), [])
   assert.deepEqual(buildStepDataItems(null), [])
 })
@@ -895,4 +916,430 @@ test('buildRunDetailPath 根据运行 ID 生成结果详情路径并容错', () 
   assert.equal(buildRunDetailPath('   '), '')
   assert.equal(buildRunDetailPath(null), '')
   assert.equal(buildRunDetailPath(undefined), '')
+})
+
+test('P1 展示常量覆盖关键词竞争度、供应商平台、评论情感与供应链分档', () => {
+  assert.ok(Object.isFrozen(KEYWORD_COMPETITION_LABELS))
+  assert.deepEqual(KEYWORD_COMPETITION_LABELS, {
+    low: '低竞争',
+    medium: '中竞争',
+    high: '高竞争'
+  })
+  assert.deepEqual(KEYWORD_COMPETITION_TAG_TYPES, {
+    low: 'success',
+    medium: 'warning',
+    high: 'danger'
+  })
+  assert.ok(Object.isFrozen(SUPPLIER_PLATFORM_LABELS))
+  assert.deepEqual(SUPPLIER_PLATFORM_LABELS, { '1688': '1688', alibaba: 'Alibaba' })
+  assert.ok(Object.isFrozen(REVIEW_SENTIMENT_LABELS))
+  assert.deepEqual(REVIEW_SENTIMENT_LABELS, {
+    positive: '正面',
+    neutral: '中性',
+    negative: '负面'
+  })
+  assert.ok(SUPPLY_CHAIN_TIER_NOTE.includes('≥5 家 90 分'))
+  assert.ok(SUPPLY_CHAIN_TIER_NOTE.includes('3–4 家 75 分'))
+  assert.ok(SUPPLY_CHAIN_TIER_NOTE.includes('1–2 家 60 分'))
+  assert.ok(SUPPLY_CHAIN_TIER_NOTE.includes('0 家或不可用 0 分'))
+  for (const value of Object.values(KEYWORD_COMPETITION_TAG_TYPES)) {
+    assert.ok(VALID_TAG_TYPES.includes(value))
+  }
+
+  assert.equal(describeSupplyChainTier(6), '≥5 家（90 分）')
+  assert.equal(describeSupplyChainTier(5), '≥5 家（90 分）')
+  assert.equal(describeSupplyChainTier(4), '3–4 家（75 分）')
+  assert.equal(describeSupplyChainTier(3), '3–4 家（75 分）')
+  assert.equal(describeSupplyChainTier(2), '1–2 家（60 分）')
+  assert.equal(describeSupplyChainTier(1), '1–2 家（60 分）')
+  assert.equal(describeSupplyChainTier(0), '0 家或不可用（0 分）')
+  assert.equal(describeSupplyChainTier(null), '0 家或不可用（0 分）')
+  assert.equal(describeSupplyChainTier('bad'), '0 家或不可用（0 分）')
+})
+
+test('buildStepDataItems 提取类目、评论、关键词与供应商关键指标', () => {
+  const category = buildStepDataItems({
+    step: 'category',
+    data: {
+      categoryName: 'Home & Kitchen',
+      depth: 2,
+      nodeCount: 5,
+      sourceName: 'Fake 类目',
+      available: true
+    }
+  })
+  assert.deepEqual(
+    category.map((item) => item.key),
+    ['categoryName', 'depth', 'nodeCount', 'sourceName', 'available']
+  )
+  assert.deepEqual(
+    category.map((item) => item.value),
+    ['Home & Kitchen', '2', '5', 'Fake 类目', '可用']
+  )
+
+  const review = buildStepDataItems({
+    step: 'review',
+    data: {
+      asins: ['B001', 'B002'],
+      reviewCount: 20,
+      avgRating: 4.25,
+      sentimentScores: { positive: 0.6, neutral: 0.15, negative: 0.25 },
+      sourceName: 'Fake 评论',
+      available: true
+    }
+  })
+  assert.deepEqual(
+    review.map((item) => item.key),
+    [
+      'asins',
+      'reviewCount',
+      'avgRating',
+      'positiveSentiment',
+      'negativeSentiment',
+      'sourceName',
+      'available'
+    ]
+  )
+  assert.deepEqual(
+    review.map((item) => item.value),
+    ['B001、B002', '20', '4.25', '60%', '25%', 'Fake 评论', '可用']
+  )
+
+  const keyword = buildStepDataItems({
+    step: 'keyword',
+    data: {
+      keywordCount: 3,
+      coreKeywords: ['wireless charger'],
+      longTailKeywords: ['wireless charger fast'],
+      lowCompetitionKeywords: ['wireless charger fast'],
+      sourceName: '预设扩展词（兜底）',
+      available: true
+    }
+  })
+  assert.deepEqual(
+    keyword.map((item) => item.key),
+    [
+      'keywordCount',
+      'coreKeywords',
+      'longTailKeywords',
+      'lowCompetitionKeywords',
+      'sourceName',
+      'available'
+    ]
+  )
+  assert.deepEqual(
+    keyword.map((item) => item.value),
+    [
+      '3',
+      'wireless charger',
+      'wireless charger fast',
+      'wireless charger fast',
+      '预设扩展词（兜底）',
+      '可用'
+    ]
+  )
+
+  const supplier = buildStepDataItems({
+    step: 'supplier',
+    data: {
+      supplierCount: 5,
+      platform: '1688',
+      priceRange: { min: 1.5, max: 3.2 },
+      currency: 'CNY',
+      suppliers: [],
+      sourceName: 'Fake 供应商',
+      available: true
+    }
+  })
+  assert.deepEqual(
+    supplier.map((item) => item.key),
+    [
+      'supplierCount',
+      'platform',
+      'priceRange',
+      'currency',
+      'supplyChainTier',
+      'sourceName',
+      'available'
+    ]
+  )
+  assert.deepEqual(
+    supplier.map((item) => item.value),
+    ['5', '1688', '¥1.50 ~ ¥3.20', 'CNY', '≥5 家（90 分）', 'Fake 供应商', '可用']
+  )
+
+  const supplierEmpty = buildStepDataItems({ step: 'supplier', data: {} })
+  assert.deepEqual(
+    supplierEmpty.map((item) => item.value),
+    ['—', '—', '—', '—', '0 家或不可用（0 分）', '—', '—']
+  )
+  const supplierFromList = buildStepDataItems({
+    step: 'supplier',
+    data: { suppliers: [{ name: 'A' }, { name: 'B' }, { name: 'C' }] }
+  })
+  assert.equal(supplierFromList[0].value, '—')
+  assert.equal(supplierFromList[4].value, '3–4 家（75 分）')
+})
+
+test('buildCategoryRows 展开类目树并容错', () => {
+  const rows = buildCategoryRows({
+    categoryTree: [
+      {
+        name: 'Home & Kitchen',
+        nodeId: '1055398',
+        level: 1,
+        bsrBenchmark: 12000,
+        marketSizeEstimate: '大',
+        children: [
+          {
+            name: 'Kitchen',
+            nodeId: '284507',
+            level: 2,
+            bsrBenchmark: 8000,
+            marketSizeEstimate: '中',
+            children: []
+          }
+        ]
+      },
+      null,
+      { name: '  ', nodeId: null, level: 'bad' }
+    ]
+  })
+  assert.equal(rows.length, 2)
+  assert.equal(rows[0].key, '0')
+  assert.equal(rows[0].name, 'Home & Kitchen')
+  assert.equal(rows[0].nodeId, '1055398')
+  assert.equal(rows[0].level, '1')
+  assert.equal(rows[0].bsrBenchmark, '12,000')
+  assert.equal(rows[0].marketSizeEstimate, '大')
+  assert.equal(rows[0].children.length, 1)
+  assert.equal(rows[0].children[0].key, '0-0')
+  assert.equal(rows[0].children[0].name, 'Kitchen')
+  assert.equal(rows[0].children[0].level, '2')
+  assert.equal(rows[0].children[0].bsrBenchmark, '8,000')
+  assert.deepEqual(rows[0].children[0].children, [])
+  assert.equal(rows[1].key, '1')
+  assert.equal(rows[1].name, '—')
+  assert.equal(rows[1].nodeId, '—')
+  assert.equal(rows[1].level, '—')
+  assert.equal(rows[1].bsrBenchmark, '—')
+  assert.deepEqual(rows[1].children, [])
+  assert.deepEqual(buildCategoryRows(null), [])
+  assert.deepEqual(buildCategoryRows({ categoryTree: 'bad' }), [])
+})
+
+test('评论分析展示行：评分分布、情感占比与要点分组', () => {
+  const data = {
+    ratingDistribution: { '1': 1, '2': 0, '3': 2, '4': 5, '5': 12 },
+    sentimentScores: { positive: 0.65, neutral: 0.2, negative: 0.15 },
+    topPraisePoints: ['quiet', '  durable ', '', null],
+    topPainPoints: ['weak magnet'],
+    improvementSuggestions: ['add stronger magnet']
+  }
+  const ratingRows = buildReviewRatingRows(data)
+  assert.deepEqual(
+    ratingRows.map((row) => row.key),
+    ['5', '4', '3', '2', '1']
+  )
+  assert.deepEqual(
+    ratingRows.map((row) => row.star),
+    ['5 星', '4 星', '3 星', '2 星', '1 星']
+  )
+  assert.deepEqual(
+    ratingRows.map((row) => row.count),
+    ['12', '5', '2', '0', '1']
+  )
+
+  const sentimentRows = buildReviewSentimentRows(data)
+  assert.deepEqual(
+    sentimentRows.map((row) => row.key),
+    ['positive', 'neutral', 'negative']
+  )
+  assert.deepEqual(
+    sentimentRows.map((row) => row.label),
+    ['正面', '中性', '负面']
+  )
+  assert.deepEqual(
+    sentimentRows.map((row) => row.percent),
+    ['65%', '20%', '15%']
+  )
+
+  const points = buildReviewPoints(data)
+  assert.deepEqual(points, {
+    praise: ['quiet', 'durable'],
+    pain: ['weak magnet'],
+    suggestions: ['add stronger magnet']
+  })
+
+  assert.deepEqual(buildReviewRatingRows({ ratingDistribution: {} }), [])
+  assert.deepEqual(buildReviewRatingRows({ ratingDistribution: 'bad' }), [])
+  assert.deepEqual(buildReviewRatingRows(null), [])
+  assert.deepEqual(buildReviewSentimentRows({ sentimentScores: {} }), [])
+  assert.deepEqual(buildReviewSentimentRows(null), [])
+  assert.deepEqual(buildReviewPoints(null), { praise: [], pain: [], suggestions: [] })
+})
+
+test('buildKeywordRows 格式化关键词列表并标识竞争度与长尾', () => {
+  const rows = buildKeywordRows({
+    keywords: [
+      {
+        keyword: 'wireless charger',
+        searchVolume: 5200,
+        competition: 'high',
+        suggestedCpc: 1.2,
+        isLongTail: false
+      },
+      {
+        keyword: 'wireless charger fast',
+        searchVolume: 1300,
+        competition: 'low',
+        suggestedCpc: 0.5,
+        isLongTail: true
+      },
+      { keyword: 'mystery', competition: 'unknown', suggestedCpc: 'bad' },
+      null
+    ]
+  })
+  assert.equal(rows.length, 3)
+  assert.deepEqual(rows[0], {
+    keyword: 'wireless charger',
+    searchVolume: '5,200',
+    competition: 'high',
+    competitionLabel: '高竞争',
+    competitionTagType: 'danger',
+    suggestedCpc: '$1.20',
+    isLongTail: false,
+    keywordTypeLabel: '核心词',
+    keywordTypeTagType: 'primary'
+  })
+  assert.equal(rows[1].keyword, 'wireless charger fast')
+  assert.equal(rows[1].searchVolume, '1,300')
+  assert.equal(rows[1].competitionLabel, '低竞争')
+  assert.equal(rows[1].competitionTagType, 'success')
+  assert.equal(rows[1].suggestedCpc, '$0.50')
+  assert.equal(rows[1].isLongTail, true)
+  assert.equal(rows[1].keywordTypeLabel, '长尾词')
+  assert.equal(rows[1].keywordTypeTagType, 'warning')
+  assert.equal(rows[2].searchVolume, '—')
+  assert.equal(rows[2].competitionLabel, '—')
+  assert.equal(rows[2].competitionTagType, 'info')
+  assert.equal(rows[2].suggestedCpc, '—')
+  assert.equal(rows[2].isLongTail, false)
+  assert.deepEqual(buildKeywordRows(null), [])
+  assert.deepEqual(buildKeywordRows({ keywords: 'bad' }), [])
+})
+
+test('buildSupplierRows 格式化供应商列表并标记平台', () => {
+  const rows = buildSupplierRows({
+    currency: 'CNY',
+    suppliers: [
+      {
+        name: '深圳充电器厂',
+        platform: '1688',
+        price: 12.5,
+        minOrderQuantity: 100,
+        shopRating: 4.8,
+        revenue: '1000万',
+        contact: '13800000000',
+        url: 'https://detail.1688.com/offer/1.html',
+        currency: 'CNY'
+      },
+      {
+        name: 'Alibaba Supplier',
+        platform: 'alibaba',
+        price: null,
+        minOrderQuantity: null,
+        shopRating: null,
+        revenue: '',
+        contact: '',
+        url: '',
+        currency: 'USD'
+      },
+      'bad'
+    ]
+  })
+  assert.equal(rows.length, 2)
+  assert.deepEqual(rows[0], {
+    name: '深圳充电器厂',
+    platform: '1688',
+    platformLabel: '1688',
+    price: '¥12.50',
+    minOrderQuantity: '100',
+    shopRating: '4.8',
+    revenue: '1000万',
+    contact: '13800000000',
+    url: 'https://detail.1688.com/offer/1.html',
+    hasUrl: true
+  })
+  assert.equal(rows[1].name, 'Alibaba Supplier')
+  assert.equal(rows[1].platformLabel, 'Alibaba')
+  assert.equal(rows[1].price, '—')
+  assert.equal(rows[1].minOrderQuantity, '—')
+  assert.equal(rows[1].shopRating, '—')
+  assert.equal(rows[1].revenue, '—')
+  assert.equal(rows[1].contact, '—')
+  assert.equal(rows[1].url, '')
+  assert.equal(rows[1].hasUrl, false)
+  assert.deepEqual(buildSupplierRows(null), [])
+  assert.deepEqual(buildSupplierRows({ suppliers: 'bad' }), [])
+})
+
+test('canManageCache 仅 planner 可管理缓存，表单支持 forceRefresh 载荷', () => {
+  assert.equal(canManageCache('planner'), true)
+  assert.equal(canManageCache('buyer'), false)
+  assert.equal(canManageCache('viewer'), false)
+  assert.equal(canManageCache('unknown-role'), false)
+  assert.equal(canManageCache(null), false)
+
+  const forced = validateResearchForm({ query: '宠物饮水机', forceRefresh: true })
+  assert.equal(forced.valid, true)
+  assert.deepEqual(forced.payload, { query: '宠物饮水机', forceRefresh: true })
+
+  const normal = validateResearchForm({ query: '宠物饮水机', forceRefresh: false })
+  assert.equal(normal.valid, true)
+  assert.equal(Object.prototype.hasOwnProperty.call(normal.payload, 'forceRefresh'), false)
+
+  const missing = validateResearchForm({ query: '宠物饮水机' })
+  assert.equal(Object.prototype.hasOwnProperty.call(missing.payload, 'forceRefresh'), false)
+})
+
+test('运行摘要与列表行携带缓存命中标识', () => {
+  const normal = buildResearchRunSummary(SAMPLE_RUN)
+  assert.equal(normal.cached, false)
+  assert.equal(normal.cachedLabel, '实时执行')
+  assert.equal(normal.cachedTagType, 'info')
+
+  const cached = buildResearchRunSummary({ ...SAMPLE_RUN, cached: true })
+  assert.equal(cached.cached, true)
+  assert.equal(cached.cachedLabel, '缓存命中')
+  assert.equal(cached.cachedTagType, 'warning')
+
+  const rows = buildResearchRunRows([
+    SAMPLE_RUN,
+    { ...SAMPLE_RUN, runId: 'run-002', cached: true },
+    { ...SAMPLE_RUN, runId: 'run-003', cached: 'yes' }
+  ])
+  assert.deepEqual(rows.map((row) => row.cached), [false, true, false])
+  assert.deepEqual(rows.map((row) => row.cachedLabel), ['实时执行', '缓存命中', '实时执行'])
+})
+
+test('buildCacheStatsItems 格式化缓存统计并容错', () => {
+  const items = buildCacheStatsItems({ entries: 2, hits: 5, misses: 3, ttlHours: 6 })
+  assert.deepEqual(items.map((item) => item.key), ['entries', 'hits', 'misses', 'ttlHours'])
+  assert.deepEqual(items.map((item) => item.label), [
+    '缓存条目数',
+    '命中次数',
+    '未命中次数',
+    '缓存有效期'
+  ])
+  assert.deepEqual(items.map((item) => item.value), ['2', '5', '3', '6 小时'])
+
+  const fractional = buildCacheStatsItems({ ttlHours: 1.5 })
+  assert.equal(fractional[0].value, '—')
+  assert.equal(fractional[3].value, '1.5 小时')
+
+  const empty = buildCacheStatsItems(null)
+  assert.deepEqual(empty.map((item) => item.value), ['—', '—', '—', '—'])
+  const invalid = buildCacheStatsItems({ entries: 'bad', ttlHours: 'bad' })
+  assert.deepEqual(invalid.map((item) => item.value), ['—', '—', '—', '—'])
 })

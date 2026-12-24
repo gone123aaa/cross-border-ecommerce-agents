@@ -6,6 +6,7 @@
         <h1>选品调研发起</h1>
         <p>
           输入选品问题或关键词，系统识别意图后同步执行九步 Pipeline、单工具分析或通用问答；
+          相同参数在 6 小时缓存有效期内复用结果（命中时新建历史记录并标记缓存命中）。
           返回后展示步骤进度、来源与置信度标识、关键图表与调研报告。不展示伪造的实时进度。
         </p>
       </div>
@@ -70,6 +71,12 @@
             />
           </el-form-item>
         </div>
+
+        <el-form-item v-if="canManageCacheFlag" label="缓存控制">
+          <el-checkbox v-model="form.forceRefresh">
+            强制刷新（跳过 6 小时缓存并覆盖写入，仅计划员可用）
+          </el-checkbox>
+        </el-form-item>
       </el-form>
 
       <div class="form-actions">
@@ -93,14 +100,18 @@
       </div>
     </el-card>
 
-    <!-- 按运行 ID 查看结果详情（历史记录列表留待后续阶段） -->
+    <!-- 按运行 ID 查看结果详情 -->
     <section ref="lookupCardRef" class="lookup-section">
       <el-card shadow="never" class="lookup-card">
         <template #header>
           <div class="card-header">
             <strong>按运行 ID 查看结果</strong>
             <span class="muted">
-              历史记录列表将在后续阶段提供；输入运行 ID 可直接打开结果详情页
+              历史记录列表可在
+              <router-link to="/product-research/history" class="history-link">
+                历史记录页
+              </router-link>
+              查看；输入运行 ID 可直接打开结果详情页
             </span>
           </div>
         </template>
@@ -158,6 +169,7 @@ import {
   RESEARCH_LANGUAGE_MAX_LENGTH,
   RESEARCH_QUERY_MAX_LENGTH,
   buildRunDetailPath,
+  canManageCache,
   canRunResearch,
   validateResearchForm
 } from '@/utils/productResearch'
@@ -166,8 +178,8 @@ const route = useRoute()
 const router = useRouter()
 const store = useUserStore()
 
-// 表单状态：marketplace 与 language 留空表示不传，由后端默认处理
-const form = reactive({ query: '', marketplace: '', language: '' })
+// 表单状态：marketplace 与 language 留空表示不传，由后端默认处理；forceRefresh 仅计划员可选
+const form = reactive({ query: '', marketplace: '', language: '', forceRefresh: false })
 const errors = ref({})
 const submitting = ref(false)
 const submitError = ref('')
@@ -182,6 +194,7 @@ const lookupInputRef = ref(null)
 const lookupCardRef = ref(null)
 
 const canRun = computed(() => canRunResearch(store.role))
+const canManageCacheFlag = computed(() => canManageCache(store.role))
 const detailPath = computed(() => buildRunDetailPath(runResult.value?.runId))
 
 // 通过侧边栏「结果详情」进入（?lookup=1）时聚焦运行 ID 输入框并滚动到查询卡片
@@ -228,7 +241,7 @@ async function handleSubmit() {
 /**
  * 执行调研请求：静默请求（错误在页面内联展示），成功后保存运行详情并提示。
  *
- * @param {{ query: string, marketplace?: string, language?: string }} payload 已校验请求载荷。
+ * @param {{ query: string, marketplace?: string, language?: string, forceRefresh?: boolean }} payload 已校验请求载荷。
  * @returns {Promise<void>} 无返回值
  */
 async function executeRun(payload) {
@@ -237,7 +250,9 @@ async function executeRun(payload) {
   try {
     const data = await createResearchRun(payload, { silent: true })
     runResult.value = data
-    ElMessage.success('调研完成，已生成结果')
+    ElMessage.success(
+      data?.cached ? '命中运行级缓存，已返回结果' : '调研完成，已生成结果'
+    )
   } catch (err) {
     runResult.value = null
     submitError.value = err?.message || '请稍后重试'
@@ -266,6 +281,7 @@ function handleReset() {
   form.query = ''
   form.marketplace = ''
   form.language = ''
+  form.forceRefresh = false
   errors.value = {}
   submitError.value = ''
   lastPayload = null

@@ -35,6 +35,8 @@ FROZEN_ROUTES = {
     ("post", "/api/v1/product-research/runs"),
     ("get", "/api/v1/product-research/runs"),
     ("get", "/api/v1/product-research/runs/{runId}"),
+    ("delete", "/api/v1/product-research/cache"),
+    ("get", "/api/v1/product-research/cache/stats"),
 }
 
 _HTTP_METHODS = {"get", "post", "put", "patch", "delete"}
@@ -101,7 +103,12 @@ def test_write_request_schemas_use_camel_case_fields(api: ApiHarness) -> None:
     assert set(resume_schema["properties"]) == {"asOf"}
     assert "required" not in resume_schema or not resume_schema["required"]
     research_schema = schemas["ResearchRunCreateRequest"]
-    assert set(research_schema["properties"]) == {"query", "marketplace", "language"}
+    assert set(research_schema["properties"]) == {
+        "query",
+        "marketplace",
+        "language",
+        "forceRefresh",
+    }
     assert set(research_schema["required"]) == {"query"}
 
 

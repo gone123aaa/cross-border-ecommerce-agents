@@ -26,6 +26,11 @@ test('角色矩阵与后端 RBAC 一致：planner 全部、buyer 只读+运行�
   assert.deepEqual(getPermissions('viewer'), [PERMISSIONS.READ])
   assert.equal(PERMISSIONS.ROLLBACK_POLICY, 'rollback_policy')
   assert.equal(PERMISSIONS.CONFIGURE_AUTONOMY, 'configure_autonomy')
+  assert.equal(PERMISSIONS.MANAGE_CACHE, 'manage_cache')
+  assert.equal(hasPermission('planner', PERMISSIONS.MANAGE_CACHE), true)
+  assert.equal(hasPermission('buyer', PERMISSIONS.MANAGE_CACHE), false)
+  assert.equal(hasPermission('viewer', PERMISSIONS.MANAGE_CACHE), false)
+  assert.equal(PERMISSION_LABELS[PERMISSIONS.MANAGE_CACHE], '管理调研缓存')
 })
 
 test('hasPermission 按角色判定操作权限', () => {

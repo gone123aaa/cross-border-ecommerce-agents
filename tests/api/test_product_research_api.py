@@ -75,6 +75,7 @@ SUMMARY_KEYS = {
     "createdBy",
     "createdAt",
     "updatedAt",
+    "cached",
 }
 DETAIL_KEYS = SUMMARY_KEYS | {
     "intentResult",
@@ -213,6 +214,7 @@ def make_api(tmp_path: Path) -> Iterator[Callable[..., ApiHarness]]:
         review: FakeReviewAdapter | None = None,
         keyword: FakeKeywordAdapter | None = None,
         supplier: FakeSupplierAdapter | None = None,
+        **settings_overrides: object,
     ) -> ApiHarness:
         case_dir = tmp_path / f"case-{next(counter)}"
         case_dir.mkdir()
@@ -225,6 +227,7 @@ def make_api(tmp_path: Path) -> Iterator[Callable[..., ApiHarness]]:
             review=review if review is not None else FakeReviewAdapter(),
             keyword=keyword if keyword is not None else FakeKeywordAdapter(),
             supplier=supplier if supplier is not None else FakeSupplierAdapter(),
+            **settings_overrides,
         )
         harnesses.append(harness)
         return harness
@@ -272,6 +275,8 @@ def _run_count(api: ApiHarness) -> int:
         ("post", RUNS_URL),
         ("get", RUNS_URL),
         ("get", f"{RUNS_URL}/unknown"),
+        ("delete", "/api/v1/product-research/cache"),
+        ("get", "/api/v1/product-research/cache/stats"),
     ],
 )
 def test_requests_without_token_return_401(
@@ -582,7 +587,9 @@ def test_full_pipeline_run_is_persisted_and_returned(
         "message",
         "answer",
         "intentResult",
+        "cached",
     }
+    assert params["cached"] is False
     assert params["language"] == "zh-CN"
     assert params["path"] == "pipeline"
     assert params["llmCalls"] == 2
@@ -919,3 +926,177 @@ def test_get_missing_run_returns_404(make_api: Callable[..., ApiHarness]) -> Non
     payload = resp.json()
     assert payload["code"] == 40400
     assert payload["message"] == "运行记录不存在"
+
+
+# ---------------------------------------------------------------------------
+# 运行级缓存与缓存管理（FR-016 / ACC-023）
+# ---------------------------------------------------------------------------
+
+CACHE_URL = "/api/v1/product-research/cache"
+CACHE_STATS_URL = f"{CACHE_URL}/stats"
+
+
+def test_same_params_hit_cache_and_create_new_cached_run(
+    make_api: Callable[..., ApiHarness],
+) -> None:
+    """相同参数第二次调用命中缓存：不重复调 LLM，但新增历史记录并标记 cached。"""
+    llm = _fake_llm(_intent_json("qna"), "缓存回答")
+    api = make_api(llm=llm)
+
+    first = api.client.post(
+        RUNS_URL, json={"query": "宠物饮水机"}, headers=api.auth_headers("planner")
+    )
+    assert first.status_code == 200, first.text
+    first_data = first.json()["data"]
+    assert first_data["cached"] is False
+    assert first_data["llmCalls"] == 2
+    llm_calls_after_first = len(llm.calls)
+    assert llm_calls_after_first == 2
+
+    second = api.client.post(
+        RUNS_URL,
+        json={"query": "  宠物饮水机  ", "marketplace": "US"},
+        headers=api.auth_headers("buyer"),
+    )
+    assert second.status_code == 200, second.text
+    second_data = second.json()["data"]
+    assert second_data["cached"] is True
+    assert second_data["runId"] != first_data["runId"]
+    assert second_data["createdBy"] == "buyer"
+    assert second_data["llmCalls"] == 0
+    assert second_data["answer"] == "缓存回答"
+    assert second_data["path"] == "qna"
+    assert len(llm.calls) == llm_calls_after_first
+
+    # 两条历史记录都保留，详情与列表均带 cached 标记
+    listed = api.client.get(RUNS_URL, headers=api.auth_headers("viewer"))
+    assert listed.status_code == 200, listed.text
+    items = listed.json()["data"]["items"]
+    assert len(items) == 2
+    by_id = {item["runId"]: item for item in items}
+    assert by_id[first_data["runId"]]["cached"] is False
+    assert by_id[second_data["runId"]]["cached"] is True
+    for item in items:
+        assert set(item) == SUMMARY_KEYS
+
+    detail = api.client.get(
+        f"{RUNS_URL}/{second_data['runId']}", headers=api.auth_headers("viewer")
+    )
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["data"]["cached"] is True
+
+    stats = api.client.get(CACHE_STATS_URL, headers=api.auth_headers("viewer"))
+    assert stats.status_code == 200, stats.text
+    assert stats.json()["data"] == {
+        "entries": 1,
+        "hits": 1,
+        "misses": 1,
+        "ttlHours": 6.0,
+    }
+
+
+def test_buyer_cannot_force_refresh_but_planner_can(
+    make_api: Callable[..., ApiHarness],
+) -> None:
+    """强制刷新仅 planner 可用：buyer 返回 403/40300 且不执行；planner 可重算并覆盖缓存。"""
+    llm = _fake_llm(
+        _intent_json("qna"),
+        "第一次回答",
+        _intent_json("qna"),
+        "强制刷新回答",
+    )
+    api = make_api(llm=llm)
+
+    first = api.client.post(
+        RUNS_URL, json={"query": "宠物饮水机"}, headers=api.auth_headers("planner")
+    )
+    assert first.status_code == 200, first.text
+    calls_after_first = len(llm.calls)
+    runs_after_first = _run_count(api)
+
+    denied = api.client.post(
+        RUNS_URL,
+        json={"query": "宠物饮水机", "forceRefresh": True},
+        headers=api.auth_headers("buyer"),
+    )
+    assert denied.status_code == 403, denied.text
+    assert denied.json()["code"] == 40300
+    assert len(llm.calls) == calls_after_first
+    assert _run_count(api) == runs_after_first
+
+    refreshed = api.client.post(
+        RUNS_URL,
+        json={"query": "宠物饮水机", "forceRefresh": True},
+        headers=api.auth_headers("planner"),
+    )
+    assert refreshed.status_code == 200, refreshed.text
+    refreshed_data = refreshed.json()["data"]
+    assert refreshed_data["cached"] is False
+    assert refreshed_data["runId"] != first.json()["data"]["runId"]
+    assert refreshed_data["answer"] == "强制刷新回答"
+    assert refreshed_data["llmCalls"] == 2
+    assert len(llm.calls) == calls_after_first + 2
+    assert _run_count(api) == runs_after_first + 1
+
+    # 覆盖后的缓存被下一次普通请求命中
+    third = api.client.post(
+        RUNS_URL, json={"query": "宠物饮水机"}, headers=api.auth_headers("buyer")
+    )
+    assert third.status_code == 200, third.text
+    third_data = third.json()["data"]
+    assert third_data["cached"] is True
+    assert third_data["answer"] == "强制刷新回答"
+    assert len(llm.calls) == calls_after_first + 2
+
+
+def test_cache_clear_and_stats_rbac_and_shape(
+    make_api: Callable[..., ApiHarness],
+) -> None:
+    """缓存统计只读三角色可访问；清理仅 planner，buyer/viewer 返回 403/40300。"""
+    llm = _fake_llm(_intent_json("qna"), "回答")
+    api = make_api(llm=llm)
+    planner = api.auth_headers("planner")
+    buyer = api.auth_headers("buyer")
+    viewer = api.auth_headers("viewer")
+
+    created = api.client.post(
+        RUNS_URL, json={"query": "宠物饮水机"}, headers=planner
+    )
+    assert created.status_code == 200, created.text
+
+    for headers in (buyer, planner, viewer):
+        resp = api.client.get(CACHE_STATS_URL, headers=headers)
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["data"] == {
+            "entries": 1,
+            "hits": 0,
+            "misses": 1,
+            "ttlHours": 6.0,
+        }
+
+    for headers in (buyer, viewer):
+        denied = api.client.delete(CACHE_URL, headers=headers)
+        assert denied.status_code == 403, denied.text
+        assert denied.json()["code"] == 40300
+    assert api.client.get(CACHE_STATS_URL, headers=viewer).json()["data"]["entries"] == 1
+
+    cleared = api.client.delete(CACHE_URL, headers=planner)
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["data"] == {"cleared": 1}
+    assert api.client.get(CACHE_STATS_URL, headers=viewer).json()["data"]["entries"] == 0
+
+    again = api.client.delete(CACHE_URL, headers=planner)
+    assert again.status_code == 200, again.text
+    assert again.json()["data"] == {"cleared": 0}
+
+
+def test_cache_stats_reflects_configured_ttl(
+    make_api: Callable[..., ApiHarness],
+) -> None:
+    """缓存 TTL 取配置项 research_cache_ttl_hours（默认 6 小时，可显式覆盖）。"""
+    api = make_api(research_cache_ttl_hours=2)
+
+    resp = api.client.get(CACHE_STATS_URL, headers=api.auth_headers("viewer"))
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"]["ttlHours"] == 2.0

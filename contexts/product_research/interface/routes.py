@@ -1,8 +1,8 @@
-"""选品调研 HTTP 路由：发起调研、分页列表与运行详情。
+"""选品调研 HTTP 路由：发起调研、分页列表、运行详情与缓存管理。
 
 所有路由挂在 `/api/v1/product-research` 前缀下，登录后按 RBAC 角色校验权限
-（查看所有角色、发起仅 planner/buyer），返回统一 `ok(...)` 响应结构；
-领域异常经 `translate_domain_errors()` 转为统一错误。
+（查看所有角色、发起仅 planner/buyer、强制刷新与缓存清理仅 planner），返回统一
+`ok(...)` 响应结构；领域异常经 `translate_domain_errors()` 转为统一错误。
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, Path, Query
 
 from contexts.product_research.application.service import ProductResearchService
 from contexts.product_research.domain.models import Permission, Role
+from contexts.product_research.domain.rules import ensure_permission
 from contexts.product_research.interface.dependencies import (
     get_service,
     require_permission,
@@ -20,6 +21,7 @@ from contexts.product_research.interface.dependencies import (
 )
 from contexts.product_research.interface.schemas import (
     ResearchRunCreateRequest,
+    serialize_cache_stats,
     serialize_run_detail,
     serialize_run_page,
 )
@@ -30,9 +32,10 @@ from shared.infrastructure.web.response import ok
 
 router = APIRouter(prefix="/api/v1/product-research", tags=["product-research"])
 
-# RBAC 权限依赖：查看三角色均可；发起调研仅 planner/buyer。
+# RBAC 权限依赖：查看三角色均可；发起调研仅 planner/buyer；缓存管理仅 planner。
 _READ = Depends(require_permission(Permission.READ))
 _RUN = Depends(require_permission(Permission.RUN))
+_MANAGE_CACHE = Depends(require_permission(Permission.MANAGE_CACHE))
 
 
 def _pagination(
@@ -54,27 +57,33 @@ def _pagination(
 @router.post("/runs")
 def create_run(
     body: ResearchRunCreateRequest,
-    _role: Role = _RUN,
+    role: Role = _RUN,
     user: CurrentUser = Depends(get_current_user),
     service: ProductResearchService = Depends(get_service),
 ) -> dict[str, Any]:
     """同步执行一次选品调研并保存结果，返回运行详情。
 
     Args:
-        body: 发起参数（query、可选 marketplace/language）。
-        _role: 通过 run 权限校验的角色（planner/buyer）。
+        body: 发起参数（query、可选 marketplace/language 与 forceRefresh）。
+        role: 通过 run 权限校验的角色（planner/buyer）。
         user: 当前登录用户（记录发起人）。
         service: 请求级选品调研应用服务。
 
     Returns:
-        统一响应包装的运行详情（含意图结果、步骤快照、报告或回答）。
+        统一响应包装的运行详情（含意图结果、步骤快照、报告或回答与 cached 标记）。
+
+    Raises:
+        ForbiddenError: 非 planner 请求 forceRefresh=true。
     """
     with translate_domain_errors():
+        if body.force_refresh:
+            ensure_permission(role, Permission.MANAGE_CACHE)
         record = service.create_run(
             query=body.query,
             marketplace=body.marketplace,
             language=body.language,
             created_by=user.username,
+            force_refresh=body.force_refresh,
         )
     return ok(serialize_run_detail(record))
 
@@ -127,3 +136,37 @@ def get_run(
         if record is None:
             raise NotFoundError("运行记录不存在")
     return ok(serialize_run_detail(record))
+
+
+@router.delete("/cache")
+def clear_cache(
+    _role: Role = _MANAGE_CACHE,
+    service: ProductResearchService = Depends(get_service),
+) -> dict[str, Any]:
+    """清空选品调研内存缓存（仅 planner/manage_cache 权限）。
+
+    Args:
+        _role: 通过 manage_cache 权限校验的角色（planner）。
+        service: 请求级选品调研应用服务。
+
+    Returns:
+        统一响应包装的清除条数 ``{"cleared": n}``。
+    """
+    return ok({"cleared": service.clear_cache()})
+
+
+@router.get("/cache/stats")
+def get_cache_stats(
+    _role: Role = _READ,
+    service: ProductResearchService = Depends(get_service),
+) -> dict[str, Any]:
+    """返回选品调研内存缓存统计（三角色只读可访问）。
+
+    Args:
+        _role: 通过只读权限校验的角色。
+        service: 请求级选品调研应用服务。
+
+    Returns:
+        统一响应包装的缓存统计（entries/hits/misses/ttlHours）。
+    """
+    return ok(serialize_cache_stats(service.cache_stats()))

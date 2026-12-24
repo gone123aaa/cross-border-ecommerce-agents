@@ -201,6 +201,36 @@ const SALES_BASIS_LABELS = Object.freeze({
   none: '无法估算'
 })
 
+/** 关键词竞争度中文名与标签色。 */
+export const KEYWORD_COMPETITION_LABELS = Object.freeze({
+  low: '低竞争',
+  medium: '中竞争',
+  high: '高竞争'
+})
+
+export const KEYWORD_COMPETITION_TAG_TYPES = Object.freeze({
+  low: 'success',
+  medium: 'warning',
+  high: 'danger'
+})
+
+/** 供应商平台中文名映射。 */
+export const SUPPLIER_PLATFORM_LABELS = Object.freeze({
+  1688: '1688',
+  alibaba: 'Alibaba'
+})
+
+/** 评论情感中文名映射。 */
+export const REVIEW_SENTIMENT_LABELS = Object.freeze({
+  positive: '正面',
+  neutral: '中性',
+  negative: '负面'
+})
+
+/** 供应链维度评分分档说明（与后端 score_supply_chain 口径一致）。 */
+export const SUPPLY_CHAIN_TIER_NOTE =
+  '供应链维度按可用供应商数量分档：≥5 家 90 分、3–4 家 75 分、1–2 家 60 分、0 家或不可用 0 分'
+
 /** 意图附加参数中文名映射；未列出的键原样展示。 */
 const RESEARCH_PARAM_LABELS = Object.freeze({
   timeframe: '时间范围',
@@ -231,6 +261,16 @@ export const RESEARCH_LANGUAGE_MAX_LENGTH = 16
  */
 export function canRunResearch(role) {
   return hasPermission(role, PERMISSIONS.RUN)
+}
+
+/**
+ * 判断角色是否可管理选品调研缓存（强制刷新、清理缓存；需要 manage_cache 权限，仅 planner）。
+ *
+ * @param {string} role 角色。
+ * @returns {boolean} 具备 manage_cache 权限返回 true。
+ */
+export function canManageCache(role) {
+  return hasPermission(role, PERMISSIONS.MANAGE_CACHE)
 }
 
 /**
@@ -279,6 +319,7 @@ export function validateResearchForm(form) {
   const payload = { query }
   if (marketplace) payload.marketplace = marketplace
   if (language) payload.language = language
+  if (source.forceRefresh === true) payload.forceRefresh = true
   return { valid: Object.keys(errors).length === 0, errors, payload }
 }
 
@@ -302,6 +343,7 @@ export function buildResearchRunSummary(item) {
   const source = item && typeof item === 'object' ? item : {}
   const status = typeof source.status === 'string' ? source.status : ''
   const stopReason = typeof source.stopReason === 'string' ? source.stopReason : ''
+  const cached = source.cached === true
   return {
     runId: formatText(source.runId),
     query: formatText(source.query),
@@ -320,8 +362,27 @@ export function buildResearchRunSummary(item) {
     pathLabel: labelOf(RESEARCH_PATH_LABELS, source.path, EMPTY_TEXT),
     createdBy: formatText(source.createdBy),
     createdAt: formatDateTime(source.createdAt),
-    updatedAt: formatDateTime(source.updatedAt)
+    updatedAt: formatDateTime(source.updatedAt),
+    cached,
+    cachedLabel: cached ? '缓存命中' : '实时执行',
+    cachedTagType: cached ? 'warning' : 'info'
   }
+}
+
+/**
+ * 把缓存统计（GET /cache/stats）整理为键值展示项。
+ *
+ * @param {Record<string, unknown>|null|undefined} stats 缓存统计。
+ * @returns {Array<{ key: string, label: string, value: string }>} 缓存统计展示项。
+ */
+export function buildCacheStatsItems(stats) {
+  const source = asObject(stats)
+  return [
+    { key: 'entries', label: '缓存条目数', value: formatInteger(source.entries) },
+    { key: 'hits', label: '命中次数', value: formatInteger(source.hits) },
+    { key: 'misses', label: '未命中次数', value: formatInteger(source.misses) },
+    { key: 'ttlHours', label: '缓存有效期', value: formatTtlHours(source.ttlHours) }
+  ]
 }
 
 /**
@@ -508,6 +569,14 @@ export function buildStepDataItems(row) {
       return buildProfitItems(data)
     case 'competitor':
       return buildCompetitorItems(data)
+    case 'category':
+      return buildCategoryItems(data)
+    case 'review':
+      return buildReviewItems(data)
+    case 'keyword':
+      return buildKeywordItems(data)
+    case 'supplier':
+      return buildSupplierItems(data)
     case 'score':
       return buildScoreItems(data)
     default:
@@ -713,6 +782,143 @@ export function buildScoreRows(data) {
 }
 
 /**
+ * 按可用供应商数量返回供应链维度分档文案（与后端 score_supply_chain 一致）。
+ *
+ * @param {unknown} supplierCount 可用供应商数量。
+ * @returns {string} 分档文案（如「≥5 家（90 分）」）。
+ */
+export function describeSupplyChainTier(supplierCount) {
+  const count = toNumber(supplierCount)
+  if (count === null || count <= 0) return '0 家或不可用（0 分）'
+  if (count >= 5) return '≥5 家（90 分）'
+  if (count >= 3) return '3–4 家（75 分）'
+  return '1–2 家（60 分）'
+}
+
+/**
+ * 展开类目穿透步骤的类目树为表格树行（保留 children 供树形表格使用）。
+ *
+ * @param {Record<string, unknown>|null|undefined} data 类目步骤 data（含 categoryTree）。
+ * @returns {Array<Record<string, unknown>>} 类目树行。
+ */
+export function buildCategoryRows(data) {
+  const source = asObject(data)
+  const tree = Array.isArray(source.categoryTree) ? source.categoryTree : []
+  return buildCategoryNodeRows(tree, '')
+}
+
+/**
+ * 构造评论评分分布行（固定 5 星到 1 星）；无有效分布时返回空数组。
+ *
+ * @param {Record<string, unknown>|null|undefined} data 评论步骤 data（含 ratingDistribution）。
+ * @returns {Array<{ key: string, star: string, count: string }>} 评分分布行。
+ */
+export function buildReviewRatingRows(data) {
+  const source = asObject(data)
+  const distribution = asObject(source.ratingDistribution)
+  const hasEntry = Object.values(distribution).some((value) => toNumber(value) !== null)
+  if (!hasEntry) return []
+  return ['5', '4', '3', '2', '1'].map((star) => ({
+    key: star,
+    star: `${star} 星`,
+    count: formatInteger(distribution[star])
+  }))
+}
+
+/**
+ * 构造评论情感占比行（正面 / 中性 / 负面）；无有效占比时返回空数组。
+ *
+ * @param {Record<string, unknown>|null|undefined} data 评论步骤 data（含 sentimentScores）。
+ * @returns {Array<{ key: string, label: string, percent: string }>} 情感占比行。
+ */
+export function buildReviewSentimentRows(data) {
+  const source = asObject(data)
+  const scores = asObject(source.sentimentScores)
+  const rows = []
+  for (const key of ['positive', 'neutral', 'negative']) {
+    const value = toNumber(scores[key])
+    if (value === null) continue
+    rows.push({
+      key,
+      label: REVIEW_SENTIMENT_LABELS[key],
+      percent: formatRatePercent(value)
+    })
+  }
+  return rows
+}
+
+/**
+ * 整理评论步骤的称赞点、痛点与改进建议列表（过滤空值与非法项）。
+ *
+ * @param {Record<string, unknown>|null|undefined} data 评论步骤 data。
+ * @returns {{ praise: string[], pain: string[], suggestions: string[] }} 要点分组。
+ */
+export function buildReviewPoints(data) {
+  const source = asObject(data)
+  return {
+    praise: normalizeStringList(source.topPraisePoints),
+    pain: normalizeStringList(source.topPainPoints),
+    suggestions: normalizeStringList(source.improvementSuggestions)
+  }
+}
+
+/**
+ * 整理关键词研究步骤的关键词明细行（竞争度中文名与标签色、长尾标记）。
+ *
+ * @param {Record<string, unknown>|null|undefined} data 关键词步骤 data（含 keywords）。
+ * @returns {Array<Record<string, unknown>>} 关键词行。
+ */
+export function buildKeywordRows(data) {
+  const source = asObject(data)
+  const list = Array.isArray(source.keywords) ? source.keywords : []
+  return list
+    .filter((item) => item && typeof item === 'object' && !Array.isArray(item))
+    .map((item) => {
+      const isLongTail = item.isLongTail === true
+      return {
+        keyword: formatText(item.keyword),
+        searchVolume: formatInteger(item.searchVolume),
+        competition: typeof item.competition === 'string' ? item.competition : '',
+        competitionLabel: labelOf(KEYWORD_COMPETITION_LABELS, item.competition, EMPTY_TEXT),
+        competitionTagType: tagTypeOf(KEYWORD_COMPETITION_TAG_TYPES, item.competition),
+        suggestedCpc: formatCurrency(item.suggestedCpc, 'USD'),
+        isLongTail,
+        keywordTypeLabel: isLongTail ? '长尾词' : '核心词',
+        keywordTypeTagType: isLongTail ? 'warning' : 'primary'
+      }
+    })
+}
+
+/**
+ * 整理供应商寻源步骤的供应商明细行（平台、报价、MOQ、店铺评分与链接）。
+ *
+ * @param {Record<string, unknown>|null|undefined} data 供应商步骤 data（含 suppliers）。
+ * @returns {Array<Record<string, unknown>>} 供应商行。
+ */
+export function buildSupplierRows(data) {
+  const source = asObject(data)
+  const list = Array.isArray(source.suppliers) ? source.suppliers : []
+  return list
+    .filter((item) => item && typeof item === 'object' && !Array.isArray(item))
+    .map((item) => {
+      const url = cleanText(item.url)
+      const currency = formatText(item.currency, '') || formatText(source.currency, 'CNY')
+      return {
+        name: formatText(item.name),
+        platform: typeof item.platform === 'string' ? item.platform : '',
+        platformLabel: labelOf(SUPPLIER_PLATFORM_LABELS, item.platform, EMPTY_TEXT),
+        price: formatCurrency(item.price, currency),
+        minOrderQuantity: formatInteger(item.minOrderQuantity),
+        shopRating: formatNumber(item.shopRating, { maximumFractionDigits: 2 }),
+        revenue: formatText(item.revenue),
+        contact: formatText(item.contact),
+        url,
+        hasUrl: url.length > 0
+      }
+    })
+}
+
+/**
  * 构造趋势步骤关键指标。
  *
  * @param {Record<string, unknown>} data 趋势步骤 data。
@@ -891,6 +1097,178 @@ function buildScoreItems(data) {
 }
 
 /**
+ * 构造类目穿透步骤关键指标。
+ *
+ * @param {Record<string, unknown>} data 类目步骤 data。
+ * @returns {Array<{ key: string, label: string, value: string, tagType?: string }>} 指标展示项。
+ */
+function buildCategoryItems(data) {
+  return [
+    { key: 'categoryName', label: '类目名称', value: formatText(data.categoryName) },
+    { key: 'depth', label: '下钻深度', value: formatInteger(data.depth) },
+    { key: 'nodeCount', label: '节点数', value: formatInteger(data.nodeCount) },
+    { key: 'sourceName', label: '数据来源', value: formatText(data.sourceName) },
+    withAvailability({ key: 'available', label: '数据状态' }, data.available)
+  ]
+}
+
+/**
+ * 构造评论分析步骤关键指标。
+ *
+ * @param {Record<string, unknown>} data 评论步骤 data。
+ * @returns {Array<{ key: string, label: string, value: string, tagType?: string }>} 指标展示项。
+ */
+function buildReviewItems(data) {
+  const sentiment = asObject(data.sentimentScores)
+  const asins = normalizeStringList(data.asins).join('、')
+  return [
+    { key: 'asins', label: '分析 ASIN', value: asins || EMPTY_TEXT },
+    { key: 'reviewCount', label: '评论数', value: formatInteger(data.reviewCount) },
+    {
+      key: 'avgRating',
+      label: '平均评分',
+      value: formatNumber(data.avgRating, { maximumFractionDigits: 2 })
+    },
+    {
+      key: 'positiveSentiment',
+      label: '正面情感占比',
+      value: formatRatePercent(sentiment.positive)
+    },
+    {
+      key: 'negativeSentiment',
+      label: '负面情感占比',
+      value: formatRatePercent(sentiment.negative)
+    },
+    { key: 'sourceName', label: '数据来源', value: formatText(data.sourceName) },
+    withAvailability({ key: 'available', label: '数据状态' }, data.available)
+  ]
+}
+
+/**
+ * 构造关键词研究步骤关键指标。
+ *
+ * @param {Record<string, unknown>} data 关键词步骤 data。
+ * @returns {Array<{ key: string, label: string, value: string, tagType?: string }>} 指标展示项。
+ */
+function buildKeywordItems(data) {
+  const core = normalizeStringList(data.coreKeywords)
+  const longTail = normalizeStringList(data.longTailKeywords)
+  const lowCompetition = normalizeStringList(data.lowCompetitionKeywords)
+  return [
+    { key: 'keywordCount', label: '关键词数', value: formatInteger(data.keywordCount) },
+    { key: 'coreKeywords', label: '核心词', value: core.join('、') || EMPTY_TEXT },
+    { key: 'longTailKeywords', label: '长尾词', value: longTail.join('、') || EMPTY_TEXT },
+    {
+      key: 'lowCompetitionKeywords',
+      label: '低竞争词',
+      value: lowCompetition.join('、') || EMPTY_TEXT
+    },
+    { key: 'sourceName', label: '数据来源', value: formatText(data.sourceName) },
+    withAvailability({ key: 'available', label: '数据状态' }, data.available)
+  ]
+}
+
+/**
+ * 构造供应商寻源步骤关键指标（含供应链分档文案）。
+ *
+ * @param {Record<string, unknown>} data 供应商步骤 data。
+ * @returns {Array<{ key: string, label: string, value: string, tagType?: string }>} 指标展示项。
+ */
+function buildSupplierItems(data) {
+  const priceRange = asObject(data.priceRange)
+  const currency = formatText(data.currency, 'CNY')
+  const supplyCount = resolveSupplierCount(data)
+  return [
+    { key: 'supplierCount', label: '供应商数量', value: formatInteger(data.supplierCount) },
+    {
+      key: 'platform',
+      label: '寻源平台',
+      value: labelOf(SUPPLIER_PLATFORM_LABELS, data.platform, EMPTY_TEXT)
+    },
+    {
+      key: 'priceRange',
+      label: '报价区间',
+      value: formatCurrencyRange(priceRange.min, priceRange.max, currency)
+    },
+    { key: 'currency', label: '币种', value: formatText(data.currency) },
+    {
+      key: 'supplyChainTier',
+      label: '供应链分档',
+      value: describeSupplyChainTier(supplyCount)
+    },
+    { key: 'sourceName', label: '数据来源', value: formatText(data.sourceName) },
+    withAvailability({ key: 'available', label: '数据状态' }, data.available)
+  ]
+}
+
+/**
+ * 递归展开类目树节点为带路径 key 的表格行。
+ *
+ * @param {unknown} nodes 类目节点数组。
+ * @param {string} prefix 父级路径前缀。
+ * @returns {Array<Record<string, unknown>>} 类目树行。
+ */
+function buildCategoryNodeRows(nodes, prefix) {
+  if (!Array.isArray(nodes)) return []
+  return nodes
+    .filter((node) => node && typeof node === 'object' && !Array.isArray(node))
+    .map((node, index) => {
+      const key = prefix ? `${prefix}-${index}` : String(index)
+      return {
+        key,
+        name: formatText(node.name),
+        nodeId: formatText(node.nodeId),
+        level: formatInteger(node.level),
+        bsrBenchmark: formatInteger(node.bsrBenchmark),
+        marketSizeEstimate: formatText(node.marketSizeEstimate),
+        children: buildCategoryNodeRows(node.children, key)
+      }
+    })
+}
+
+/**
+ * 从供应商步骤 data 解析可用供应商数量：优先 supplierCount，缺失时回退 suppliers 长度。
+ *
+ * @param {Record<string, unknown>} data 供应商步骤 data。
+ * @returns {number|null} 可用供应商数量；无数据返回 null。
+ */
+function resolveSupplierCount(data) {
+  const raw = toNumber(data.supplierCount)
+  if (raw !== null) return raw
+  if (Array.isArray(data.suppliers)) return data.suppliers.length
+  return null
+}
+
+/**
+ * 把数组中的字符串项去空白并过滤空值/非法项。
+ *
+ * @param {unknown} value 原始数组。
+ * @returns {string[]} 清洗后的字符串列表。
+ */
+function normalizeStringList(value) {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter((item) => typeof item === 'string')
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0)
+}
+
+/**
+ * 按币种格式化金额区间（如供应商报价区间）；两端都非法时回退占位符。
+ *
+ * @param {unknown} min 下限。
+ * @param {unknown} max 上限。
+ * @param {string} currency 币种代码。
+ * @returns {string} 金额区间文本。
+ */
+function formatCurrencyRange(min, max, currency) {
+  const low = toNumber(min)
+  const high = toNumber(max)
+  if (low === null && high === null) return EMPTY_TEXT
+  return `${formatCurrency(low, currency)} ~ ${formatCurrency(high, currency)}`
+}
+
+/**
  * 为指标补全数据可用性文案与标签色；非布尔值保持占位符。
  *
  * @param {{ key: string, label: string }} base 指标基础信息。
@@ -972,6 +1350,18 @@ function formatPercentValue(value) {
   const number = toNumber(value)
   if (number === null) return EMPTY_TEXT
   return `${formatNumber(number, { maximumFractionDigits: 2 })}%`
+}
+
+/**
+ * 缓存有效期小时数格式化（如 6 → "6 小时"）；非法或负数回退占位符。
+ *
+ * @param {unknown} value 小时数。
+ * @returns {string} 展示文本。
+ */
+function formatTtlHours(value) {
+  const number = toNumber(value)
+  if (number === null || number < 0) return EMPTY_TEXT
+  return `${formatNumber(number, { maximumFractionDigits: 1 })} 小时`
 }
 
 /**

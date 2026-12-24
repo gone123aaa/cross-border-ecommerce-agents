@@ -22,6 +22,8 @@ from contexts.product_research.domain.models import (
     CategoryTreeResult,
     KeywordSuggestionResult,
     Marketplace,
+    ResearchCacheEntry,
+    ResearchCacheStats,
     ResearchRunRecord,
     ResearchRunSummaryRecord,
     ReviewFetchResult,
@@ -229,6 +231,31 @@ class SupplierPort(Protocol):
         Raises:
             ValueError: 产品名称为空、价格区间或数量非法。
         """
+        ...
+
+
+@runtime_checkable
+class ResearchCachePort(Protocol):
+    """选品调研结果缓存端口：按缓存键读写带 TTL 的运行结果快照。"""
+
+    def get(self, key: str) -> ResearchCacheEntry | None:
+        """按缓存键读取未过期条目并记录命中/未命中；过期条目自动失效。"""
+        ...
+
+    def set(self, key: str, record: ResearchRunRecord) -> ResearchCacheEntry:
+        """写入或覆盖缓存条目并返回条目。"""
+        ...
+
+    def delete(self, key: str) -> bool:
+        """删除指定缓存条目；存在并删除返回 True。"""
+        ...
+
+    def clear(self) -> int:
+        """清空全部缓存条目并返回清除条数。"""
+        ...
+
+    def stats(self) -> ResearchCacheStats:
+        """返回当前有效条目数、累计命中/未命中次数与 TTL。"""
         ...
 
 

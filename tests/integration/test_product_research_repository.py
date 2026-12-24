@@ -204,7 +204,9 @@ def test_save_and_get_roundtrip_across_sessions(make_session: Callable[[], Sessi
             "message",
             "answer",
             "intentResult",
+            "cached",
         }
+        assert params["cached"] is False
         assert params["path"] == "pipeline"
         assert params["llmCalls"] == 4
         assert params["language"] == "zh-CN"
@@ -336,3 +338,31 @@ def test_duplicate_run_id_rolls_back_run_and_step_rows(
     loaded = SqlResearchRunRepository(make_session()).get("run-dup")
     assert loaded is not None
     assert loaded.report == "# 调研报告\n\n综合评分 75。"
+
+
+def test_cached_flag_roundtrip_in_params_and_summary(
+    make_session: Callable[[], Session],
+) -> None:
+    """cached 标记写入 params_json 并在详情与列表摘要中还原（不改表结构）。"""
+    from dataclasses import replace
+
+    record = replace(
+        _pipeline_record("run-cached", created_at=BASE_TIME),
+        cached=True,
+    )
+    saved = SqlResearchRunRepository(make_session()).save(record)
+    assert saved.cached is True
+
+    loaded = SqlResearchRunRepository(make_session()).get("run-cached")
+    assert loaded is not None
+    assert loaded.cached is True
+
+    with make_session() as session:
+        row = session.get(ResearchRunModel, "run-cached")
+        assert row is not None
+        assert json.loads(row.params_json)["cached"] is True
+
+    items, total = SqlResearchRunRepository(make_session()).list_page(page=1, page_size=10)
+    assert total == 1
+    assert items[0].run_id == "run-cached"
+    assert items[0].cached is True

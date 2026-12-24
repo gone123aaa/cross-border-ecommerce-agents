@@ -38,6 +38,7 @@ from contexts.product_research.infrastructure.google_trends_adapter import (
 from contexts.product_research.infrastructure.llm_adapter import (
     OpenAICompatibleLLMAdapter,
 )
+from contexts.product_research.infrastructure.memory_cache import MemoryResearchCache
 from contexts.product_research.infrastructure.repositories import (
     SqlResearchRunRepository,
 )
@@ -99,6 +100,10 @@ class ProductResearchContainer:
         self._review: object | None = None
         self._keyword: object | None = None
         self._supplier: object | None = None
+        # 运行级内存缓存：同一容器跨请求共享，TTL 取配置 research_cache_ttl_hours（默认 6）。
+        self._cache = MemoryResearchCache(
+            ttl_hours=settings.research_cache_ttl_hours
+        )
 
     @property
     def settings(self) -> Settings:
@@ -220,6 +225,7 @@ class ProductResearchContainer:
         return ProductResearchService(
             orchestrator=orchestrator,
             repository=SqlResearchRunRepository(session),
+            cache=self._cache,
         )
 
 

@@ -10,6 +10,14 @@
               {{ summary.statusLabel }}
             </el-tag>
             <el-tag
+              v-if="summary.cached"
+              type="warning"
+              effect="light"
+              disable-transitions
+            >
+              缓存命中
+            </el-tag>
+            <el-tag
               v-if="summary.stopReason"
               :type="summary.stopReasonTagType"
               effect="light"
@@ -22,6 +30,9 @@
       </template>
 
       <p v-if="summary.query !== '—'" class="run-query">{{ summary.query }}</p>
+      <p v-if="summary.cached" class="cache-note">
+        本次结果命中运行级缓存（有效期内复用），未重复调用外部数据源与 LLM。
+      </p>
 
       <el-alert
         v-if="stoppedAlert"
@@ -234,7 +245,150 @@
               </el-table>
             </template>
 
-            <!-- 综合评分步骤：雷达图与维度明细表 -->
+            <!-- 类目穿透步骤：类目树明细表 -->
+            <el-table
+              v-if="step.step === 'category' && categoryRows.length"
+              :data="categoryRows"
+              row-key="key"
+              default-expand-all
+              stripe
+              size="small"
+              class="p1-table"
+            >
+              <el-table-column prop="name" label="类目名称" min-width="200" show-overflow-tooltip />
+              <el-table-column prop="level" label="层级" min-width="70" align="right" />
+              <el-table-column prop="bsrBenchmark" label="BSR 基准线" min-width="110" align="right" />
+              <el-table-column
+                prop="marketSizeEstimate"
+                label="类目规模估计"
+                min-width="150"
+                show-overflow-tooltip
+              />
+              <el-table-column prop="nodeId" label="节点 ID" min-width="120" show-overflow-tooltip />
+            </el-table>
+
+            <!-- 评论分析步骤：评分分布、情感占比与要点/改进建议 -->
+            <template v-if="step.step === 'review'">
+              <div v-if="reviewRatingRows.length || reviewSentimentRows.length" class="review-tables">
+                <el-table
+                  v-if="reviewRatingRows.length"
+                  :data="reviewRatingRows"
+                  size="small"
+                  class="p1-table"
+                >
+                  <el-table-column prop="star" label="星级" min-width="80" />
+                  <el-table-column prop="count" label="评论数" min-width="80" align="right" />
+                </el-table>
+                <el-table
+                  v-if="reviewSentimentRows.length"
+                  :data="reviewSentimentRows"
+                  size="small"
+                  class="p1-table"
+                >
+                  <el-table-column prop="label" label="情感倾向" min-width="80" />
+                  <el-table-column prop="percent" label="占比" min-width="80" align="right" />
+                </el-table>
+              </div>
+              <div v-if="reviewPointGroups.length" class="review-points">
+                <div v-for="group in reviewPointGroups" :key="group.key" class="point-group">
+                  <span class="point-title">{{ group.label }}</span>
+                  <ul class="point-list">
+                    <li v-for="(item, index) in group.items" :key="`${group.key}-${index}`">
+                      {{ item }}
+                    </li>
+                  </ul>
+                </div>
+              </div>
+            </template>
+
+            <!-- 关键词研究步骤：关键词明细表 -->
+            <el-table
+              v-if="step.step === 'keyword' && keywordRows.length"
+              :data="keywordRows"
+              size="small"
+              class="p1-table"
+            >
+              <el-table-column prop="keyword" label="关键词" min-width="200" show-overflow-tooltip />
+              <el-table-column
+                prop="searchVolume"
+                label="月搜索量（估计）"
+                min-width="130"
+                align="right"
+              />
+              <el-table-column label="竞争度" min-width="100">
+                <template #default="{ row }">
+                  <el-tag
+                    :type="row.competitionTagType"
+                    effect="light"
+                    size="small"
+                    disable-transitions
+                  >
+                    {{ row.competitionLabel }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column
+                prop="suggestedCpc"
+                label="建议 CPC（估计）"
+                min-width="130"
+                align="right"
+              />
+              <el-table-column label="关键词类型" min-width="100">
+                <template #default="{ row }">
+                  <el-tag
+                    :type="row.keywordTypeTagType"
+                    effect="light"
+                    size="small"
+                    disable-transitions
+                  >
+                    {{ row.keywordTypeLabel }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+            </el-table>
+
+            <!-- 供应商寻源步骤：供应商明细表 -->
+            <el-table
+              v-if="step.step === 'supplier' && supplierRows.length"
+              :data="supplierRows"
+              size="small"
+              class="p1-table"
+            >
+              <el-table-column prop="name" label="供应商" min-width="180" show-overflow-tooltip />
+              <el-table-column prop="platformLabel" label="平台" min-width="80" />
+              <el-table-column prop="price" label="报价" min-width="100" align="right" />
+              <el-table-column
+                prop="minOrderQuantity"
+                label="MOQ"
+                min-width="80"
+                align="right"
+              />
+              <el-table-column prop="shopRating" label="店铺评分" min-width="90" align="right" />
+              <el-table-column prop="revenue" label="营收" min-width="100" show-overflow-tooltip />
+              <el-table-column
+                prop="contact"
+                label="联系方式"
+                min-width="130"
+                show-overflow-tooltip
+              />
+              <el-table-column label="链接" min-width="160" show-overflow-tooltip>
+                <template #default="{ row }">
+                  <el-link
+                    v-if="row.hasUrl"
+                    :href="row.url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    type="primary"
+                  >
+                    {{ row.url }}
+                  </el-link>
+                  <span v-else class="muted">—</span>
+                </template>
+              </el-table-column>
+            </el-table>
+
+            <!-- 综合评分步骤：供应链分档说明、雷达图与维度明细表 -->
+            <p v-if="step.step === 'score'" class="tier-note">{{ supplyChainTierNote }}</p>
             <div v-if="step.step === 'score' && scoreData" class="score-layout">
               <div v-if="scoreOption" class="chart-block score-chart">
                 <ResearchChart :option="scoreOption" label="综合评分雷达图" height="300px" />
@@ -286,16 +440,23 @@ import { computed } from 'vue'
 import ResearchChart from '@/components/ResearchChart.vue'
 import { formatText } from '@/utils/format'
 import {
+  SUPPLY_CHAIN_TIER_NOTE,
+  buildCategoryRows,
   buildCompetitorPriceOption,
   buildCompetitorRows,
+  buildKeywordRows,
   buildResearchIntentParamRows,
   buildResearchResultText,
   buildResearchRunMetaItems,
   buildResearchRunSummary,
+  buildReviewPoints,
+  buildReviewRatingRows,
+  buildReviewSentimentRows,
   buildScoreChartOption,
   buildScoreRows,
   buildStepDataItems,
   buildStepProgress,
+  buildSupplierRows,
   buildTrendChartOption,
   findStepData
 } from '@/utils/productResearch'
@@ -375,6 +536,26 @@ const competitorPriceOption = computed(() =>
 const scoreData = computed(() => findStepData(props.run?.steps, 'score'))
 const scoreOption = computed(() => buildScoreChartOption(scoreData.value))
 const scoreRows = computed(() => buildScoreRows(scoreData.value))
+const supplyChainTierNote = SUPPLY_CHAIN_TIER_NOTE
+
+// P1 四步：类目树、评论汇总与要点、关键词明细、供应商明细
+const categoryData = computed(() => findStepData(props.run?.steps, 'category'))
+const categoryRows = computed(() => buildCategoryRows(categoryData.value))
+const reviewData = computed(() => findStepData(props.run?.steps, 'review'))
+const reviewRatingRows = computed(() => buildReviewRatingRows(reviewData.value))
+const reviewSentimentRows = computed(() => buildReviewSentimentRows(reviewData.value))
+const reviewPoints = computed(() => buildReviewPoints(reviewData.value))
+const reviewPointGroups = computed(() =>
+  [
+    { key: 'praise', label: '好评要点', items: reviewPoints.value.praise },
+    { key: 'pain', label: '差评要点', items: reviewPoints.value.pain },
+    { key: 'suggestions', label: '改进建议', items: reviewPoints.value.suggestions }
+  ].filter((group) => group.items.length > 0)
+)
+const keywordData = computed(() => findStepData(props.run?.steps, 'keyword'))
+const keywordRows = computed(() => buildKeywordRows(keywordData.value))
+const supplierData = computed(() => findStepData(props.run?.steps, 'supplier'))
+const supplierRows = computed(() => buildSupplierRows(supplierData.value))
 
 const resultText = computed(() => buildResearchResultText(props.run))
 </script>
@@ -410,6 +591,15 @@ const resultText = computed(() => buildResearchResultText(props.run))
 }
 .summary-alert {
   margin-bottom: 14px;
+}
+.cache-note {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #fff8e6;
+  color: #8a5a00;
+  font-size: 12px;
+  line-height: 1.6;
 }
 .run-message {
   margin: 0 0 14px;
@@ -572,6 +762,44 @@ const resultText = computed(() => buildResearchResultText(props.run))
 }
 .competitor-table {
   margin-top: 12px;
+}
+.p1-table {
+  margin-top: 12px;
+}
+.review-tables {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.review-points {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.point-group {
+  padding: 10px 14px;
+  border: 1px solid #eceff4;
+  border-radius: 8px;
+  background: #fafbfc;
+}
+.point-title {
+  color: #697483;
+  font-size: 12px;
+}
+.point-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: #24292f;
+  font-size: 13px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.tier-note {
+  margin: 12px 0 0;
+  color: #697483;
+  font-size: 12px;
 }
 .score-layout {
   display: grid;

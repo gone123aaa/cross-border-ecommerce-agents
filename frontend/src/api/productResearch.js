@@ -1,6 +1,7 @@
 /**
  * 选品调研接口封装（对应后端 /api/v1/product-research）。
- * 3 个接口：发起调研、分页查询运行记录、查询运行详情；路径与请求体字段遵循冻结契约。
+ * 5 个接口：发起调研、分页查询运行记录、查询运行详情、清理缓存与查询缓存统计；
+ * 路径与请求体字段遵循冻结契约。
  */
 import request from './request'
 
@@ -50,4 +51,26 @@ export function fetchResearchRuns(params = {}, config = {}) {
  */
 export function fetchResearchRunDetail(runId, config = {}) {
   return request.get(`${BASE}/runs/${encodePath(runId)}`, config)
+}
+
+/**
+ * 清空选品调研内存缓存（仅 planner / manage_cache 权限）。
+ *
+ * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方内联展示错误）
+ * @returns {Promise<{ cleared: number }>} 清除条数
+ * @throws {Error} 请求失败时 reject
+ */
+export function clearResearchCache(config = {}) {
+  return request.delete(`${BASE}/cache`, config)
+}
+
+/**
+ * 查询选品调研内存缓存统计（登录用户可读）。
+ *
+ * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方内联展示错误）
+ * @returns {Promise<{ entries: number, hits: number, misses: number, ttlHours: number }>} 缓存统计
+ * @throws {Error} 请求失败时 reject
+ */
+export function fetchResearchCacheStats(config = {}) {
+  return request.get(`${BASE}/cache/stats`, config)
 }

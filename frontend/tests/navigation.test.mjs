@@ -7,6 +7,7 @@ import { NAV_MODULES, buildMenuModules, resolveActiveMenu } from '../src/utils/n
 const ROUTE_RECORDS = {
   Home: { meta: { title: '首页' } },
   ProductResearch: { meta: { permission: 'read' } },
+  ProductResearchHistory: { meta: { permission: 'read' } },
   ProductResearchRunDetail: { meta: { permission: 'read' } },
   Dashboard: { meta: { permission: 'read' } },
   Decision: { meta: { permission: 'read' } },
@@ -60,7 +61,7 @@ test('NAV_MODULES 固定六个一级模块并保持需求顺序', () => {
   }
   assert.deepEqual(
     NAV_MODULES[1].items.map((item) => item.title),
-    ['调研发起', '结果详情']
+    ['调研发起', '历史记录', '结果详情']
   )
   assert.deepEqual(
     NAV_MODULES[2].items.map((item) => item.routeName),
@@ -81,7 +82,7 @@ test('buildMenuModules 按角色与路由权限构建三个启用模块和三个
     )
     assert.deepEqual(
       menu.slice(0, 3).map((mod) => mod.items.length),
-      [1, 2, 6]
+      [1, 3, 6]
     )
     for (const mod of menu.slice(0, 3)) {
       assert.equal(mod.planning, false)
@@ -97,13 +98,13 @@ test('buildMenuModules 按角色与路由权限构建三个启用模块和三个
     )
     assert.deepEqual(
       menu[1].items.map((item) => item.index),
-      ['/product-research', '/product-research?lookup=1']
+      ['/product-research', '/product-research/history', '/product-research?lookup=1']
     )
     assert.deepEqual(
       menu[2].items.map((item) => item.index),
       ['/dashboard', '/decision', '/drafts', '/approvals', '/orders', '/runs']
     )
-    assert.deepEqual(menu[1].items[1].activePrefixes, ['/product-research/runs/'])
+    assert.deepEqual(menu[1].items[2].activePrefixes, ['/product-research/runs/'])
     for (const mod of menu.slice(3)) {
       assert.equal(mod.planning, true)
       assert.equal(mod.disabled, true)
@@ -179,6 +180,10 @@ test('resolveActiveMenu 按路径、查询参数与前缀匹配当前高亮菜�
 
   assert.equal(resolveActiveMenu(menu, { path: '/home' }), '/home')
   assert.equal(resolveActiveMenu(menu, { path: '/product-research' }), '/product-research')
+  assert.equal(
+    resolveActiveMenu(menu, { path: '/product-research/history' }),
+    '/product-research/history'
+  )
   assert.equal(
     resolveActiveMenu(menu, { path: '/product-research', query: { lookup: '1' } }),
     '/product-research?lookup=1'

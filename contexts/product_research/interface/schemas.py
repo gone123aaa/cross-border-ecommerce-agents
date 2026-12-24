@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from contexts.product_research.domain.models import (
     IntentResult,
     Marketplace,
+    ResearchCacheStats,
     ResearchRunRecord,
     ResearchRunSummaryRecord,
     ResearchStepRecord,
@@ -30,6 +31,8 @@ class ResearchRunCreateRequest(BaseModel):
     query: str = Field(min_length=1, max_length=1000)
     marketplace: Marketplace | None = None
     language: str | None = Field(default=None, max_length=16)
+    # 强制刷新跳过缓存并覆盖写入；仅 planner 可用，由路由层校验 manage_cache 权限。
+    force_refresh: bool = Field(default=False, alias="forceRefresh")
 
     @field_validator("query", mode="before")
     @classmethod
@@ -142,6 +145,7 @@ def serialize_run_summary(record: ResearchRunSummaryRecord) -> dict[str, Any]:
         "createdBy": record.created_by,
         "createdAt": _iso(record.created_at),
         "updatedAt": _iso(record.updated_at),
+        "cached": record.cached,
     }
 
 
@@ -166,6 +170,7 @@ def serialize_run_detail(record: ResearchRunRecord) -> dict[str, Any]:
         "createdBy": record.created_by,
         "createdAt": _iso(record.created_at),
         "updatedAt": _iso(record.updated_at),
+        "cached": record.cached,
     }
     return {
         **summary,
@@ -201,4 +206,21 @@ def serialize_run_page(
         "total": total,
         "page": page,
         "pageSize": page_size,
+    }
+
+
+def serialize_cache_stats(stats: ResearchCacheStats) -> dict[str, Any]:
+    """序列化内存缓存统计为 camelCase 响应。
+
+    Args:
+        stats: 缓存统计视图。
+
+    Returns:
+        含 entries/hits/misses/ttlHours 的字典。
+    """
+    return {
+        "entries": stats.entries,
+        "hits": stats.hits,
+        "misses": stats.misses,
+        "ttlHours": stats.ttl_hours,
     }

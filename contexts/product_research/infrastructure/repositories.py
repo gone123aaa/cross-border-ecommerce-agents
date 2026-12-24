@@ -76,6 +76,7 @@ def _encode_params(record: ResearchRunRecord) -> str:
         "llmCalls": record.llm_calls,
         "message": record.message,
         "answer": record.answer,
+        "cached": record.cached,
         "intentResult": {
             "query": intent_result.query,
             "intent": intent_result.intent.value,
@@ -259,6 +260,7 @@ class SqlResearchRunRepository:
             created_by=row.created_by,
             created_at=_as_utc(row.created_at),
             updated_at=_as_utc(row.updated_at),
+            cached=payload.get("cached") is True,
         )
 
     def list_page(
@@ -307,4 +309,5 @@ class SqlResearchRunRepository:
             created_by=row.created_by,
             created_at=_as_utc(row.created_at),
             updated_at=_as_utc(row.updated_at),
+            cached=payload.get("cached") is True,
         )

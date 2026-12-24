@@ -18,30 +18,39 @@ from contexts.product_research.application.orchestrator import (
 from contexts.product_research.domain.models import (
     PIPELINE_ORDER,
     Marketplace,
+    ResearchCacheStats,
     ResearchRunRecord,
     ResearchRunSummaryRecord,
     ResearchStepRecord,
     RunStatus,
 )
-from contexts.product_research.domain.ports import ResearchRunRepository
+from contexts.product_research.domain.ports import (
+    ResearchCachePort,
+    ResearchRunRepository,
+)
+from contexts.product_research.domain.rules import build_research_cache_key
 
 
 class ProductResearchService:
-    """选品调研应用服务：执行编排并落库，提供列表与详情查询。"""
+    """选品调研应用服务：执行编排并落库，提供列表与详情查询与运行级缓存。"""
 
     def __init__(
         self,
         orchestrator: ProductResearchOrchestrator,
         repository: ResearchRunRepository,
+        *,
+        cache: ResearchCachePort | None = None,
     ) -> None:
         """初始化应用服务。
 
         Args:
             orchestrator: 选品调研统一编排器。
             repository: 运行记录仓储端口实现。
+            cache: 可选运行级结果缓存端口；未注入时不启用缓存。
         """
         self._orchestrator = orchestrator
         self._repository = repository
+        self._cache = cache
 
     def create_run(
         self,
@@ -50,14 +59,16 @@ class ProductResearchService:
         marketplace: str | Marketplace | None = None,
         language: str | None = None,
         created_by: str,
+        force_refresh: bool = False,
     ) -> ResearchRunRecord:
-        """同步执行一次调研运行并保存结果。
+        """同步执行一次调研运行并保存结果（命中缓存时新建历史记录并标记 cached）。
 
         Args:
             query: 用户输入，空内容或非法站点由编排器抛出 DomainError。
             marketplace: 可选显式站点。
             language: 可选输出语言。
             created_by: 发起用户名。
+            force_refresh: 是否强制跳过缓存读取并覆盖写入（仅 planner 由接口层校验）。
 
         Returns:
             保存后的完整运行记录。
@@ -66,6 +77,17 @@ class ProductResearchService:
             DomainError: 输入为空或站点不受支持。
             ValueError: 持久化违反完整性约束。
         """
+        cache_key = (
+            build_research_cache_key(query, marketplace, language)
+            if self._cache is not None
+            else None
+        )
+        if self._cache is not None and cache_key is not None and not force_refresh:
+            entry = self._cache.get(cache_key)
+            if entry is not None:
+                cached_record = _record_from_cache(entry.record, created_by=created_by)
+                return self._repository.save(cached_record)
+
         result = self._orchestrator.run(
             query, marketplace=marketplace, language=language
         )
@@ -84,7 +106,22 @@ class ProductResearchService:
             language=language,
             created_by=created_by,
         )
-        return self._repository.save(record)
+        saved = self._repository.save(record)
+        if self._cache is not None and cache_key is not None:
+            self._cache.set(cache_key, saved)
+        return saved
+
+    def clear_cache(self) -> int:
+        """清空运行级结果缓存并返回清除条数；未启用缓存时返回 0。"""
+        if self._cache is None:
+            return 0
+        return self._cache.clear()
+
+    def cache_stats(self) -> ResearchCacheStats:
+        """返回缓存统计；未启用缓存时返回全 0 统计。"""
+        if self._cache is None:
+            return ResearchCacheStats(entries=0, hits=0, misses=0, ttl_hours=0)
+        return self._cache.stats()
 
     def list_runs(
         self, *, page: int, page_size: int
@@ -151,4 +188,27 @@ def _record_from_output(output: StepOutput) -> ResearchStepRecord:
         message=output.message,
         data=dict(output.data),
         llm_calls=output.llm_calls,
+    )
+
+
+def _record_from_cache(
+    cached: ResearchRunRecord,
+    *,
+    created_by: str,
+) -> ResearchRunRecord:
+    """把缓存快照复制为一条新的运行记录（新 runId、当前发起人、cached=True、本次 LLM 调用 0）。"""
+    return ResearchRunRecord(
+        run_id=str(uuid4()),
+        intent_result=cached.intent_result,
+        path=cached.path,
+        status=cached.status,
+        stop_reason=cached.stop_reason,
+        steps=cached.steps,
+        report=cached.report,
+        answer=cached.answer,
+        llm_calls=0,
+        message=cached.message,
+        language=cached.language,
+        created_by=created_by,
+        cached=True,
     )

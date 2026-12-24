@@ -55,6 +55,12 @@ export const NAV_MODULES = Object.freeze(
           path: '/product-research'
         },
         {
+          key: 'product-research-history',
+          title: '历史记录',
+          routeName: 'ProductResearchHistory',
+          path: '/product-research/history'
+        },
+        {
           key: 'product-research-detail',
           title: '结果详情',
           routeName: 'ProductResearchRunDetail',
