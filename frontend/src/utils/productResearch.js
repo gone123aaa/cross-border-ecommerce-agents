@@ -1,0 +1,1030 @@
+/**
+ * 选品调研纯函数：枚举标签与标签色、表单校验、步骤进度、来源降级标识、
+ * 关键指标提取与 ECharts 趋势/竞品价格/评分雷达配置。
+ * 不依赖 Vue / Element Plus / ECharts 运行时，便于用 Node 内置测试运行器直接测试。
+ */
+import {
+  EMPTY_TEXT,
+  formatCurrency,
+  formatDateTime,
+  formatInteger,
+  formatNumber,
+  formatText
+} from './format.js'
+import { PERMISSIONS, hasPermission } from './permission.js'
+import { buildPageQuery, labelOf, tagTypeOf } from './supplyChain.js'
+
+/** 目标站点中文名映射。 */
+export const MARKETPLACE_LABELS = Object.freeze({
+  US: '美国站',
+  UK: '英国站',
+  DE: '德国站',
+  JP: '日本站',
+  CA: '加拿大站'
+})
+
+/** 目标站点下拉选项，顺序与后端枚举一致。 */
+export const MARKETPLACE_OPTIONS = Object.freeze(
+  ['US', 'UK', 'DE', 'JP', 'CA'].map((value) => ({ value, label: MARKETPLACE_LABELS[value] }))
+)
+
+/** 识别意图中文名映射。 */
+export const RESEARCH_INTENT_LABELS = Object.freeze({
+  full_pipeline: '全流程调研',
+  market_overview: '市场概览',
+  trend: '趋势分析',
+  category: '类目穿透',
+  competitor: '竞品分析',
+  review: '评论分析',
+  keyword: '关键词研究',
+  profit: '利润测算',
+  supplier: '供应商寻源',
+  score: '综合评分',
+  qna: '通用问答'
+})
+
+/** 执行路径中文名映射。 */
+export const RESEARCH_PATH_LABELS = Object.freeze({
+  pipeline: '九步 Pipeline',
+  single_step: '单工具分析',
+  qna: '通用问答'
+})
+
+/** 九步 Pipeline 固定顺序。 */
+export const RESEARCH_STEP_ORDER = Object.freeze([
+  'market_overview',
+  'trend',
+  'category',
+  'competitor',
+  'review',
+  'keyword',
+  'profit',
+  'supplier',
+  'score'
+])
+
+/** Pipeline 步骤中文名映射。 */
+export const RESEARCH_STEP_LABELS = Object.freeze({
+  market_overview: '市场概览',
+  trend: '趋势分析',
+  category: '类目穿透',
+  competitor: '竞品分析',
+  review: '评论分析',
+  keyword: '关键词研究',
+  profit: '利润测算',
+  supplier: '供应商寻源',
+  score: '综合评分'
+})
+
+/** 运行状态中文名与标签色。 */
+export const RESEARCH_RUN_STATUS_LABELS = Object.freeze({
+  running: '运行中',
+  completed: '已完成',
+  stopped: '已停止',
+  failed: '失败'
+})
+
+export const RESEARCH_RUN_STATUS_TAG_TYPES = Object.freeze({
+  running: 'primary',
+  completed: 'success',
+  stopped: 'warning',
+  failed: 'danger'
+})
+
+/** 步骤状态中文名与标签色。 */
+export const RESEARCH_STEP_STATUS_LABELS = Object.freeze({
+  pending: '等待中',
+  running: '执行中',
+  completed: '已完成',
+  failed: '失败',
+  skipped: '已跳过'
+})
+
+export const RESEARCH_STEP_STATUS_TAG_TYPES = Object.freeze({
+  pending: 'info',
+  running: 'primary',
+  completed: 'success',
+  failed: 'danger',
+  skipped: 'info'
+})
+
+/** 数据来源中文名与标签色（兜底/混合来源需要显式标识）。 */
+export const DATA_SOURCE_LABELS = Object.freeze({
+  live: '实时数据',
+  fallback: '兜底数据',
+  mixed: '混合来源',
+  none: '无外部数据'
+})
+
+export const DATA_SOURCE_TAG_TYPES = Object.freeze({
+  live: 'success',
+  fallback: 'warning',
+  mixed: 'warning',
+  none: 'info'
+})
+
+/** 置信度中文名与标签色。 */
+export const CONFIDENCE_LABELS = Object.freeze({
+  high: '高置信度',
+  medium: '中置信度',
+  low: '低置信度'
+})
+
+export const CONFIDENCE_TAG_TYPES = Object.freeze({
+  high: 'success',
+  medium: 'warning',
+  low: 'danger'
+})
+
+/** 提前终止原因中文名与标签色。 */
+export const RESEARCH_STOP_REASON_LABELS = Object.freeze({
+  trend_down: '趋势下行',
+  profit_below_target: '利润率低于目标',
+  llm_budget_exceeded: 'LLM 调用预算已用尽'
+})
+
+export const RESEARCH_STOP_REASON_TAG_TYPES = Object.freeze({
+  trend_down: 'danger',
+  profit_below_target: 'danger',
+  llm_budget_exceeded: 'warning'
+})
+
+/** 趋势方向中文名映射。 */
+export const TREND_DIRECTION_LABELS = Object.freeze({
+  up: '上升',
+  stable: '平稳',
+  down: '下降'
+})
+
+/** 综合推荐中文名与标签色。 */
+export const RECOMMENDATION_LABELS = Object.freeze({
+  go: '建议进入',
+  caution: '谨慎评估',
+  abandon: '建议放弃'
+})
+
+export const RECOMMENDATION_TAG_TYPES = Object.freeze({
+  go: 'success',
+  caution: 'warning',
+  abandon: 'danger'
+})
+
+/** 综合等级标签色。 */
+export const GRADE_TAG_TYPES = Object.freeze({
+  A: 'success',
+  B: 'primary',
+  C: 'warning',
+  D: 'danger'
+})
+
+/** 综合评分五个维度固定顺序与中文名。 */
+export const SCORE_DIMENSION_ORDER = Object.freeze([
+  'market_demand',
+  'trend',
+  'competition',
+  'profit',
+  'supply_chain'
+])
+
+export const SCORE_DIMENSION_LABELS = Object.freeze({
+  market_demand: '市场需求',
+  trend: '趋势',
+  competition: '竞争',
+  profit: '盈利能力',
+  supply_chain: '供应链'
+})
+
+/** 竞品月销量估算依据中文名映射。 */
+const SALES_BASIS_LABELS = Object.freeze({
+  bsr: '按 BSR 估算',
+  review_count: '按评论数估算',
+  none: '无法估算'
+})
+
+/** 意图附加参数中文名映射；未列出的键原样展示。 */
+const RESEARCH_PARAM_LABELS = Object.freeze({
+  timeframe: '时间范围',
+  product_count: '样本数量',
+  selling_price: '售价',
+  cost_price: '成本价',
+  weight_lb: '重量（lb）',
+  size_tier: '尺寸档位',
+  storage_fee: '仓储费',
+  shipping_cost: '头程运费',
+  duty_rate: '关税率',
+  commission_rate: '佣金率',
+  target_margin: '目标利润率',
+  currency: '币种'
+})
+
+/** 调研问题最大长度（与后端请求校验一致）。 */
+export const RESEARCH_QUERY_MAX_LENGTH = 1000
+
+/** 输出语言最大长度（与后端请求校验一致）。 */
+export const RESEARCH_LANGUAGE_MAX_LENGTH = 16
+
+/**
+ * 判断角色是否可发起选品调研（需要 run 权限，viewer 不可发起）。
+ *
+ * @param {string} role 角色。
+ * @returns {boolean} 具备 run 权限返回 true。
+ */
+export function canRunResearch(role) {
+  return hasPermission(role, PERMISSIONS.RUN)
+}
+
+/**
+ * 根据运行 ID 生成选品调研结果详情页路径（hash 路由）；运行 ID 去空白后编码，空值返回空字符串。
+ *
+ * @param {unknown} runId 运行 ID（字符串或数字）。
+ * @returns {string} 结果详情页路径；无有效 ID 时返回 ''。
+ */
+export function buildRunDetailPath(runId) {
+  const raw = typeof runId === 'number' && Number.isFinite(runId) ? String(runId) : runId
+  const id = cleanText(raw)
+  if (!id) return ''
+  return `/product-research/runs/${encodeURIComponent(id)}`
+}
+
+/**
+ * 校验发起调研表单并构造后端请求载荷。
+ * 规则与后端一致：query 去空白后 1~1000 字符；marketplace 可选且限定五站点；
+ * language 可选且不超过 16 字符；空值不进入载荷。
+ *
+ * @param {{ query?: unknown, marketplace?: unknown, language?: unknown }|null|undefined} form 表单输入。
+ * @returns {{ valid: boolean, errors: Record<string, string>, payload: Record<string, string> }} 校验结果、错误信息与请求载荷。
+ */
+export function validateResearchForm(form) {
+  const source = form && typeof form === 'object' ? form : {}
+  const query = cleanText(source.query)
+  const marketplace = cleanText(source.marketplace).toUpperCase()
+  const language = cleanText(source.language)
+  const errors = {}
+
+  if (!query) {
+    errors.query = '请输入调研问题或关键词'
+  } else if (query.length > RESEARCH_QUERY_MAX_LENGTH) {
+    errors.query = `调研问题不超过 ${RESEARCH_QUERY_MAX_LENGTH} 个字符`
+  }
+  if (
+    marketplace &&
+    !Object.prototype.hasOwnProperty.call(MARKETPLACE_LABELS, marketplace)
+  ) {
+    errors.marketplace = '不支持的目标站点'
+  }
+  if (language.length > RESEARCH_LANGUAGE_MAX_LENGTH) {
+    errors.language = `输出语言不超过 ${RESEARCH_LANGUAGE_MAX_LENGTH} 个字符`
+  }
+
+  const payload = { query }
+  if (marketplace) payload.marketplace = marketplace
+  if (language) payload.language = language
+  return { valid: Object.keys(errors).length === 0, errors, payload }
+}
+
+/**
+ * 构建运行列表分页查询参数（规范化 page 与 pageSize）。
+ *
+ * @param {{ page?: number|string, pageSize?: number|string }|null|undefined} [params] 分页参数。
+ * @returns {{ page: number, pageSize: number }} 规范化后的分页参数。
+ */
+export function buildResearchRunQuery(params = {}) {
+  return buildPageQuery(params)
+}
+
+/**
+ * 把运行摘要或详情整理为统一展示对象（枚举转中文与标签色，时间转北京时间）。
+ *
+ * @param {Record<string, unknown>|null|undefined} item 运行摘要（列表项或详情）。
+ * @returns {Record<string, string>} 展示字段与枚举标签。
+ */
+export function buildResearchRunSummary(item) {
+  const source = item && typeof item === 'object' ? item : {}
+  const status = typeof source.status === 'string' ? source.status : ''
+  const stopReason = typeof source.stopReason === 'string' ? source.stopReason : ''
+  return {
+    runId: formatText(source.runId),
+    query: formatText(source.query),
+    keyword: formatText(source.keyword),
+    intent: typeof source.intent === 'string' ? source.intent : '',
+    intentLabel: labelOf(RESEARCH_INTENT_LABELS, source.intent, EMPTY_TEXT),
+    marketplace: typeof source.marketplace === 'string' ? source.marketplace : '',
+    marketplaceLabel: labelOf(MARKETPLACE_LABELS, source.marketplace, EMPTY_TEXT),
+    status,
+    statusLabel: labelOf(RESEARCH_RUN_STATUS_LABELS, status, EMPTY_TEXT),
+    statusTagType: tagTypeOf(RESEARCH_RUN_STATUS_TAG_TYPES, status),
+    stopReason,
+    stopReasonLabel: labelOf(RESEARCH_STOP_REASON_LABELS, stopReason, EMPTY_TEXT),
+    stopReasonTagType: tagTypeOf(RESEARCH_STOP_REASON_TAG_TYPES, stopReason),
+    path: typeof source.path === 'string' ? source.path : '',
+    pathLabel: labelOf(RESEARCH_PATH_LABELS, source.path, EMPTY_TEXT),
+    createdBy: formatText(source.createdBy),
+    createdAt: formatDateTime(source.createdAt),
+    updatedAt: formatDateTime(source.updatedAt)
+  }
+}
+
+/**
+ * 批量整理运行摘要列表为表格行，过滤非法条目。
+ *
+ * @param {Array<Record<string, unknown>>|null|undefined} items 运行摘要列表。
+ * @returns {Array<Record<string, string>>} 展示行。
+ */
+export function buildResearchRunRows(items) {
+  if (!Array.isArray(items)) return []
+  return items
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => buildResearchRunSummary(item))
+}
+
+/**
+ * 构建运行详情页元信息项（按固定顺序展示，缺失值回退占位符）。
+ *
+ * @param {Record<string, unknown>|null|undefined} run 运行详情。
+ * @returns {Array<{ key: string, label: string, value: string }>} 元信息展示项。
+ */
+export function buildResearchRunMetaItems(run) {
+  const source = run && typeof run === 'object' ? run : {}
+  return [
+    { key: 'runId', label: '运行 ID', value: formatText(source.runId) },
+    { key: 'keyword', label: '关键词', value: formatText(source.keyword) },
+    {
+      key: 'intent',
+      label: '识别意图',
+      value: labelOf(RESEARCH_INTENT_LABELS, source.intent, EMPTY_TEXT)
+    },
+    {
+      key: 'marketplace',
+      label: '目标站点',
+      value: labelOf(MARKETPLACE_LABELS, source.marketplace, EMPTY_TEXT)
+    },
+    {
+      key: 'path',
+      label: '执行路径',
+      value: labelOf(RESEARCH_PATH_LABELS, source.path, EMPTY_TEXT)
+    },
+    { key: 'createdBy', label: '发起人', value: formatText(source.createdBy) },
+    { key: 'createdAt', label: '创建时间', value: formatDateTime(source.createdAt) },
+    { key: 'updatedAt', label: '更新时间', value: formatDateTime(source.updatedAt) },
+    { key: 'llmCalls', label: 'LLM 调用次数', value: formatInteger(source.llmCalls) }
+  ]
+}
+
+/**
+ * 把意图附加参数整理为键值展示行，已知参数映射中文名，未知键保留原名。
+ *
+ * @param {Record<string, unknown>|null|undefined} additionalParams 意图附加参数。
+ * @returns {Array<{ key: string, label: string, value: string }>} 参数展示行。
+ */
+export function buildResearchIntentParamRows(additionalParams) {
+  if (
+    !additionalParams ||
+    typeof additionalParams !== 'object' ||
+    Array.isArray(additionalParams)
+  ) {
+    return []
+  }
+  return Object.entries(additionalParams).map(([key, value]) => ({
+    key,
+    label: labelOf(RESEARCH_PARAM_LABELS, key, key),
+    value: formatParamValue(value)
+  }))
+}
+
+/**
+ * 按执行路径选择报告或问答文本，保留多行换行并去除首尾空白。
+ * Pipeline 展示报告；qna 展示问答回答；单工具路径展示分析结论。
+ *
+ * @param {Record<string, unknown>|null|undefined} run 运行详情。
+ * @returns {{ kind: string, label: string, content: string, hasContent: boolean, emptyText: string }} 结果文本展示对象。
+ */
+export function buildResearchResultText(run) {
+  const source = run && typeof run === 'object' ? run : {}
+  if (source.path === 'pipeline') {
+    const content = normalizeMultiline(source.report)
+    return {
+      kind: 'report',
+      label: '调研报告',
+      content,
+      hasContent: content.length > 0,
+      emptyText: '本次运行未生成报告'
+    }
+  }
+  const content = normalizeMultiline(source.answer)
+  const isQna = source.path === 'qna'
+  return {
+    kind: 'answer',
+    label: isQna ? '问答回答' : '分析结论',
+    content,
+    hasContent: content.length > 0,
+    emptyText: isQna ? '本次运行未返回问答回答' : '本次运行未返回分析结论'
+  }
+}
+
+/**
+ * 整理步骤进度：状态/来源/置信度标签、降级标识、耗时调用与完成占比。
+ * 降级标识在来源为兜底或混合、置信度为低时置为 true，便于页面显式提示。
+ *
+ * @param {Array<Record<string, unknown>>|null|undefined} steps 步骤快照列表。
+ * @returns {{ rows: Array<Record<string, unknown>>, total: number, completed: number, failed: number, skipped: number, percent: number }} 步骤进度。
+ */
+export function buildStepProgress(steps) {
+  const list = Array.isArray(steps)
+    ? steps.filter((item) => item && typeof item === 'object')
+    : []
+  const rows = list.map((item, index) => {
+    const rawStep = typeof item.step === 'string' ? item.step : ''
+    const status = typeof item.status === 'string' ? item.status : ''
+    const source = typeof item.source === 'string' ? item.source : ''
+    const confidence = typeof item.confidence === 'string' ? item.confidence : ''
+    const data = asObject(item.data)
+    return {
+      step: rawStep,
+      label: labelOf(RESEARCH_STEP_LABELS, rawStep, formatText(rawStep, '未知步骤')),
+      index: index + 1,
+      status,
+      statusLabel: labelOf(RESEARCH_STEP_STATUS_LABELS, status, EMPTY_TEXT),
+      statusTagType: tagTypeOf(RESEARCH_STEP_STATUS_TAG_TYPES, status),
+      source,
+      sourceLabel: labelOf(DATA_SOURCE_LABELS, source, EMPTY_TEXT),
+      sourceTagType: tagTypeOf(DATA_SOURCE_TAG_TYPES, source),
+      confidence,
+      confidenceLabel: labelOf(CONFIDENCE_LABELS, confidence, EMPTY_TEXT),
+      confidenceTagType: tagTypeOf(CONFIDENCE_TAG_TYPES, confidence),
+      message: formatText(item.message, ''),
+      llmCalls: toNonNegativeInt(item.llmCalls),
+      isFallback: source === 'fallback',
+      isMixed: source === 'mixed',
+      isDegraded: source === 'fallback' || source === 'mixed' || confidence === 'low',
+      data
+    }
+  })
+  const completed = rows.filter((row) => row.status === 'completed').length
+  const failed = rows.filter((row) => row.status === 'failed').length
+  const skipped = rows.filter((row) => row.status === 'skipped').length
+  return {
+    rows,
+    total: rows.length,
+    completed,
+    failed,
+    skipped,
+    percent: rows.length ? Math.round((completed / rows.length) * 100) : 0
+  }
+}
+
+/**
+ * 从步骤列表中查找指定步骤的数据对象；缺失或非对象返回 null。
+ *
+ * @param {Array<Record<string, unknown>>|null|undefined} steps 步骤快照列表。
+ * @param {string} step 步骤标识。
+ * @returns {Record<string, unknown>|null} 步骤 data。
+ */
+export function findStepData(steps, step) {
+  if (!Array.isArray(steps)) return null
+  const found = steps.find(
+    (item) => item && typeof item === 'object' && item.step === step
+  )
+  if (!found) return null
+  const data = found.data
+  return data && typeof data === 'object' && !Array.isArray(data) ? data : null
+}
+
+/**
+ * 按步骤类型提取关键指标展示项（只识别已知字段，未知步骤或缺失字段回退占位符）。
+ *
+ * @param {{ step?: string, data?: Record<string, unknown> }|null|undefined} row 步骤行或步骤快照。
+ * @returns {Array<{ key: string, label: string, value: string, tagType?: string }>} 指标展示项。
+ */
+export function buildStepDataItems(row) {
+  if (!row || typeof row !== 'object') return []
+  const data = row.data
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return []
+  switch (row.step) {
+    case 'trend':
+      return buildTrendItems(data)
+    case 'market_overview':
+      return buildMarketOverviewItems(data)
+    case 'profit':
+      return buildProfitItems(data)
+    case 'competitor':
+      return buildCompetitorItems(data)
+    case 'score':
+      return buildScoreItems(data)
+    default:
+      return []
+  }
+}
+
+/**
+ * 整理竞品明细为表格行，标识详情是否降级以及竞品数据来源。
+ *
+ * @param {Record<string, unknown>|null|undefined} data 竞品步骤 data。
+ * @returns {Array<Record<string, unknown>>} 竞品展示行。
+ */
+export function buildCompetitorRows(data) {
+  const source = asObject(data)
+  const list = Array.isArray(source.competitors) ? source.competitors : []
+  return list
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => {
+      const detailAvailable = item.detailAvailable === true
+      return {
+        asin: formatText(item.asin),
+        title: formatText(item.title),
+        price: formatAmount(item.price),
+        rating: formatNumber(item.rating, {
+          minimumFractionDigits: 1,
+          maximumFractionDigits: 2
+        }),
+        reviewCount: formatInteger(item.reviewCount),
+        bsr: formatInteger(item.bsr),
+        estimatedSales: formatInteger(item.estimatedSales),
+        estimatedSalesBasis: labelOf(
+          SALES_BASIS_LABELS,
+          item.estimatedSalesBasis,
+          EMPTY_TEXT
+        ),
+        brand: formatText(item.brand),
+        listingQualityScore: formatNumber(item.listingQualityScore, {
+          maximumFractionDigits: 1
+        }),
+        detailAvailable,
+        detailLabel: detailAvailable ? '详情可用' : '仅搜索字段',
+        detailTagType: detailAvailable ? 'success' : 'warning',
+        source: typeof item.source === 'string' ? item.source : '',
+        sourceLabel: labelOf(DATA_SOURCE_LABELS, item.source, EMPTY_TEXT),
+        sourceTagType: tagTypeOf(DATA_SOURCE_TAG_TYPES, item.source)
+      }
+    })
+}
+
+/**
+ * 构建趋势折线图配置；无有效趋势点时返回 null，由页面展示空态。
+ *
+ * @param {Record<string, unknown>|null|undefined} data 趋势步骤 data（含 trendData）。
+ * @returns {Record<string, unknown>|null} ECharts 折线图配置或 null。
+ */
+export function buildTrendChartOption(data) {
+  const source = asObject(data)
+  const points = Array.isArray(source.trendData) ? source.trendData : []
+  const labels = []
+  const values = []
+  for (const point of points) {
+    const item = asObject(point)
+    const date = formatText(item.date, '')
+    const value = toNumber(item.value)
+    if (!date || value === null) continue
+    labels.push(date)
+    values.push(value)
+  }
+  if (!values.length) return null
+  return {
+    tooltip: { trigger: 'axis' },
+    grid: { left: 16, right: 16, top: 32, bottom: 16, containLabel: true },
+    xAxis: { type: 'category', boundaryGap: false, data: labels },
+    yAxis: { type: 'value', name: '趋势热度' },
+    series: [
+      {
+        name: '趋势热度',
+        type: 'line',
+        smooth: true,
+        showSymbol: true,
+        data: values,
+        lineStyle: { width: 2, color: '#1f5bd8' },
+        itemStyle: { color: '#1f5bd8' },
+        areaStyle: { opacity: 0.12, color: '#1f5bd8' }
+      }
+    ]
+  }
+}
+
+/**
+ * 构建竞品价格横向条形图配置；跳过空价格，无有效价格时返回 null。
+ *
+ * @param {Record<string, unknown>|null|undefined} data 竞品步骤 data（含 competitors）。
+ * @returns {Record<string, unknown>|null} ECharts 条形图配置或 null。
+ */
+export function buildCompetitorPriceOption(data) {
+  const source = asObject(data)
+  const list = Array.isArray(source.competitors) ? source.competitors : []
+  const labels = []
+  const prices = []
+  list.forEach((item, index) => {
+    const competitor = asObject(item)
+    const price = toNumber(competitor.price)
+    if (price === null || price < 0) return
+    const asin = formatText(competitor.asin, '')
+    const title = formatText(competitor.title, '')
+    labels.push(asin || title || `竞品 ${index + 1}`)
+    prices.push(price)
+  })
+  if (!prices.length) return null
+  return {
+    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+    grid: { left: 16, right: 32, top: 40, bottom: 16, containLabel: true },
+    xAxis: { type: 'value', name: '价格' },
+    yAxis: {
+      type: 'category',
+      inverse: true,
+      data: labels,
+      axisLabel: { width: 96, overflow: 'truncate' }
+    },
+    series: [
+      {
+        name: '竞品价格',
+        type: 'bar',
+        barMaxWidth: 22,
+        data: prices,
+        itemStyle: { color: '#1f5bd8', borderRadius: [0, 4, 4, 0] },
+        markLine: {
+          symbol: 'none',
+          label: { formatter: '均价 {c}' },
+          data: [{ type: 'average', name: '均价' }]
+        }
+      }
+    ]
+  }
+}
+
+/**
+ * 构建五维综合评分雷达图配置；全部维度无有效数值时返回 null。
+ *
+ * @param {Record<string, unknown>|null|undefined} data 综合评分步骤 data（含 scoreBreakdown）。
+ * @returns {Record<string, unknown>|null} ECharts 雷达图配置或 null。
+ */
+export function buildScoreChartOption(data) {
+  const source = asObject(data)
+  const breakdown = asObject(source.scoreBreakdown)
+  const values = []
+  let hasValid = false
+  for (const key of SCORE_DIMENSION_ORDER) {
+    const value = toNumber(breakdown[key])
+    if (value === null) {
+      values.push(0)
+    } else {
+      hasValid = true
+      values.push(Math.min(100, Math.max(0, value)))
+    }
+  }
+  if (!hasValid) return null
+  const indicators = SCORE_DIMENSION_ORDER.map((key) => ({
+    name: SCORE_DIMENSION_LABELS[key],
+    max: 100
+  }))
+  return {
+    tooltip: { trigger: 'item' },
+    radar: { indicator: indicators, radius: '62%', splitNumber: 4 },
+    series: [
+      {
+        name: '综合评分',
+        type: 'radar',
+        data: [
+          {
+            value: values,
+            name: '维度得分',
+            lineStyle: { color: '#1f5bd8', width: 2 },
+            itemStyle: { color: '#1f5bd8' },
+            areaStyle: { opacity: 0.18, color: '#1f5bd8' }
+          }
+        ]
+      }
+    ]
+  }
+}
+
+/**
+ * 构建综合评分五维明细行（得分、权重百分比与是否缺失数据）。
+ *
+ * @param {Record<string, unknown>|null|undefined} data 综合评分步骤 data。
+ * @returns {Array<{ key: string, label: string, score: string, weight: string, missing: boolean }>} 维度评分行。
+ */
+export function buildScoreRows(data) {
+  const source = asObject(data)
+  const breakdown = asObject(source.scoreBreakdown)
+  const weights = asObject(source.weights)
+  const missing = Array.isArray(source.missingDimensions) ? source.missingDimensions : []
+  return SCORE_DIMENSION_ORDER.map((key) => ({
+    key,
+    label: SCORE_DIMENSION_LABELS[key],
+    score: formatNumber(breakdown[key], { maximumFractionDigits: 1 }),
+    weight: formatRatePercent(weights[key]),
+    missing: missing.includes(key)
+  }))
+}
+
+/**
+ * 构造趋势步骤关键指标。
+ *
+ * @param {Record<string, unknown>} data 趋势步骤 data。
+ * @returns {Array<{ key: string, label: string, value: string, tagType?: string }>} 指标展示项。
+ */
+function buildTrendItems(data) {
+  const peakMonths = Array.isArray(data.peakMonths)
+    ? data.peakMonths
+        .filter((item) => typeof item === 'string' && item.trim())
+        .join('、')
+    : ''
+  return [
+    {
+      key: 'direction',
+      label: '趋势方向',
+      value: labelOf(TREND_DIRECTION_LABELS, data.direction, EMPTY_TEXT)
+    },
+    { key: 'growthRate', label: '增长率', value: formatRatePercent(data.growthRate) },
+    { key: 'yoyGrowth', label: '同比增长', value: formatRatePercent(data.yoyGrowth) },
+    { key: 'peakMonths', label: '峰值月份', value: peakMonths || EMPTY_TEXT },
+    { key: 'timeframe', label: '时间范围', value: formatText(data.timeframe) },
+    { key: 'sourceName', label: '数据来源', value: formatText(data.sourceName) },
+    withAvailability({ key: 'available', label: '数据状态' }, data.available)
+  ]
+}
+
+/**
+ * 构造市场概览步骤关键指标。
+ *
+ * @param {Record<string, unknown>} data 市场概览步骤 data。
+ * @returns {Array<{ key: string, label: string, value: string, tagType?: string }>} 指标展示项。
+ */
+function buildMarketOverviewItems(data) {
+  const priceStats = asObject(data.priceStats)
+  const ratingStats = asObject(data.ratingStats)
+  const reviewStats = asObject(data.reviewStats)
+  return [
+    {
+      key: 'totalProductCount',
+      label: '商品总数',
+      value: formatInteger(data.totalProductCount)
+    },
+    { key: 'averagePrice', label: '平均价格', value: formatAmount(priceStats.average) },
+    { key: 'medianPrice', label: '价格中位数', value: formatAmount(priceStats.median) },
+    {
+      key: 'priceRange',
+      label: '价格区间',
+      value: formatRange(priceStats.min, priceStats.max)
+    },
+    { key: 'brandCount', label: '品牌数', value: formatInteger(data.brandCount) },
+    {
+      key: 'brandConcentration',
+      label: '品牌集中度',
+      value: formatRatePercent(data.brandConcentration)
+    },
+    {
+      key: 'averageRating',
+      label: '平均评分',
+      value: formatNumber(ratingStats.average, { maximumFractionDigits: 2 })
+    },
+    {
+      key: 'averageReviews',
+      label: '平均评论数',
+      value: formatNumber(reviewStats.average, { maximumFractionDigits: 2 })
+    },
+    { key: 'sourceName', label: '数据来源', value: formatText(data.sourceName) },
+    withAvailability({ key: 'available', label: '数据状态' }, data.available)
+  ]
+}
+
+/**
+ * 构造利润测算步骤关键指标（金额按步骤币种格式化）。
+ *
+ * @param {Record<string, unknown>} data 利润步骤 data。
+ * @returns {Array<{ key: string, label: string, value: string, tagType?: string }>} 指标展示项。
+ */
+function buildProfitItems(data) {
+  const currency =
+    typeof data.currency === 'string' && data.currency.trim()
+      ? data.currency.trim().toUpperCase()
+      : 'USD'
+  const meetsTargetItem = { key: 'meetsTarget', label: '是否达标', value: '—' }
+  if (data.meetsTarget === true) {
+    meetsTargetItem.value = '达标'
+    meetsTargetItem.tagType = 'success'
+  } else if (data.meetsTarget === false) {
+    meetsTargetItem.value = '未达标'
+    meetsTargetItem.tagType = 'danger'
+  }
+  return [
+    {
+      key: 'sellingPrice',
+      label: '售价',
+      value: formatCurrency(data.sellingPrice, currency)
+    },
+    { key: 'costPrice', label: '成本价', value: formatCurrency(data.costPrice, currency) },
+    { key: 'totalFees', label: '总费用', value: formatCurrency(data.totalFees, currency) },
+    { key: 'netProfit', label: '净利润', value: formatCurrency(data.netProfit, currency) },
+    { key: 'profitMargin', label: '利润率', value: formatPercentValue(data.profitMarginPercent) },
+    {
+      key: 'targetMargin',
+      label: '目标利润率',
+      value: formatRatePercent(data.targetMarginRate)
+    },
+    meetsTargetItem,
+    { key: 'currency', label: '币种', value: formatText(data.currency) }
+  ]
+}
+
+/**
+ * 构造竞品分析步骤关键指标。
+ *
+ * @param {Record<string, unknown>} data 竞品步骤 data。
+ * @returns {Array<{ key: string, label: string, value: string, tagType?: string }>} 指标展示项。
+ */
+function buildCompetitorItems(data) {
+  const priceRange = asObject(data.priceRange)
+  return [
+    {
+      key: 'competitorCount',
+      label: '竞品数量',
+      value: formatInteger(data.competitorCount)
+    },
+    {
+      key: 'priceRange',
+      label: '价格区间',
+      value: formatRange(priceRange.min, priceRange.max)
+    },
+    {
+      key: 'averageRating',
+      label: '平均评分',
+      value: formatNumber(data.averageRating, { maximumFractionDigits: 2 })
+    },
+    { key: 'sourceName', label: '数据来源', value: formatText(data.sourceName) },
+    withAvailability({ key: 'available', label: '数据状态' }, data.available)
+  ]
+}
+
+/**
+ * 构造综合评分步骤关键指标（推荐建议带标签色）。
+ *
+ * @param {Record<string, unknown>} data 综合评分步骤 data。
+ * @returns {Array<{ key: string, label: string, value: string, tagType?: string }>} 指标展示项。
+ */
+function buildScoreItems(data) {
+  const missingList = Array.isArray(data.missingDimensions) ? data.missingDimensions : null
+  const missing = missingList
+    ? missingList
+        .filter((item) => typeof item === 'string' && item)
+        .map((item) => labelOf(SCORE_DIMENSION_LABELS, item, item))
+        .join('、')
+    : ''
+  const recommendationItem = {
+    key: 'recommendation',
+    label: '推荐建议',
+    value: labelOf(RECOMMENDATION_LABELS, data.recommendation, EMPTY_TEXT)
+  }
+  const recommendationTag = tagTypeOf(RECOMMENDATION_TAG_TYPES, data.recommendation, '')
+  if (recommendationTag) recommendationItem.tagType = recommendationTag
+  return [
+    {
+      key: 'overallScore',
+      label: '综合得分',
+      value: formatNumber(data.overallScore, { maximumFractionDigits: 1 })
+    },
+    { key: 'grade', label: '综合等级', value: formatText(data.grade) },
+    recommendationItem,
+    { key: 'advice', label: '建议', value: formatText(data.advice) },
+    {
+      key: 'missingDimensions',
+      label: '缺失维度',
+      value: missingList ? missing || '无' : EMPTY_TEXT
+    },
+    withAvailability({ key: 'available', label: '数据状态' }, data.available)
+  ]
+}
+
+/**
+ * 为指标补全数据可用性文案与标签色；非布尔值保持占位符。
+ *
+ * @param {{ key: string, label: string }} base 指标基础信息。
+ * @param {unknown} available 数据可用性标记。
+ * @returns {{ key: string, label: string, value: string, tagType?: string }} 指标项。
+ */
+function withAvailability(base, available) {
+  if (available === true) return { ...base, value: '可用', tagType: 'success' }
+  if (available === false) return { ...base, value: '不可用', tagType: 'warning' }
+  return { ...base, value: EMPTY_TEXT }
+}
+
+/**
+ * 清洗字符串输入：仅接受字符串并去除首尾空白，其余返回空字符串。
+ *
+ * @param {unknown} value 原始值。
+ * @returns {string} 清洗后的字符串。
+ */
+function cleanText(value) {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+/**
+ * 把可转数字的值解析为有限数字；空值、布尔与非法字符串返回 null。
+ *
+ * @param {unknown} value 原始值。
+ * @returns {number|null} 有限数字或 null。
+ */
+function toNumber(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value)
+    return Number.isFinite(parsed) ? parsed : null
+  }
+  return null
+}
+
+/**
+ * 把非负计数解析为整数；非法或负数回退为 0。
+ *
+ * @param {unknown} value 原始计数。
+ * @returns {number} 非负整数。
+ */
+function toNonNegativeInt(value) {
+  const number = toNumber(value)
+  if (number === null || number < 0) return 0
+  return Math.floor(number)
+}
+
+/**
+ * 确保值为普通对象，否则返回空对象。
+ *
+ * @param {unknown} value 原始值。
+ * @returns {Record<string, unknown>} 普通对象。
+ */
+function asObject(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+}
+
+/**
+ * 比率转百分比文本（0.35 → 35%）；非法值回退占位符。
+ *
+ * @param {unknown} value 比率值。
+ * @returns {string} 百分比文本。
+ */
+function formatRatePercent(value) {
+  const number = toNumber(value)
+  if (number === null) return EMPTY_TEXT
+  return `${formatNumber(number * 100, { maximumFractionDigits: 2 })}%`
+}
+
+/**
+ * 已是百分数的数值转百分比文本（34.3 → 34.3%）；非法值回退占位符。
+ *
+ * @param {unknown} value 百分数值。
+ * @returns {string} 百分比文本。
+ */
+function formatPercentValue(value) {
+  const number = toNumber(value)
+  if (number === null) return EMPTY_TEXT
+  return `${formatNumber(number, { maximumFractionDigits: 2 })}%`
+}
+
+/**
+ * 金额数字格式化（两位小数，无币种符号）；非法值回退占位符。
+ *
+ * @param {unknown} value 金额数字。
+ * @returns {string} 格式化金额。
+ */
+function formatAmount(value) {
+  const number = toNumber(value)
+  if (number === null) return EMPTY_TEXT
+  return formatNumber(number, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
+
+/**
+ * 格式化区间文本（如价格区间）；两端都非法时回退占位符。
+ *
+ * @param {unknown} min 下限。
+ * @param {unknown} max 上限。
+ * @returns {string} 区间文本。
+ */
+function formatRange(min, max) {
+  const low = toNumber(min)
+  const high = toNumber(max)
+  if (low === null && high === null) return EMPTY_TEXT
+  return `${formatAmount(low)} ~ ${formatAmount(high)}`
+}
+
+/**
+ * 格式化意图附加参数值：文本去空白，数字/布尔转字符串，空值回退占位符。
+ *
+ * @param {unknown} value 参数值。
+ * @returns {string} 展示文本。
+ */
+function formatParamValue(value) {
+  if (value === null || value === undefined) return EMPTY_TEXT
+  if (typeof value === 'string') return formatText(value)
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : EMPTY_TEXT
+  if (typeof value === 'boolean') return String(value)
+  try {
+    return JSON.stringify(value)
+  } catch {
+    return EMPTY_TEXT
+  }
+}
+
+/**
+ * 规范化多行文本：统一换行符为 \n 并去除首尾空白，保留内部换行。
+ *
+ * @param {unknown} value 原始文本。
+ * @returns {string} 规范化后的文本。
+ */
+function normalizeMultiline(value) {
+  if (typeof value !== 'string') return ''
+  return value.replace(/\r\n?/g, '\n').trim()
+}

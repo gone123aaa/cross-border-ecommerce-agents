@@ -1,0 +1,186 @@
+<template>
+  <div class="research-detail-page">
+    <!-- 页面标题与操作 -->
+    <section class="page-header">
+      <div>
+        <h1>选品调研结果</h1>
+        <p>
+          按运行 ID 查看单次调研的意图识别、步骤进度、来源与置信度标识、关键图表与调研报告；
+          历史记录列表与强制刷新留待后续阶段提供。
+        </p>
+      </div>
+      <div class="header-actions">
+        <el-button :loading="loading" :disabled="!currentRunId" @click="handleRefresh">
+          刷新结果
+        </el-button>
+        <router-link to="/product-research" class="back-link">返回调研发起</router-link>
+      </div>
+    </section>
+
+    <!-- 加载失败内联错误与重试 -->
+    <div v-if="errorMessage" class="inline-error" role="alert">
+      <span>调研结果加载失败：{{ errorMessage }}</span>
+      <el-button size="small" :loading="loading" @click="handleRefresh">重新加载</el-button>
+    </div>
+
+    <!-- 首次加载占位 -->
+    <div
+      v-if="loading && !run"
+      v-loading="true"
+      element-loading-text="正在加载调研结果..."
+      class="loading-placeholder"
+    ></div>
+
+    <el-empty
+      v-else-if="!run && !errorMessage && !loading"
+      description="缺少有效的运行 ID，请从调研发起页或结果跳转进入"
+      :image-size="72"
+    />
+
+    <ResearchRunResult v-if="run" :run="run" />
+  </div>
+</template>
+
+<script setup>
+/**
+ * 选品调研结果详情页：读取路由参数 runId，调用 GET /product-research/runs/{runId}
+ * 加载完整运行详情并复用 ResearchRunResult 展示；支持运行 ID 变化自动重载、
+ * 失败内联错误与重试、刷新与返回发起页；不展示任何伪造的实时进度。
+ */
+import { ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { fetchResearchRunDetail } from '@/api/productResearch'
+import ResearchRunResult from '@/components/ResearchRunResult.vue'
+
+const route = useRoute()
+
+const run = ref(null)
+const loading = ref(false)
+const errorMessage = ref('')
+// 当前运行 ID 与请求序号：序号用于丢弃过期响应，避免快速切换时旧结果覆盖新结果
+const currentRunId = ref('')
+let loadSeq = 0
+
+/**
+ * 加载指定运行 ID 的调研结果；失败时清空旧结果并记录错误供内联展示与重试。
+ *
+ * @param {string} runId 运行 ID。
+ * @returns {Promise<void>} 无返回值
+ */
+async function loadDetail(runId) {
+  const seq = ++loadSeq
+  if (!runId) {
+    run.value = null
+    loading.value = false
+    errorMessage.value = ''
+    return
+  }
+  loading.value = true
+  errorMessage.value = ''
+  run.value = null
+  try {
+    const data = await fetchResearchRunDetail(runId, { silent: true })
+    if (seq !== loadSeq) return
+    run.value = data
+  } catch (err) {
+    if (seq !== loadSeq) return
+    run.value = null
+    errorMessage.value = err?.message || '请稍后重试'
+  } finally {
+    if (seq === loadSeq) loading.value = false
+  }
+}
+
+/**
+ * 按当前路由参数重新加载结果。
+ *
+ * @returns {Promise<void>} 无返回值
+ */
+function handleRefresh() {
+  return loadDetail(currentRunId.value)
+}
+
+// 路由参数 runId 变化（含首次进入）时加载对应运行详情
+watch(
+  () => route.params.runId,
+  (raw) => {
+    const runId = typeof raw === 'string' ? raw : ''
+    currentRunId.value = runId
+    loadDetail(runId)
+  },
+  { immediate: true }
+)
+</script>
+
+<style scoped>
+.research-detail-page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.page-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px 24px;
+  border-radius: 14px;
+  background: linear-gradient(120deg, #0f2a5c 0%, #1f5bd8 60%, #3a8dff 100%);
+  color: #ffffff;
+  box-shadow: 0 10px 24px rgb(15 42 92 / 16%);
+}
+.page-header h1 {
+  margin: 0 0 6px;
+  font-size: 20px;
+}
+.page-header p {
+  margin: 0;
+  max-width: 760px;
+  color: rgb(255 255 255 / 82%);
+  font-size: 13px;
+  line-height: 1.7;
+}
+.header-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+}
+.header-actions .el-button {
+  color: #1f5bd8;
+}
+.back-link {
+  padding: 7px 14px;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 16%);
+  color: #ffffff;
+  font-size: 13px;
+  text-decoration: none;
+}
+.back-link:hover {
+  background: rgb(255 255 255 / 26%);
+}
+.inline-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border: 1px solid #fbc4c4;
+  border-radius: 10px;
+  background: #fef0f0;
+  color: #c45656;
+  font-size: 13px;
+}
+.loading-placeholder {
+  min-height: 220px;
+  border: 1px solid #e6e8eb;
+  border-radius: 12px;
+  background: #ffffff;
+}
+@media (max-width: 760px) {
+  .page-header {
+    flex-direction: column;
+  }
+}
+</style>

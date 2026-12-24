@@ -1,0 +1,350 @@
+"""选品调研统一编排。
+
+根据意图决定执行路径：完整调研进入九步 Pipeline 并生成报告，单工具意图执行对应步骤，
+通用问答直接回答；单工具失败、无对应数据源或意图识别失败时降级为通用问答。
+全程共享同一 LLM 调用预算，超限即停止调用并显式标注原因。
+"""
+
+from __future__ import annotations
+
+from contexts.product_research.application.dto import (
+    ExecutionPath,
+    ResearchResult,
+    StepOutput,
+)
+from contexts.product_research.application.intent import recognize_intent
+from contexts.product_research.application.pipeline import (
+    P1_PLACEHOLDER_MESSAGE,
+    Pipeline,
+    execute_step,
+    failed_step_output,
+    stop_pipeline_after_end,
+)
+from contexts.product_research.application.qna import answer_question
+from contexts.product_research.application.report import generate_report
+from contexts.product_research.domain.models import (
+    DEFAULT_LLM_MAX_CALLS_PER_RUN,
+    Intent,
+    IntentResult,
+    LLMBudgetExceededError,
+    Marketplace,
+    PipelineState,
+    PipelineStep,
+    StepState,
+    StopReason,
+)
+from contexts.product_research.domain.ports import (
+    AmazonProductPort,
+    LLMPort,
+    TrendPort,
+)
+from contexts.product_research.domain.rules import (
+    build_intent_result,
+    complete_step,
+    execution_path_for,
+    fail_step,
+    plan_for_intent,
+    start_step,
+)
+
+# P1 四个步骤对应的单工具意图暂无数据源，需降级为通用问答
+_P1_STEPS: frozenset[PipelineStep] = frozenset(
+    {
+        PipelineStep.CATEGORY,
+        PipelineStep.REVIEW,
+        PipelineStep.KEYWORD,
+        PipelineStep.SUPPLIER,
+    }
+)
+
+
+class ProductResearchOrchestrator:
+    """选品调研统一编排器：意图识别 → 路由执行 → 结果汇总。"""
+
+    def __init__(
+        self,
+        llm: LLMPort,
+        amazon: AmazonProductPort,
+        trend: TrendPort,
+        *,
+        max_llm_calls: int = DEFAULT_LLM_MAX_CALLS_PER_RUN,
+    ) -> None:
+        """初始化编排器。
+
+        Args:
+            llm: LLM 端口实现。
+            amazon: Amazon 数据源端口。
+            trend: 趋势数据源端口。
+            max_llm_calls: 单次请求 LLM 调用总预算，默认 12。
+        """
+        self._llm = llm
+        self._amazon = amazon
+        self._trend = trend
+        self._max_llm_calls = max_llm_calls
+
+    def run(
+        self,
+        query: str,
+        *,
+        marketplace: str | Marketplace | None = None,
+        language: str | None = None,
+        max_llm_calls: int | None = None,
+    ) -> ResearchResult:
+        """执行一次选品调研请求。
+
+        Args:
+            query: 用户原始输入，不能为空。
+            marketplace: 调用方显式指定的站点；提供时优先于 LLM 识别结果。
+            language: 报告/回答语言；未提供时按用户输入语言自动识别。
+            max_llm_calls: 本次请求的 LLM 调用上限；未提供时使用构造时的默认值。
+
+        Returns:
+            ResearchResult，包含实际执行路径、状态、输出、报告或回答与说明。
+
+        Raises:
+            DomainError: 输入为空或显式站点不受支持（不调用 LLM）。
+        """
+        # 先校验输入与显式站点，避免无效请求消耗 LLM 调用
+        validated = build_intent_result(query, Intent.QNA, query, marketplace)
+        limit = self._max_llm_calls if max_llm_calls is None else max_llm_calls
+        limit = max(0, int(limit))
+
+        if limit <= 0:
+            return self._budget_only_result(
+                validated,
+                llm_calls=0,
+                language=language,
+                message="LLM 调用预算已用尽，本次请求未发起 LLM 调用",
+            )
+
+        try:
+            recognition = recognize_intent(self._llm, query, marketplace=marketplace)
+        except LLMBudgetExceededError as exc:
+            return self._budget_only_result(
+                validated,
+                llm_calls=1,
+                language=language,
+                message=f"意图识别时 LLM 调用预算已用尽：{exc}",
+            )
+
+        intent_result = recognition.intent_result
+        used_calls = recognition.llm_calls
+        messages = [recognition.message] if recognition.message else []
+        path = execution_path_for(intent_result.intent)
+
+        if path is ExecutionPath.PIPELINE:
+            return self._run_pipeline(
+                intent_result, used_calls, limit, language, messages
+            )
+        if path is ExecutionPath.SINGLE_STEP:
+            return self._run_single_step(
+                intent_result, used_calls, limit, language, messages
+            )
+        return self._run_qna(intent_result, used_calls, limit, language, messages)
+
+    def _budget_only_result(
+        self,
+        intent_result: IntentResult,
+        *,
+        llm_calls: int,
+        language: str | None,
+        message: str,
+    ) -> ResearchResult:
+        """预算不足时不再调用 LLM，返回降级问答说明。"""
+        # remaining=0 保证 answer_question 不会发起 LLM 调用
+        qna = answer_question(
+            self._llm, intent_result, language=language, remaining_llm_calls=0
+        )
+        return ResearchResult(
+            intent_result=intent_result,
+            path=ExecutionPath.QNA,
+            state=None,
+            outputs={},
+            answer=qna.answer,
+            llm_calls=llm_calls,
+            message=_join_messages([message, qna.message]),
+        )
+
+    def _run_pipeline(
+        self,
+        intent_result: IntentResult,
+        used_calls: int,
+        limit: int,
+        language: str | None,
+        messages: list[str],
+    ) -> ResearchResult:
+        """执行九步 Pipeline 并调用报告生成。"""
+        pipeline_result = Pipeline(
+            self._amazon, self._trend, max_llm_calls=limit
+        ).run(intent_result, initial_llm_calls=used_calls)
+        report_result = generate_report(
+            self._llm,
+            intent_result,
+            pipeline_result.state,
+            pipeline_result.outputs,
+            language=language,
+            remaining_llm_calls=limit - pipeline_result.llm_calls,
+        )
+        notes = list(messages)
+        if report_result.message:
+            notes.append(report_result.message)
+        return ResearchResult(
+            intent_result=intent_result,
+            path=ExecutionPath.PIPELINE,
+            state=pipeline_result.state,
+            outputs=pipeline_result.outputs,
+            report=report_result.report,
+            llm_calls=pipeline_result.llm_calls + report_result.llm_calls,
+            message=_join_messages(notes),
+        )
+
+    def _run_qna(
+        self,
+        intent_result: IntentResult,
+        used_calls: int,
+        limit: int,
+        language: str | None,
+        messages: list[str],
+    ) -> ResearchResult:
+        """调用通用问答并汇总结果。"""
+        qna = answer_question(
+            self._llm,
+            intent_result,
+            language=language,
+            remaining_llm_calls=limit - used_calls,
+        )
+        notes = list(messages)
+        if qna.message:
+            notes.append(qna.message)
+        return ResearchResult(
+            intent_result=intent_result,
+            path=ExecutionPath.QNA,
+            state=None,
+            outputs={},
+            answer=qna.answer,
+            llm_calls=used_calls + qna.llm_calls,
+            message=_join_messages(notes),
+        )
+
+    def _run_single_step(
+        self,
+        intent_result: IntentResult,
+        used_calls: int,
+        limit: int,
+        language: str | None,
+        messages: list[str],
+    ) -> ResearchResult:
+        """执行单工具步骤；无数据源或执行失败时降级为通用问答。"""
+        step = plan_for_intent(intent_result.intent)[0]
+        if step in _P1_STEPS:
+            return self._degrade_single_step_to_qna(
+                intent_result,
+                step,
+                outputs={},
+                state=None,
+                reason=f"单工具 {step.value} {P1_PLACEHOLDER_MESSAGE}，已降级为通用问答",
+                used_calls=used_calls,
+                limit=limit,
+                language=language,
+                messages=messages,
+                allow_llm_call=True,
+            )
+
+        state = PipelineState(steps=[StepState(step=step)])
+        start_step(state, step)
+        try:
+            output = execute_step(
+                self._amazon, self._trend, step, intent_result, {}
+            )
+        except LLMBudgetExceededError as exc:
+            fail_message = f"{step.value} 单工具执行失败：LLM 调用预算已用尽：{exc}"
+            fail_step(state, step, fail_message)
+            stop_pipeline_after_end(state, StopReason.LLM_BUDGET_EXCEEDED)
+            return self._degrade_single_step_to_qna(
+                intent_result,
+                step,
+                outputs={step: failed_step_output(step, fail_message)},
+                state=state,
+                reason=f"单工具 {step.value} 执行失败，已降级为通用问答：{exc}",
+                used_calls=used_calls,
+                limit=limit,
+                language=language,
+                messages=messages,
+                allow_llm_call=False,
+            )
+        except Exception as exc:  # 单工具失败降级为通用问答，不向上抛出
+            fail_message = f"{step.value} 单工具执行失败：{exc}"
+            fail_step(state, step, fail_message)
+            return self._degrade_single_step_to_qna(
+                intent_result,
+                step,
+                outputs={step: failed_step_output(step, fail_message)},
+                state=state,
+                reason=f"单工具 {step.value} 执行失败，已降级为通用问答：{exc}",
+                used_calls=used_calls,
+                limit=limit,
+                language=language,
+                messages=messages,
+                allow_llm_call=True,
+            )
+
+        complete_step(
+            state,
+            step,
+            source=output.source,
+            confidence=output.confidence,
+            message=output.message,
+        )
+        total_calls = used_calls + output.llm_calls
+        notes = list(messages)
+        if total_calls > limit:
+            stop_pipeline_after_end(state, StopReason.LLM_BUDGET_EXCEEDED)
+            notes.append("LLM 调用预算已用尽：单工具执行后累计调用超过上限")
+        return ResearchResult(
+            intent_result=intent_result,
+            path=ExecutionPath.SINGLE_STEP,
+            state=state,
+            outputs={step: output},
+            llm_calls=total_calls,
+            message=_join_messages(notes),
+        )
+
+    def _degrade_single_step_to_qna(
+        self,
+        intent_result: IntentResult,
+        step: PipelineStep,
+        *,
+        outputs: dict[PipelineStep, StepOutput],
+        state: PipelineState | None,
+        reason: str,
+        used_calls: int,
+        limit: int,
+        language: str | None,
+        messages: list[str],
+        allow_llm_call: bool,
+    ) -> ResearchResult:
+        """单工具不可用或失败时降级为通用问答。"""
+        remaining = max(0, limit - used_calls) if allow_llm_call else 0
+        qna = answer_question(
+            self._llm,
+            intent_result,
+            language=language,
+            remaining_llm_calls=remaining,
+        )
+        notes = [*messages, reason]
+        if qna.message:
+            notes.append(qna.message)
+        return ResearchResult(
+            intent_result=intent_result,
+            path=ExecutionPath.QNA,
+            state=state,
+            outputs=outputs,
+            answer=qna.answer,
+            llm_calls=used_calls + qna.llm_calls,
+            message=_join_messages(notes),
+        )
+
+
+def _join_messages(messages: list[str]) -> str:
+    """用中文分号拼接非空说明，保持空列表返回空字符串。"""
+    return "；".join(item for item in messages if item)

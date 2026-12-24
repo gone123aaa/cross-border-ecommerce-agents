@@ -1,0 +1,816 @@
+"""选品调研 API 测试：RBAC、参数校验、分页、404、各执行路径与落库内容（全离线 Fake）。"""
+
+from __future__ import annotations
+
+import itertools
+import json
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+from sqlalchemy import func, select, update
+
+from contexts.product_research.application.dto import ExecutionPath
+from contexts.product_research.application.report import EVIDENCE_TABLE_HEADER
+from contexts.product_research.application.service import (
+    ResearchRunRecord,
+    ResearchStepRecord,
+)
+from contexts.product_research.domain.models import (
+    AmazonProduct,
+    AmazonProductDetail,
+    AmazonSearchResult,
+    Confidence,
+    DataSource,
+    Intent,
+    IntentResult,
+    LLMError,
+    Marketplace,
+    PipelineStep,
+    RunStatus,
+    StepStatus,
+    TrendPoint,
+    TrendSeries,
+)
+from contexts.product_research.infrastructure.fake_data_adapters import (
+    FakeAmazonProductAdapter,
+    FakeTrendAdapter,
+)
+from contexts.product_research.infrastructure.fake_llm_adapter import FakeLLMAdapter
+from contexts.product_research.infrastructure.repositories import SqlResearchRunRepository
+from shared.infrastructure.db.models.product_research import (
+    ResearchResultModel,
+    ResearchRunModel,
+)
+from shared.infrastructure.db.models.supply_chain import UserModel
+from tests.api.api_support import ApiHarness
+
+NOW = datetime(2026, 12, 24, 8, 0, tzinfo=UTC)
+RUNS_URL = "/api/v1/product-research/runs"
+
+VALID_REPORT = (
+    "# 宠物饮水机选品调研报告（US）\n\n"
+    "## 执行摘要\n\n综合评分 70.25，等级 B。\n\n"
+    "## 下一步行动建议\n\n补充供应链数据后复核。\n"
+)
+
+SUMMARY_KEYS = {
+    "runId",
+    "query",
+    "keyword",
+    "intent",
+    "marketplace",
+    "status",
+    "stopReason",
+    "path",
+    "createdBy",
+    "createdAt",
+    "updatedAt",
+}
+DETAIL_KEYS = SUMMARY_KEYS | {
+    "intentResult",
+    "steps",
+    "report",
+    "answer",
+    "message",
+    "llmCalls",
+}
+STEP_KEYS = {"step", "status", "source", "confidence", "message", "llmCalls", "data"}
+
+
+def _intent_json(
+    intent: str,
+    keyword: str = "宠物饮水机",
+    params: dict | None = None,
+) -> str:
+    return json.dumps(
+        {
+            "intent": intent,
+            "keyword": keyword,
+            "marketplace": "US",
+            "additional_params": params or {},
+        },
+        ensure_ascii=False,
+    )
+
+
+def _search_result() -> AmazonSearchResult:
+    product = AmazonProduct(
+        asin="B001",
+        title="Pet Water Fountain",
+        price=Decimal("29.99"),
+        currency="USD",
+        rating=4.6,
+        review_count=600,
+        brand="BrandA",
+        url="https://www.amazon.com/dp/B001",
+        image_url="https://example.com/b001.jpg",
+        source=DataSource.LIVE,
+        fetched_at=NOW,
+    )
+    return AmazonSearchResult(
+        keyword="宠物饮水机",
+        marketplace=Marketplace.US,
+        products=(product,),
+        source=DataSource.LIVE,
+        source_name="Amazon",
+        fetched_at=NOW,
+        confidence=Confidence.HIGH,
+        available=True,
+        message="",
+    )
+
+
+def _detail() -> AmazonProductDetail:
+    return AmazonProductDetail(
+        asin="B001",
+        marketplace=Marketplace.US,
+        title="x" * 120,
+        brand="BrandA",
+        price=Decimal("29.99"),
+        currency="USD",
+        rating=4.6,
+        review_count=600,
+        bullet_count=5,
+        image_count=8,
+        has_video=True,
+        has_a_plus=True,
+        bsr=1200,
+        source=DataSource.LIVE,
+        source_name="Amazon",
+        fetched_at=NOW,
+        confidence=Confidence.HIGH,
+        available=True,
+        message="",
+    )
+
+
+def _trend_series() -> TrendSeries:
+    months = [f"2025-{month:02d}-15" for month in range(1, 13)]
+    values = ["10"] * 6 + ["40"] * 6
+    return TrendSeries(
+        keyword="宠物饮水机",
+        marketplace=Marketplace.US,
+        timeframe="12m",
+        points=tuple(
+            TrendPoint(date=date, value=Decimal(value))
+            for date, value in zip(months, values, strict=True)
+        ),
+        source=DataSource.LIVE,
+        source_name="Google Trends",
+        fetched_at=NOW,
+        confidence=Confidence.HIGH,
+        available=True,
+        message="",
+    )
+
+
+@pytest.fixture
+def make_api(tmp_path: Path) -> Iterator[Callable[..., ApiHarness]]:
+    """按用例构造独立的 API 实例，默认注入全离线 Fake 适配器。"""
+    harnesses: list[ApiHarness] = []
+    counter = itertools.count()
+
+    def _make(
+        *,
+        llm: FakeLLMAdapter | None = None,
+        amazon: FakeAmazonProductAdapter | None = None,
+        trend: FakeTrendAdapter | None = None,
+    ) -> ApiHarness:
+        case_dir = tmp_path / f"case-{next(counter)}"
+        case_dir.mkdir()
+        harness = ApiHarness(
+            case_dir,
+            llm=llm if llm is not None else FakeLLMAdapter(),
+            amazon=amazon if amazon is not None else FakeAmazonProductAdapter(),
+            trend=trend if trend is not None else FakeTrendAdapter(),
+        )
+        harnesses.append(harness)
+        return harness
+
+    yield _make
+    for harness in harnesses:
+        harness.close()
+
+
+def _fake_llm(*responses: object) -> FakeLLMAdapter:
+    return FakeLLMAdapter(list(responses))
+
+
+def _run_rows(api: ApiHarness, run_id: str) -> list[ResearchResultModel]:
+    with api.session_factory() as session:
+        return list(
+            session.scalars(
+                select(ResearchResultModel)
+                .where(ResearchResultModel.run_id == run_id)
+                .order_by(ResearchResultModel.id)
+            ).all()
+        )
+
+
+def _run_row(api: ApiHarness, run_id: str) -> ResearchRunModel | None:
+    with api.session_factory() as session:
+        return session.get(ResearchRunModel, run_id)
+
+
+def _run_count(api: ApiHarness) -> int:
+    with api.session_factory() as session:
+        return int(
+            session.scalar(select(func.count()).select_from(ResearchRunModel)) or 0
+        )
+
+
+# ---------------------------------------------------------------------------
+# 认证与权限
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("post", RUNS_URL),
+        ("get", RUNS_URL),
+        ("get", f"{RUNS_URL}/unknown"),
+    ],
+)
+def test_requests_without_token_return_401(
+    make_api: Callable[..., ApiHarness], method: str, path: str
+) -> None:
+    """三个接口都要求登录，缺少令牌返回 401/40100。"""
+    api = make_api()
+    kwargs = {"json": {"query": "宠物饮水机"}} if method == "post" else {}
+    resp = getattr(api.client, method)(path, **kwargs)
+
+    assert resp.status_code == 401
+    assert resp.json()["code"] == 40100
+
+
+def test_viewer_cannot_create_run_but_can_read(make_api: Callable[..., ApiHarness]) -> None:
+    """viewer 无 run 权限：创建返回 403/40300 且不调用 LLM、不落库；可读取列表与详情。"""
+    llm = _fake_llm(_intent_json("qna"), "买家回答")
+    api = make_api(llm=llm)
+    viewer_headers = api.auth_headers("viewer")
+
+    denied = api.client.post(
+        RUNS_URL, json={"query": "宠物饮水机"}, headers=viewer_headers
+    )
+    assert denied.status_code == 403
+    assert denied.json()["code"] == 40300
+    assert llm.calls == []
+    assert _run_count(api) == 0
+
+    buyer_headers = api.auth_headers("buyer")
+    created = api.client.post(
+        RUNS_URL, json={"query": "宠物饮水机"}, headers=buyer_headers
+    )
+    assert created.status_code == 200, created.text
+    data = created.json()["data"]
+    assert data["createdBy"] == "buyer"
+    run_id = data["runId"]
+
+    listed = api.client.get(RUNS_URL, headers=viewer_headers)
+    assert listed.status_code == 200, listed.text
+    assert [item["runId"] for item in listed.json()["data"]["items"]] == [run_id]
+
+    detail = api.client.get(f"{RUNS_URL}/{run_id}", headers=viewer_headers)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["data"]["runId"] == run_id
+
+    assert len(llm.calls) == 2
+
+
+def test_buyer_can_create_run(make_api: Callable[..., ApiHarness]) -> None:
+    """buyer 具备 run 权限，可发起调研并由 buyer 记录 createdBy。"""
+    llm = _fake_llm(_intent_json("qna"), "买家回答")
+    api = make_api(llm=llm)
+
+    resp = api.client.post(
+        RUNS_URL,
+        json={"query": "宠物饮水机", "language": "zh-CN"},
+        headers=api.auth_headers("buyer"),
+    )
+
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["createdBy"] == "buyer"
+    assert data["path"] == "qna"
+    assert data["answer"] == "买家回答"
+
+
+def test_invalid_role_is_rejected(make_api: Callable[..., ApiHarness]) -> None:
+    """账号表中的角色不在允许范围时拒绝访问（403/40300）。"""
+    api = make_api()
+    # 角色以账号表为准：把账号角色改为未知值，验证领域角色解析拒绝访问。
+    with api.session_factory() as session:
+        session.execute(
+            update(UserModel).where(UserModel.username == "viewer").values(role="ghost")
+        )
+        session.commit()
+    headers = api.auth_headers("viewer")
+
+    create_resp = api.client.post(
+        RUNS_URL,
+        json={"query": "宠物饮水机"},
+        headers=headers,
+    )
+    assert create_resp.status_code == 403
+    assert create_resp.json()["code"] == 40300
+    assert "账号角色无效" in create_resp.json()["message"]
+
+    list_resp = api.client.get(RUNS_URL, headers=headers)
+    assert list_resp.status_code == 403
+    assert list_resp.json()["code"] == 40300
+    assert "账号角色无效" in list_resp.json()["message"]
+
+    detail_resp = api.client.get(f"{RUNS_URL}/not-exist", headers=headers)
+    assert detail_resp.status_code == 403
+    assert detail_resp.json()["code"] == 40300
+
+
+# ---------------------------------------------------------------------------
+# 参数校验
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"query": ""},
+        {"query": "   "},
+        {"query": "a" * 1001},
+        {"query": "宠物饮水机", "marketplace": "FR"},
+        {"query": "宠物饮水机", "language": "x" * 17},
+        {"query": "宠物饮水机", "unexpected": True},
+    ],
+)
+def test_create_run_rejects_invalid_body(
+    make_api: Callable[..., ApiHarness], body: dict
+) -> None:
+    """请求体不合法返回 400/40000 校验错误，且不调用 LLM、不落库。"""
+    llm = FakeLLMAdapter()
+    api = make_api(llm=llm)
+
+    resp = api.client.post(RUNS_URL, json=body, headers=api.auth_headers("planner"))
+
+    assert resp.status_code == 400, resp.text
+    payload = resp.json()
+    assert payload["code"] == 40000
+    assert payload["message"] == "请求参数校验失败"
+    assert payload["data"]["errors"]
+    assert llm.calls == []
+    assert _run_count(api) == 0
+
+
+def test_create_run_trims_query_and_accepts_boundaries(
+    make_api: Callable[..., ApiHarness],
+) -> None:
+    """query 与 language 去首尾空白；trim 后长度 1000 合法，站点与语言被持久化。"""
+    llm = _fake_llm(_intent_json("qna"), "回答内容")
+    api = make_api(llm=llm)
+    long_query = "a" * 1000
+
+    resp = api.client.post(
+        RUNS_URL,
+        json={"query": f"  {long_query}  ", "marketplace": "JP", "language": "  zh-CN  "},
+        headers=api.auth_headers("planner"),
+    )
+
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["query"] == long_query
+    assert data["intentResult"]["query"] == long_query
+    assert data["marketplace"] == "JP"
+    row = _run_row(api, data["runId"])
+    assert row is not None
+    params = json.loads(row.params_json)
+    assert params["language"] == "zh-CN"
+
+
+# ---------------------------------------------------------------------------
+# 完整 Pipeline / 单工具 / 问答 / 降级
+# ---------------------------------------------------------------------------
+
+
+def test_full_pipeline_run_is_persisted_and_returned(
+    make_api: Callable[..., ApiHarness],
+) -> None:
+    """完整调研：同步执行九步 Pipeline，返回 camelCase 结果并落库。"""
+    llm = _fake_llm(_intent_json("full_pipeline"), VALID_REPORT)
+    amazon = FakeAmazonProductAdapter(search_result=_search_result(), detail=_detail())
+    trend = FakeTrendAdapter(trend_series=_trend_series())
+    api = make_api(llm=llm, amazon=amazon, trend=trend)
+    headers = api.auth_headers("planner")
+
+    resp = api.client.post(
+        RUNS_URL,
+        json={
+            "query": "美国站宠物饮水机调研",
+            "marketplace": "US",
+            "language": "zh-CN",
+        },
+        headers=headers,
+    )
+
+    assert resp.status_code == 200, resp.text
+    payload = resp.json()
+    assert payload["code"] == 0
+    data = payload["data"]
+    assert set(data) == DETAIL_KEYS
+    assert data["query"] == "美国站宠物饮水机调研"
+    assert data["keyword"] == "宠物饮水机"
+    assert data["intent"] == "full_pipeline"
+    assert data["marketplace"] == "US"
+    assert data["status"] == "completed"
+    assert data["stopReason"] is None
+    assert data["path"] == "pipeline"
+    assert data["createdBy"] == "planner"
+    assert data["createdAt"].endswith("+00:00")
+    assert data["updatedAt"].endswith("+00:00")
+    assert data["intentResult"] == {
+        "query": "美国站宠物饮水机调研",
+        "intent": "full_pipeline",
+        "keyword": "宠物饮水机",
+        "marketplace": "US",
+        "additionalParams": {},
+    }
+
+    steps = data["steps"]
+    assert [step["step"] for step in steps] == [
+        "market_overview",
+        "trend",
+        "category",
+        "competitor",
+        "review",
+        "keyword",
+        "profit",
+        "supplier",
+        "score",
+    ]
+    for step in steps:
+        assert set(step) == STEP_KEYS
+    overview = steps[0]
+    assert overview["status"] == "completed"
+    assert overview["source"] == "live"
+    assert overview["confidence"] == "high"
+    assert overview["llmCalls"] == 0
+    assert overview["data"]["totalProductCount"] == 1
+    assert "total_product_count" not in overview["data"]
+    assert "stdDev" in overview["data"]["priceStats"]
+    assert "std_dev" not in overview["data"]["priceStats"]
+    assert overview["data"]["sourceName"] == "Amazon"
+    assert "source_name" not in overview["data"]
+
+    trend_step = steps[1]
+    assert trend_step["status"] == "completed"
+    assert len(trend_step["data"]["trendData"]) == 12
+    assert trend_step["data"]["direction"] == "up"
+    assert "trend_data" not in trend_step["data"]
+    assert "peakMonths" in trend_step["data"]
+
+    category = steps[2]
+    assert category["status"] == "completed"
+    assert category["source"] == "fallback"
+    assert category["confidence"] == "low"
+    assert "暂未接入数据源" in category["message"]
+    assert category["data"]["categoryTree"] == []
+    assert category["data"]["available"] is False
+    assert "category_tree" not in category["data"]
+
+    assert data["report"]
+    assert EVIDENCE_TABLE_HEADER in data["report"]
+    assert data["answer"] == ""
+    assert data["message"] == ""
+    assert data["llmCalls"] == 2
+    assert len(llm.calls) == 2
+    run_id = data["runId"]
+
+    listed = api.client.get(RUNS_URL, headers=headers)
+    assert listed.status_code == 200, listed.text
+    items = listed.json()["data"]["items"]
+    assert len(items) == 1
+    assert set(items[0]) == SUMMARY_KEYS
+    assert items[0]["runId"] == run_id
+    assert items[0]["path"] == "pipeline"
+    assert items[0]["status"] == "completed"
+    assert items[0]["stopReason"] is None
+    assert items[0]["createdAt"] == data["createdAt"]
+
+    detail = api.client.get(f"{RUNS_URL}/{run_id}", headers=headers)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["data"] == data
+
+    row = _run_row(api, run_id)
+    assert row is not None
+    params = json.loads(row.params_json)
+    assert set(params) == {
+        "language",
+        "path",
+        "llmCalls",
+        "message",
+        "answer",
+        "intentResult",
+    }
+    assert params["language"] == "zh-CN"
+    assert params["path"] == "pipeline"
+    assert params["llmCalls"] == 2
+    assert params["answer"] == ""
+    assert params["intentResult"]["query"] == "美国站宠物饮水机调研"
+    assert row.report_markdown == data["report"]
+    result_rows = _run_rows(api, run_id)
+    assert len(result_rows) == 9
+    assert [item.step for item in result_rows] == [step["step"] for step in steps]
+    assert result_rows[0].status == "completed"
+    assert result_rows[0].source == "live"
+    assert result_rows[0].confidence == "high"
+    snapshot = json.loads(result_rows[0].result_json)
+    assert snapshot["step"] == "market_overview"
+    assert snapshot["data"]["total_product_count"] == 1
+    assert snapshot["llmCalls"] == 0
+    assert result_rows[2].source == "fallback"
+    assert result_rows[2].confidence == "low"
+
+
+def test_single_step_success_returns_step_without_report(
+    make_api: Callable[..., ApiHarness],
+) -> None:
+    """P0 单工具意图直接执行对应步骤，不生成报告也不调用问答。"""
+    llm = _fake_llm(_intent_json("market_overview"))
+    amazon = FakeAmazonProductAdapter(search_result=_search_result(), detail=_detail())
+    api = make_api(llm=llm, amazon=amazon)
+    headers = api.auth_headers("planner")
+
+    resp = api.client.post(
+        RUNS_URL, json={"query": "看看宠物饮水机市场"}, headers=headers
+    )
+
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["path"] == "single_step"
+    assert data["status"] == "completed"
+    assert data["intent"] == "market_overview"
+    assert data["stopReason"] is None
+    assert len(data["steps"]) == 1
+    step = data["steps"][0]
+    assert set(step) == STEP_KEYS
+    assert step["step"] == "market_overview"
+    assert step["status"] == "completed"
+    assert step["source"] == "live"
+    assert step["confidence"] == "high"
+    assert step["data"]["totalProductCount"] == 1
+    assert "total_product_count" not in step["data"]
+    assert data["report"] == ""
+    assert data["answer"] == ""
+    assert data["llmCalls"] == 1
+    assert len(llm.calls) == 1
+
+    result_rows = _run_rows(api, data["runId"])
+    assert len(result_rows) == 1
+    assert result_rows[0].step == "market_overview"
+    row = _run_row(api, data["runId"])
+    assert row is not None
+    assert row.report_markdown is None
+
+
+def test_p1_single_step_degrades_to_qna(
+    make_api: Callable[..., ApiHarness],
+) -> None:
+    """P1 单工具暂无数据源，直接降级通用问答，不保留步骤。"""
+    llm = _fake_llm(_intent_json("category"), "分类建议回答")
+    api = make_api(llm=llm)
+    headers = api.auth_headers("planner")
+
+    resp = api.client.post(
+        RUNS_URL, json={"query": "宠物饮水机应选什么类目"}, headers=headers
+    )
+
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["path"] == "qna"
+    assert data["status"] == "completed"
+    assert data["steps"] == []
+    assert data["answer"] == "分类建议回答"
+    assert data["report"] == ""
+    assert "单工具 category" in data["message"]
+    assert "已降级为通用问答" in data["message"]
+    assert data["llmCalls"] == 2
+    assert len(llm.calls) == 2
+
+    assert _run_rows(api, data["runId"]) == []
+    row = _run_row(api, data["runId"])
+    assert row is not None
+    assert row.report_markdown == "分类建议回答"
+    params = json.loads(row.params_json)
+    assert params["path"] == "qna"
+    assert params["answer"] == "分类建议回答"
+
+
+def test_single_step_failure_degrades_to_qna_with_failed_step(
+    make_api: Callable[..., ApiHarness],
+) -> None:
+    """单工具数据源异常时失败步骤被保留，同时降级为通用问答。"""
+    llm = _fake_llm(_intent_json("market_overview"), "降级回答")
+    amazon = FakeAmazonProductAdapter(search_error=RuntimeError("抓取失败"))
+    api = make_api(llm=llm, amazon=amazon)
+    headers = api.auth_headers("planner")
+
+    resp = api.client.post(
+        RUNS_URL, json={"query": "看看宠物饮水机市场"}, headers=headers
+    )
+
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["path"] == "qna"
+    assert data["status"] == "completed"
+    assert data["answer"] == "降级回答"
+    assert "已降级为通用问答" in data["message"]
+    assert len(data["steps"]) == 1
+    step = data["steps"][0]
+    assert set(step) == STEP_KEYS
+    assert step["step"] == "market_overview"
+    assert step["status"] == "failed"
+    assert step["source"] == "fallback"
+    assert step["confidence"] == "low"
+    assert "抓取失败" in step["message"]
+    assert step["data"]["available"] is False
+    assert data["llmCalls"] == 2
+
+    result_rows = _run_rows(api, data["runId"])
+    assert len(result_rows) == 1
+    assert result_rows[0].status == "failed"
+    assert result_rows[0].source == "fallback"
+    assert result_rows[0].confidence == "low"
+
+
+def test_qna_llm_failure_is_degraded_not_500(
+    make_api: Callable[..., ApiHarness],
+) -> None:
+    """意图识别 LLM 失败时降级为通用问答并返回 200，不映射为服务内部错误。"""
+    llm = _fake_llm(LLMError("LLM 不可用"), "通用回答内容")
+    api = make_api(llm=llm)
+    headers = api.auth_headers("planner")
+
+    resp = api.client.post(
+        RUNS_URL, json={"query": "新手卖家如何选品"}, headers=headers
+    )
+
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["path"] == "qna"
+    assert data["status"] == "completed"
+    assert data["intent"] == "qna"
+    assert data["steps"] == []
+    assert data["answer"] == "通用回答内容"
+    assert data["report"] == ""
+    assert "已降级为通用问答" in data["message"]
+    assert data["llmCalls"] == 2
+
+
+# ---------------------------------------------------------------------------
+# 列表分页与详情 404
+# ---------------------------------------------------------------------------
+
+
+def _seed_run(
+    api: ApiHarness,
+    run_id: str,
+    *,
+    created_at: datetime,
+    query: str,
+    path: ExecutionPath = ExecutionPath.QNA,
+) -> None:
+    record = ResearchRunRecord(
+        run_id=run_id,
+        intent_result=IntentResult(
+            query=query,
+            intent=Intent.QNA if path is ExecutionPath.QNA else Intent.FULL_PIPELINE,
+            keyword=query,
+            marketplace=Marketplace.US,
+        ),
+        path=path,
+        status=RunStatus.COMPLETED,
+        stop_reason=None,
+        steps=(
+            (
+                ResearchStepRecord(
+                    step=PipelineStep.MARKET_OVERVIEW,
+                    status=StepStatus.COMPLETED,
+                    source=DataSource.FALLBACK,
+                    confidence=Confidence.LOW,
+                    message="示例说明",
+                    data={"total_product_count": 0},
+                    llm_calls=0,
+                ),
+            )
+            if path is ExecutionPath.PIPELINE
+            else ()
+        ),
+        report="# 示例报告" if path is ExecutionPath.PIPELINE else "",
+        answer="示例回答" if path is ExecutionPath.QNA else "",
+        llm_calls=1,
+        message="",
+        language=None,
+        created_by="planner",
+        created_at=created_at,
+        updated_at=created_at,
+    )
+    with api.session_factory() as session:
+        SqlResearchRunRepository(session).save(record)
+
+
+def test_list_runs_paginates_and_orders_by_created_at_desc(
+    make_api: Callable[..., ApiHarness],
+) -> None:
+    """列表按 createdAt 倒序分页，摘要字段固定。"""
+    api = make_api()
+    base = datetime(2026, 12, 24, 8, 0, tzinfo=UTC)
+    _seed_run(api, "run-1", created_at=base, query="最早记录")
+    _seed_run(
+        api,
+        "run-2",
+        created_at=base + timedelta(minutes=1),
+        query="中间记录",
+        path=ExecutionPath.PIPELINE,
+    )
+    _seed_run(api, "run-3", created_at=base + timedelta(minutes=2), query="最新记录")
+    headers = api.auth_headers("viewer")
+
+    first = api.client.get(f"{RUNS_URL}?page=1&pageSize=2", headers=headers)
+    assert first.status_code == 200, first.text
+    page_data = first.json()["data"]
+    assert set(page_data) == {"items", "total", "page", "pageSize"}
+    assert page_data["total"] == 3
+    assert page_data["page"] == 1
+    assert page_data["pageSize"] == 2
+    assert [item["runId"] for item in page_data["items"]] == ["run-3", "run-2"]
+    for item in page_data["items"]:
+        assert set(item) == SUMMARY_KEYS
+    assert page_data["items"][0]["query"] == "最新记录"
+    assert page_data["items"][0]["path"] == "qna"
+    assert page_data["items"][1]["path"] == "pipeline"
+    assert page_data["items"][1]["intent"] == "full_pipeline"
+    assert page_data["items"][0]["createdAt"].endswith("+00:00")
+
+    second = api.client.get(f"{RUNS_URL}?page=2&pageSize=2", headers=headers)
+    assert second.status_code == 200, second.text
+    second_data = second.json()["data"]
+    assert second_data["total"] == 3
+    assert [item["runId"] for item in second_data["items"]] == ["run-1"]
+
+    third = api.client.get(f"{RUNS_URL}?page=3&pageSize=2", headers=headers)
+    assert third.status_code == 200, third.text
+    assert third.json()["data"]["items"] == []
+    assert third.json()["data"]["total"] == 3
+
+
+def test_list_runs_uses_default_pagination(make_api: Callable[..., ApiHarness]) -> None:
+    """未传分页参数时使用 page=1、pageSize=20；pageSize=100 边界合法。"""
+    api = make_api()
+    _seed_run(
+        api,
+        "run-1",
+        created_at=datetime(2026, 12, 24, 8, 0, tzinfo=UTC),
+        query="唯一记录",
+    )
+    headers = api.auth_headers("viewer")
+
+    default_resp = api.client.get(RUNS_URL, headers=headers)
+    assert default_resp.status_code == 200, default_resp.text
+    assert default_resp.json()["data"]["page"] == 1
+    assert default_resp.json()["data"]["pageSize"] == 20
+
+    max_resp = api.client.get(f"{RUNS_URL}?page=1&pageSize=100", headers=headers)
+    assert max_resp.status_code == 200, max_resp.text
+    assert max_resp.json()["data"]["pageSize"] == 100
+
+
+@pytest.mark.parametrize("query_string", ["page=0", "pageSize=0", "pageSize=101"])
+def test_list_runs_rejects_invalid_pagination(
+    make_api: Callable[..., ApiHarness], query_string: str
+) -> None:
+    """分页参数越界返回 400/40000 校验错误。"""
+    api = make_api()
+
+    resp = api.client.get(
+        f"{RUNS_URL}?{query_string}", headers=api.auth_headers("viewer")
+    )
+
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["code"] == 40000
+    assert resp.json()["message"] == "请求参数校验失败"
+
+
+def test_get_missing_run_returns_404(make_api: Callable[..., ApiHarness]) -> None:
+    """查询不存在的运行返回 404/40400 与明确文案。"""
+    api = make_api()
+
+    resp = api.client.get(
+        f"{RUNS_URL}/not-exist", headers=api.auth_headers("viewer")
+    )
+
+    assert resp.status_code == 404, resp.text
+    payload = resp.json()
+    assert payload["code"] == 40400
+    assert payload["message"] == "运行记录不存在"

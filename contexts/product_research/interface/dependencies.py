@@ -1,0 +1,267 @@
+"""选品调研接口层依赖：服务容器组装、请求级会话注入、RBAC 权限校验与异常转换。
+
+容器只在首次使用时懒加载真实 LLM / Amazon / Google Trends 适配器，
+构造容器本身不触网、不读取外部资源；测试可注入离线 Fake 适配器。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+from fastapi import Depends, Request
+from sqlalchemy.orm import Session, sessionmaker
+
+from contexts.product_research.application.orchestrator import (
+    ProductResearchOrchestrator,
+)
+from contexts.product_research.application.service import ProductResearchService
+from contexts.product_research.domain.models import Permission, Role
+from contexts.product_research.domain.rules import check_permission
+from contexts.product_research.infrastructure.amazon_adapter import AmazonProductAdapter
+from contexts.product_research.infrastructure.compliance_http import (
+    ComplianceHttpClient,
+    CrawlerPolicy,
+)
+from contexts.product_research.infrastructure.google_trends_adapter import (
+    GoogleTrendsAdapter,
+)
+from contexts.product_research.infrastructure.llm_adapter import (
+    OpenAICompatibleLLMAdapter,
+)
+from contexts.product_research.infrastructure.repositories import (
+    SqlResearchRunRepository,
+)
+from shared.common.exception.base import (
+    BadRequestError,
+    ForbiddenError,
+    InternalError,
+)
+from shared.infrastructure.config import Settings
+from shared.infrastructure.security.auth_service import CurrentUser
+from shared.infrastructure.security.dependency import get_current_user
+
+
+class ProductResearchContainer:
+    """选品调研服务容器：按配置/注入项组装 LLM、数据源与编排器。"""
+
+    def __init__(
+        self,
+        settings: Settings,
+        session_factory: sessionmaker[Session],
+        *,
+        llm: object | None = None,
+        amazon: object | None = None,
+        trend: object | None = None,
+    ) -> None:
+        """保存配置、会话工厂与可选的测试适配器覆盖项。
+
+        Args:
+            settings: 应用配置（LLM、爬虫策略与调用预算等）。
+            session_factory: 控制面数据库会话工厂。
+            llm: 可选的 LLM 端口实现（测试注入）；缺省懒加载真实适配器。
+            amazon: 可选的 Amazon 端口实现（测试注入）；缺省懒加载真实适配器。
+            trend: 可选的趋势端口实现（测试注入）；缺省懒加载真实适配器。
+        """
+        self._settings = settings
+        self._session_factory = session_factory
+        self._llm_override = llm
+        self._amazon_override = amazon
+        self._trend_override = trend
+        self._llm: object | None = None
+        self._amazon: object | None = None
+        self._trend: object | None = None
+
+    @property
+    def settings(self) -> Settings:
+        """返回应用配置。"""
+        return self._settings
+
+    @property
+    def session_factory(self) -> sessionmaker[Session]:
+        """返回控制面数据库会话工厂。"""
+        return self._session_factory
+
+    def _build_policy(self) -> CrawlerPolicy:
+        """按配置构造爬虫合规与超时策略。"""
+        return CrawlerPolicy(
+            timeout_seconds=self._settings.crawler_timeout_seconds,
+            max_retries=self._settings.crawler_max_retries,
+            min_delay_seconds=self._settings.crawler_min_delay_seconds,
+            max_delay_seconds=self._settings.crawler_max_delay_seconds,
+        )
+
+    def _resolve_adapters(self) -> tuple[object, object, object]:
+        """懒加载 LLM、Amazon 与趋势适配器（首次调用时创建）。"""
+        if self._llm is None:
+            if self._llm_override is not None:
+                self._llm = self._llm_override
+            else:
+                self._llm = OpenAICompatibleLLMAdapter(
+                    self._settings.llm_base_url,
+                    self._settings.llm_api_key,
+                    self._settings.llm_model,
+                    max_calls=self._settings.llm_max_calls_per_run,
+                )
+        if self._amazon is None or self._trend is None:
+            policy = self._build_policy()
+            if self._amazon is None:
+                if self._amazon_override is not None:
+                    self._amazon = self._amazon_override
+                else:
+                    self._amazon = AmazonProductAdapter(
+                        ComplianceHttpClient(policy=policy)
+                    )
+            if self._trend is None:
+                if self._trend_override is not None:
+                    self._trend = self._trend_override
+                else:
+                    self._trend = GoogleTrendsAdapter(policy=policy)
+        return self._llm, self._amazon, self._trend
+
+    def service(self, session: Session) -> ProductResearchService:
+        """构造绑定给定数据库会话的选品调研应用服务。
+
+        Args:
+            session: 控制面数据库会话。
+
+        Returns:
+            注入编排器与 SQL 仓储的应用服务。
+        """
+        llm, amazon, trend = self._resolve_adapters()
+        orchestrator = ProductResearchOrchestrator(
+            llm,  # type: ignore[arg-type]
+            amazon,  # type: ignore[arg-type]
+            trend,  # type: ignore[arg-type]
+            max_llm_calls=self._settings.llm_max_calls_per_run,
+        )
+        return ProductResearchService(
+            orchestrator=orchestrator,
+            repository=SqlResearchRunRepository(session),
+        )
+
+
+def build_product_research_container(
+    settings: Settings,
+    session_factory: sessionmaker[Session],
+    *,
+    llm: object | None = None,
+    amazon: object | None = None,
+    trend: object | None = None,
+) -> ProductResearchContainer:
+    """构造选品调研服务容器。
+
+    Args:
+        settings: 应用配置。
+        session_factory: 控制面数据库会话工厂。
+        llm: 可选的 LLM 端口实现（测试注入）。
+        amazon: 可选的 Amazon 端口实现（测试注入）。
+        trend: 可选的趋势端口实现（测试注入）。
+
+    Returns:
+        选品调研服务容器。
+    """
+    return ProductResearchContainer(
+        settings,
+        session_factory,
+        llm=llm,
+        amazon=amazon,
+        trend=trend,
+    )
+
+
+def get_product_research(request: Request) -> ProductResearchContainer:
+    """取当前应用的选品调研容器；未预先注入时按应用配置懒加载。
+
+    Args:
+        request: 当前请求（从 app.state 取容器、配置与会话工厂）。
+
+    Returns:
+        选品调研服务容器。
+
+    Raises:
+        InternalError: 应用未初始化配置或会话工厂。
+    """
+    container = getattr(request.app.state, "product_research", None)
+    if isinstance(container, ProductResearchContainer):
+        return container
+    settings = getattr(request.app.state, "settings", None)
+    session_factory = getattr(request.app.state, "session_factory", None)
+    if not isinstance(settings, Settings) or session_factory is None:
+        raise InternalError("选品调研服务未初始化")
+    container = build_product_research_container(settings, session_factory)
+    request.app.state.product_research = container
+    return container
+
+
+def get_service(
+    container: ProductResearchContainer = Depends(get_product_research),
+) -> Iterator[ProductResearchService]:
+    """为单次请求提供绑定独立会话的选品调研应用服务。
+
+    Args:
+        container: 选品调研服务容器。
+
+    Yields:
+        请求级应用服务；请求结束后自动关闭数据库会话。
+    """
+    with container.session_factory() as session:
+        yield container.service(session)
+
+
+def resolve_role(user: CurrentUser) -> Role:
+    """把当前用户账号表中的角色字符串解析为领域角色。
+
+    Args:
+        user: 当前登录用户。
+
+    Returns:
+        对应的领域角色。
+
+    Raises:
+        ForbiddenError: 账号角色不在已知角色集合中。
+    """
+    try:
+        return Role(user.role)
+    except ValueError as exc:
+        raise ForbiddenError("账号角色无效，无权访问") from exc
+
+
+def require_permission(permission: Permission):
+    """构造 RBAC 依赖：校验当前登录用户具备指定权限。
+
+    Args:
+        permission: 所需领域权限。
+
+    Returns:
+        依赖函数，返回通过校验的领域角色。
+
+    Raises:
+        ForbiddenError: 角色不具备所需权限。
+    """
+
+    def _dependency(user: CurrentUser = Depends(get_current_user)) -> Role:
+        role = resolve_role(user)
+        if not check_permission(role, permission):
+            raise ForbiddenError(
+                f"角色 {role.value} 无权执行操作 {permission.value}"
+            )
+        return role
+
+    return _dependency
+
+
+@contextmanager
+def translate_domain_errors() -> Iterator[None]:
+    """把选品调研领域异常转换为统一的 AppException。
+
+    Raises:
+        ForbiddenError: 领域越权异常（内置 PermissionError）。
+        BadRequestError: 业务参数或前置条件不满足（ValueError/DomainError）。
+    """
+    try:
+        yield
+    except PermissionError as exc:
+        raise ForbiddenError(str(exc)) from exc
+    except ValueError as exc:
+        raise BadRequestError(str(exc)) from exc

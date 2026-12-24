@@ -1,0 +1,66 @@
+"""应用配置：通过环境变量或本地 .env 注入，敏感值不写入代码与日志。"""
+
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """集中配置模型；测试中通过显式构造，不依赖本机 .env。"""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_env: str = "dev"
+    cors_origins: str = "http://localhost:5173"
+    database_url: str = "sqlite:///./storage/app.db"
+
+    # 鉴权配置：JWT_SECRET 无默认值，必须由本地环境注入。
+    jwt_secret: str
+    jwt_expire_hours: int = 8
+
+    # ERP 接口配置：凭据无默认值，仅从本地环境注入。
+    erp_base_url: str = "https://47.107.76.124/lingxing-erp"
+    erp_app_id: str = ""
+    erp_app_secret: str = ""
+    erp_write_enabled: bool = False
+    # 默认校验证书；仅自签名测试 ERP 需在本地 .env 显式设为 false。
+    erp_tls_verify: bool = True
+
+    # 演示与规则参数（默认值见 docs/02_replenishment_decision_parameters.md）
+    erp_demo_sku: str = "TEE-RD-S"
+    erp_demo_as_of: str = "2026-03-31"
+    erp_safety_days: int = 14
+    erp_budget_cny: int = 10000
+
+    # 选品调研 LLM 配置：OpenAI 兼容协议；凭据默认空，仅由本地环境注入。
+    llm_base_url: str = "https://api.openai.com/v1"
+    llm_api_key: str = ""
+    llm_model: str = ""
+    # 单次调研 LLM 调用总次数硬上限。
+    llm_max_calls_per_run: int = 12
+
+    # 选品调研爬虫与默认业务参数（FR-015 / FR-016 / FR-018）。
+    crawler_timeout_seconds: float = 10.0
+    crawler_max_retries: int = 2
+    crawler_min_delay_seconds: float = 1.0
+    crawler_max_delay_seconds: float = 3.0
+    research_cache_ttl_hours: int = 6
+    research_default_marketplace: str = "US"
+    research_default_currency: str = "USD"
+    # 目标利润率（小数，0.25 表示 25%）。
+    research_target_margin: float = 0.25
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        """将逗号分隔的 CORS 来源解析为列表。"""
+        return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """返回进程级缓存的配置实例（首次调用时读取环境/.env）。"""
+    return Settings()

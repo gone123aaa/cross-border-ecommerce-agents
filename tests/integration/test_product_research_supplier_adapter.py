@@ -1,0 +1,497 @@
+"""选品调研 1688/Alibaba 供应商搜索页适配器离线测试（httpx.MockTransport，不触网）。"""
+
+from __future__ import annotations
+
+import random
+from datetime import UTC, datetime
+from decimal import Decimal
+
+import httpx
+import pytest
+
+from contexts.product_research.domain.models import (
+    Confidence,
+    DataSource,
+    SupplierPlatform,
+)
+from contexts.product_research.domain.rules import SUPPLIER_LEAD_NOTE
+from contexts.product_research.infrastructure.compliance_http import (
+    ROBOTS_AGENT_TOKEN,
+    ComplianceHttpClient,
+    CrawlerPolicy,
+)
+from contexts.product_research.infrastructure.supplier_adapter import (
+    SupplierSearchAdapter,
+)
+
+NOW = datetime(2026, 12, 24, 14, 0, tzinfo=UTC)
+DEFAULT_ROBOTS = "User-agent: *\nAllow: /\n"
+POLICY = CrawlerPolicy(
+    timeout_seconds=5.0,
+    max_retries=2,
+    min_delay_seconds=1.0,
+    max_delay_seconds=2.0,
+)
+
+SOURCE_1688 = "1688 供应商搜索页（1688.com）"
+SOURCE_ALIBABA = "Alibaba 供应商搜索页（alibaba.com）"
+
+HTML_1688 = """
+<html><body>
+<div class="offer-list">
+  <div class="sm-offer-item" data-offer-id="1001">
+    <a class="offer-title" href="//detail.1688.com/offer/1001.html"
+       title="宠物饮水机 静音款">宠物饮水机 静音款</a>
+    <div class="price">¥12.50</div>
+    <div class="moq">起订量 100 件</div>
+    <div class="shop-rating">4.8</div>
+    <div class="revenue">年营收 500 万</div>
+    <div class="contact">联系供应商</div>
+  </div>
+  <div class="sm-offer-item" data-offer-id="1002">
+    <a class="offer-title" href="https://detail.1688.com/offer/1002.html">宠物饮水机 滤芯款</a>
+    <div class="price">¥ 8.80 - 10.00</div>
+    <div class="moq">起订量 200 件</div>
+    <div class="shop-rating">4.6</div>
+    <div class="revenue">年营收 200 万</div>
+    <div class="contact">联系供应商</div>
+  </div>
+  <div class="sm-offer-item" data-offer-id="1003">
+    <a class="offer-title" href="https://detail.1688.com/offer/1003.html">宠物饮水机 大容量</a>
+    <div class="price">¥15.00</div>
+    <div class="moq">起订量 50 件</div>
+    <div class="shop-rating">4.9</div>
+    <div class="revenue">年营收 800 万</div>
+    <div class="contact">联系供应商：0571-1234</div>
+  </div>
+  <div class="sm-offer-item" data-offer-id="1004">
+    <a class="offer-title" href="https://detail.1688.com/offer/1004.html">宠物饮水机 便携款</a>
+    <div class="price">¥6.00</div>
+    <div class="moq">起订量 300 件</div>
+    <div class="shop-rating">4.5</div>
+    <div class="revenue">年营收 100 万</div>
+    <div class="contact">联系供应商</div>
+  </div>
+  <div class="sm-offer-item" data-offer-id="1005">
+    <a class="offer-title" href="https://detail.1688.com/offer/1005.html">宠物饮水机 定制款</a>
+    <div class="price">面议</div>
+    <div class="moq">起订量 50 件</div>
+    <div class="shop-rating">4.4</div>
+    <div class="revenue">年营收 50 万</div>
+    <div class="contact">联系供应商</div>
+  </div>
+</div>
+</body></html>
+"""
+
+HTML_ALIBABA = """
+<html><body>
+<div class="search-result-list">
+  <div class="fy23-search-card" data-offer-id="ali-1">
+    <a class="search-card-e-title"
+       href="//www.alibaba.com/product-detail/pet-fountain_1001.html">
+      Pet Water Fountain Stainless Steel
+    </a>
+    <div class="search-card-e-price-main">US$1,280.00</div>
+    <div class="search-card-e-minimum-order">Min. order: 50 pieces</div>
+    <div class="search-card-e-supplier-rating">4.9</div>
+    <div class="search-card-e-revenue">US$5M+</div>
+    <div class="search-card-e-contact">Contact supplier</div>
+  </div>
+  <div class="fy23-search-card" data-offer-id="ali-2">
+    <a class="search-card-e-title"
+       href="/product-detail/pet-fountain_1002.html">Pet Fountain Quiet</a>
+    <div class="search-card-e-price-main">US$3.20</div>
+    <div class="search-card-e-minimum-order">Min. order: 100 pieces</div>
+    <div class="search-card-e-supplier-rating">4.7</div>
+    <div class="search-card-e-revenue">US$1M+</div>
+    <div class="search-card-e-contact">Contact supplier</div>
+  </div>
+</div>
+</body></html>
+"""
+
+HTML_EDGE_CARDS = """
+<html><body>
+  <div class="sm-offer-item" data-offer-id="x1">
+    <a class="offer-title" href="https://detail.1688.com/offer/x1.html">   </a>
+    <div class="price">¥9.90</div>
+  </div>
+  <div class="sm-offer-item" data-offer-id="x2">
+    <a class="offer-title" href="javascript:void(0)"> 便携  饮水机 </a>
+    <div class="price">面议</div>
+  </div>
+</body></html>
+"""
+
+
+class _Recorder:
+    """记录请求与随机延迟，便于断言合规抓取行为。"""
+
+    def __init__(self) -> None:
+        self.requests: list[httpx.Request] = []
+        self.sleeps: list[float] = []
+
+
+def _transport(recorder: _Recorder, handler) -> httpx.MockTransport:
+    def wrapped(request: httpx.Request) -> httpx.Response:
+        recorder.requests.append(request)
+        return handler(request)
+
+    return httpx.MockTransport(wrapped)
+
+
+def _adapter(
+    handler,
+    *,
+    policy: CrawlerPolicy = POLICY,
+    recorder: _Recorder | None = None,
+) -> tuple[SupplierSearchAdapter, _Recorder]:
+    """构造注入假睡眠与预设随机源的供应商适配器。"""
+    recorder = recorder or _Recorder()
+    http = ComplianceHttpClient(
+        policy,
+        transport=_transport(recorder, handler),
+        sleep=recorder.sleeps.append,
+        rng=random.Random(7),
+    )
+    return SupplierSearchAdapter(http, now=lambda: NOW), recorder
+
+
+def _robots_handler(
+    handler, *, robots_status: int = 200, robots_text: str = DEFAULT_ROBOTS
+):
+    """返回先响应 robots.txt、其余交给业务处理器的处理器。"""
+    robots = httpx.Response(robots_status, text=robots_text)
+    return lambda request: robots if request.url.path == "/robots.txt" else handler(request)
+
+
+def _page_handler(html: str, *, status: int = 200):
+    """返回固定 HTML 或状态码的处理器。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if status != 200:
+            return httpx.Response(status, text="error")
+        return httpx.Response(200, text=html)
+
+    return handler
+
+
+def _page_requests(recorder: _Recorder) -> list[httpx.Request]:
+    return [r for r in recorder.requests if r.url.path != "/robots.txt"]
+
+
+def test_supplier_adapter_parses_1688_cards_sorted_by_price() -> None:
+    """解析 1688 公开搜索页：字段归一化、缺失价格置后、按价格升序并合规请求。"""
+    adapter, recorder = _adapter(
+        _robots_handler(_page_handler(HTML_1688))
+    )
+
+    result = adapter.search_suppliers("宠物饮水机")
+
+    assert result.available is True
+    assert result.source is DataSource.LIVE
+    assert result.confidence is Confidence.HIGH
+    assert result.product_name == "宠物饮水机"
+    assert result.platform is SupplierPlatform.ALIBABA_1688
+    assert result.source_name == SOURCE_1688
+    assert result.fetched_at == NOW
+    assert "按价格升序" in result.message
+    assert SUPPLIER_LEAD_NOTE in result.message
+    assert [item.name for item in result.suppliers] == [
+        "宠物饮水机 便携款",
+        "宠物饮水机 滤芯款",
+        "宠物饮水机 静音款",
+        "宠物饮水机 大容量",
+        "宠物饮水机 定制款",
+    ]
+
+    first = result.suppliers[0]
+    assert first.platform is SupplierPlatform.ALIBABA_1688
+    assert first.price == Decimal("6.00")
+    assert first.min_order_quantity == 300
+    assert first.shop_rating == 4.5
+    assert first.revenue == "年营收 100 万"
+    assert first.contact == "联系供应商"
+    assert first.url == "https://detail.1688.com/offer/1004.html"
+    assert first.currency == "CNY"
+
+    range_card = result.suppliers[1]
+    assert range_card.price == Decimal("8.80")
+    assert range_card.min_order_quantity == 200
+
+    protocol_relative = result.suppliers[2]
+    assert protocol_relative.price == Decimal("12.50")
+    assert protocol_relative.shop_rating == 4.8
+    assert protocol_relative.url == "https://detail.1688.com/offer/1001.html"
+
+    missing_price = result.suppliers[4]
+    assert missing_price.price is None
+    assert missing_price.min_order_quantity == 50
+
+    robots_request = recorder.requests[0]
+    assert robots_request.url.path == "/robots.txt"
+    assert ROBOTS_AGENT_TOKEN in robots_request.headers["user-agent"]
+
+    page_requests = _page_requests(recorder)
+    assert len(page_requests) == 1
+    search = page_requests[0]
+    assert search.url.scheme == "https"
+    assert search.url.host == "s.1688.com"
+    assert search.url.path == "/selloffer/offer_search.htm"
+    assert search.url.params["keywords"] == "宠物饮水机"
+
+    assert len(recorder.sleeps) == 2
+    assert all(1.0 <= delay <= 2.0 for delay in recorder.sleeps)
+
+
+def test_supplier_adapter_parses_alibaba_cards_with_usd() -> None:
+    """解析 Alibaba 公开搜索页：美元报价、相对链接补全与中等置信度。"""
+    adapter, recorder = _adapter(
+        _robots_handler(_page_handler(HTML_ALIBABA))
+    )
+
+    result = adapter.search_suppliers(
+        "pet water fountain", SupplierPlatform.ALIBABA
+    )
+
+    assert result.available is True
+    assert result.source is DataSource.LIVE
+    assert result.confidence is Confidence.MEDIUM
+    assert result.platform is SupplierPlatform.ALIBABA
+    assert result.source_name == SOURCE_ALIBABA
+    assert result.fetched_at == NOW
+    assert [item.name for item in result.suppliers] == [
+        "Pet Fountain Quiet",
+        "Pet Water Fountain Stainless Steel",
+    ]
+
+    quiet = result.suppliers[0]
+    assert quiet.platform is SupplierPlatform.ALIBABA
+    assert quiet.price == Decimal("3.20")
+    assert quiet.min_order_quantity == 100
+    assert quiet.shop_rating == 4.7
+    assert quiet.revenue == "US$1M+"
+    assert quiet.contact == "Contact supplier"
+    assert quiet.url == "https://www.alibaba.com/product-detail/pet-fountain_1002.html"
+    assert quiet.currency == "USD"
+
+    steel = result.suppliers[1]
+    assert steel.price == Decimal("1280.00")
+    assert steel.min_order_quantity == 50
+    assert steel.shop_rating == 4.9
+    assert steel.revenue == "US$5M+"
+    assert steel.url == "https://www.alibaba.com/product-detail/pet-fountain_1001.html"
+    assert steel.currency == "USD"
+
+    page_requests = _page_requests(recorder)
+    assert len(page_requests) == 1
+    search = page_requests[0]
+    assert search.url.host == "www.alibaba.com"
+    assert search.url.path == "/trade/search"
+    assert search.url.params["SearchText"] == "pet water fountain"
+
+
+def test_supplier_adapter_filters_by_price_range_moq_and_limit() -> None:
+    """按目标价格区间、起订量上限过滤，排序后截断到 limit。"""
+    adapter, _ = _adapter(_robots_handler(_page_handler(HTML_1688)))
+
+    result = adapter.search_suppliers(
+        "宠物饮水机",
+        min_price=Decimal("5"),
+        max_price=Decimal("13"),
+        min_order_quantity=250,
+        limit=2,
+    )
+
+    assert result.available is True
+    assert result.source is DataSource.LIVE
+    assert result.confidence is Confidence.MEDIUM
+    assert [item.name for item in result.suppliers] == [
+        "宠物饮水机 滤芯款",
+        "宠物饮水机 静音款",
+    ]
+    assert [item.price for item in result.suppliers] == [
+        Decimal("8.80"),
+        Decimal("12.50"),
+    ]
+
+
+def test_supplier_adapter_moq_filter_keeps_none_price_after_priced() -> None:
+    """起订量筛选只保留起订量不高于目标值的供应商，缺失价格仍排最后。"""
+    adapter, _ = _adapter(_robots_handler(_page_handler(HTML_1688)))
+
+    result = adapter.search_suppliers("宠物饮水机", min_order_quantity=60)
+
+    assert [item.name for item in result.suppliers] == [
+        "宠物饮水机 大容量",
+        "宠物饮水机 定制款",
+    ]
+    assert result.suppliers[0].price == Decimal("15.00")
+    assert result.suppliers[1].price is None
+
+
+def test_supplier_adapter_returns_fallback_when_filters_exclude_all() -> None:
+    """筛选后无匹配供应商时返回空结构 + fallback + Low 并说明原因。"""
+    adapter, recorder = _adapter(_robots_handler(_page_handler(HTML_1688)))
+
+    result = adapter.search_suppliers("宠物饮水机", min_price=Decimal("100"))
+
+    assert result.available is False
+    assert result.source is DataSource.FALLBACK
+    assert result.confidence is Confidence.LOW
+    assert result.suppliers == ()
+    assert result.fetched_at == NOW
+    assert "筛选后无匹配" in result.message
+    assert len(_page_requests(recorder)) == 1
+
+
+def test_supplier_adapter_skips_cards_without_name_and_normalizes_optional_fields() -> None:
+    """无名称卡片跳过；缺失字段保持 None/空串，非法链接置空，空白名称合并。"""
+    adapter, _ = _adapter(_robots_handler(_page_handler(HTML_EDGE_CARDS)))
+
+    result = adapter.search_suppliers("饮水机")
+
+    assert result.available is True
+    assert result.confidence is Confidence.MEDIUM
+    assert len(result.suppliers) == 1
+    item = result.suppliers[0]
+    assert item.name == "便携 饮水机"
+    assert item.platform is SupplierPlatform.ALIBABA_1688
+    assert item.price is None
+    assert item.min_order_quantity is None
+    assert item.shop_rating is None
+    assert item.revenue == ""
+    assert item.contact == ""
+    assert item.url == ""
+    assert item.currency == "CNY"
+
+
+def test_supplier_adapter_returns_fallback_when_no_cards_parsed() -> None:
+    """页面结构不含可解析卡片时返回空结构 + fallback + Low。"""
+    html = "<html><body><div class='empty'>暂无相关供应商</div></body></html>"
+    adapter, _ = _adapter(_robots_handler(_page_handler(html)))
+
+    result = adapter.search_suppliers("water fountain")
+
+    assert result.available is False
+    assert result.source is DataSource.FALLBACK
+    assert result.confidence is Confidence.LOW
+    assert result.suppliers == ()
+    assert result.product_name == "water fountain"
+    assert result.platform is SupplierPlatform.ALIBABA_1688
+    assert result.fetched_at == NOW
+    assert SOURCE_1688 in result.message
+    assert "未解析到" in result.message
+
+
+@pytest.mark.parametrize("status", [403, 429, 503])
+def test_supplier_adapter_does_not_retry_blocked_status(status: int) -> None:
+    """403/429/503 视为反爬阻断，不重试、不绕过，直接降级。"""
+    adapter, recorder = _adapter(
+        _robots_handler(_page_handler("", status=status))
+    )
+
+    result = adapter.search_suppliers("water fountain")
+
+    assert result.available is False
+    assert result.source is DataSource.FALLBACK
+    assert result.confidence is Confidence.LOW
+    assert result.suppliers == ()
+    assert result.fetched_at == NOW
+    assert "获取失败" in result.message
+    assert len(_page_requests(recorder)) == 1
+
+
+def test_supplier_adapter_respects_robots_disallow() -> None:
+    """robots.txt 禁止抓取时不请求搜索页，返回降级空结构。"""
+    adapter, recorder = _adapter(
+        _robots_handler(
+            _page_handler(HTML_1688),
+            robots_text="User-agent: *\nDisallow: /\n",
+        )
+    )
+
+    result = adapter.search_suppliers("宠物饮水机")
+
+    assert result.available is False
+    assert result.source is DataSource.FALLBACK
+    assert result.confidence is Confidence.LOW
+    assert result.suppliers == ()
+    assert "获取失败" in result.message
+    assert _page_requests(recorder) == []
+    assert any(r.url.path == "/robots.txt" for r in recorder.requests)
+    assert len(recorder.sleeps) == 1
+
+
+def test_supplier_adapter_respects_disallow_for_alibaba_host() -> None:
+    """Alibaba 站点同样先检查 robots.txt 禁止规则。"""
+    adapter, recorder = _adapter(
+        _robots_handler(
+            _page_handler(HTML_ALIBABA),
+            robots_text="User-agent: *\nDisallow: /trade/\n",
+        )
+    )
+
+    result = adapter.search_suppliers(
+        "pet water fountain", SupplierPlatform.ALIBABA
+    )
+
+    assert result.available is False
+    assert result.suppliers == ()
+    assert _page_requests(recorder) == []
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda a: a.search_suppliers(""),
+        lambda a: a.search_suppliers("   "),
+        lambda a: a.search_suppliers("water fountain", "amazon"),
+        lambda a: a.search_suppliers("water fountain", 1688),
+        lambda a: a.search_suppliers("water fountain", min_price=Decimal("-0.01")),
+        lambda a: a.search_suppliers("water fountain", max_price=Decimal("-1")),
+        lambda a: a.search_suppliers(
+            "water fountain", min_price=Decimal("10"), max_price=Decimal("5")
+        ),
+        lambda a: a.search_suppliers("water fountain", min_price=Decimal("NaN")),
+        lambda a: a.search_suppliers("water fountain", max_price=Decimal("Infinity")),
+        lambda a: a.search_suppliers("water fountain", min_order_quantity=0),
+        lambda a: a.search_suppliers("water fountain", min_order_quantity=True),
+        lambda a: a.search_suppliers("water fountain", limit=0),
+        lambda a: a.search_suppliers("water fountain", limit=True),
+    ],
+)
+def test_supplier_adapter_rejects_invalid_params_without_requests(call) -> None:
+    """非法产品名、平台、价格区间或数量在发请求前抛 ValueError。"""
+    adapter, recorder = _adapter(_robots_handler(_page_handler(HTML_1688)))
+
+    with pytest.raises(ValueError):
+        call(adapter)
+
+    assert recorder.requests == []
+
+
+@pytest.mark.live
+def test_supplier_adapter_live_public_search() -> None:
+    """真实 1688 公开搜索页连通性测试（live，默认跳过，需显式运行）。"""
+    policy = CrawlerPolicy(
+        timeout_seconds=10.0,
+        max_retries=1,
+        min_delay_seconds=1.0,
+        max_delay_seconds=2.0,
+    )
+    http = ComplianceHttpClient(policy)
+    try:
+        adapter = SupplierSearchAdapter(http)
+        result = adapter.search_suppliers(
+            "宠物饮水机", SupplierPlatform.ALIBABA_1688, limit=3
+        )
+    finally:
+        http.close()
+
+    assert result.product_name == "宠物饮水机"
+    assert result.source_name.startswith("1688 供应商搜索页")
+    assert isinstance(result.available, bool)
+    assert result.fetched_at.tzinfo == UTC
+    assert isinstance(result.message, str)

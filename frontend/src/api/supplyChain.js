@@ -1,0 +1,220 @@
+/**
+ * 供应链接口封装（对应后端 /api/v1/supply-chain）。
+ * 只读接口 11 个、写接口 6 个，路径与查询/请求体字段严格遵循冻结契约。
+ */
+import request from './request'
+import { buildDemoDecisionQuery } from '@/utils/supplyChain'
+
+const BASE = '/supply-chain'
+
+/**
+ * 编码路径参数，避免特殊字符破坏请求路径。
+ *
+ * @param {string|number} value 路径参数。
+ * @returns {string} 编码后的片段。
+ */
+function encodePath(value) {
+  return encodeURIComponent(String(value))
+}
+
+/**
+ * 只读试算演示 SKU 的补货决策（不落库）。
+ *
+ * @param {{ sku?: string, asOf?: string, idempotencyKey?: string }} [params] 试算参数（驼峰）
+ * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方内联展示错误）
+ * @returns {Promise<Record<string, unknown>>} 决策预览（含 stopCondition 等字段）
+ * @throws {Error} 请求失败时 reject
+ */
+export function fetchDemoDecision(params = {}, config = {}) {
+  return request.get(`${BASE}/decisions/demo`, {
+    ...config,
+    params: buildDemoDecisionQuery(params)
+  })
+}
+
+/**
+ * 获取供应链计划看板概览。
+ *
+ * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方内联展示错误）
+ * @returns {Promise<{ draftCount: number, approvalRouteDistribution: Record<string, number>, pendingApprovalCount: number, recentRuns: Array<Record<string, unknown>> }>} 看板概览
+ * @throws {Error} 请求失败时 reject
+ */
+export function fetchDashboardOverview(config = {}) {
+  return request.get(`${BASE}/dashboard/overview`, config)
+}
+
+/**
+ * 分页查询运行历史（按创建时间倒序）。
+ *
+ * @param {{ page?: number, pageSize?: number }} [params] 分页参数
+ * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方内联展示错误）
+ * @returns {Promise<{ items: Array<Record<string, unknown>>, total: number, page: number, pageSize: number }>} 分页运行摘要
+ * @throws {Error} 请求失败时 reject
+ */
+export function fetchRuns(params = {}, config = {}) {
+  return request.get(`${BASE}/runs`, { ...config, params })
+}
+
+/**
+ * 获取运行详情（决策、供应商推荐与最新检查点）。
+ *
+ * @param {string} runId 运行 ID
+ * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方内联展示错误）
+ * @returns {Promise<Record<string, unknown>>} 运行详情
+ * @throws {Error} 请求失败时 reject
+ */
+export function fetchRunDetail(runId, config = {}) {
+  return request.get(`${BASE}/runs/${encodePath(runId)}`, config)
+}
+
+/**
+ * 分页查询补货草稿（可按状态过滤）。
+ *
+ * @param {{ status?: string, page?: number, pageSize?: number }} [params] 过滤与分页参数
+ * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方内联展示错误）
+ * @returns {Promise<{ items: Array<Record<string, unknown>>, total: number, page: number, pageSize: number }>} 分页草稿列表
+ * @throws {Error} 请求失败时 reject
+ */
+export function fetchDrafts(params = {}, config = {}) {
+  return request.get(`${BASE}/drafts`, { ...config, params })
+}
+
+/**
+ * 获取补货草稿详情（含关联运行的决策与解释）。
+ *
+ * @param {string} draftId 草稿 ID
+ * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方内联展示错误）
+ * @returns {Promise<Record<string, unknown>>} 草稿详情
+ * @throws {Error} 请求失败时 reject
+ */
+export function fetchDraftDetail(draftId, config = {}) {
+  return request.get(`${BASE}/drafts/${encodePath(draftId)}`, config)
+}
+
+/**
+ * 分页查询审批单（可按状态过滤）。
+ *
+ * @param {{ status?: string, page?: number, pageSize?: number }} [params] 过滤与分页参数
+ * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方内联展示错误）
+ * @returns {Promise<{ items: Array<Record<string, unknown>>, total: number, page: number, pageSize: number }>} 分页审批单列表
+ * @throws {Error} 请求失败时 reject
+ */
+export function fetchApprovals(params = {}, config = {}) {
+  return request.get(`${BASE}/approvals`, { ...config, params })
+}
+
+/**
+ * 分页查询采购订单（可按 SKU 过滤）。
+ *
+ * @param {{ sku?: string, page?: number, pageSize?: number }} [params] 过滤与分页参数
+ * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方内联展示错误）
+ * @returns {Promise<{ items: Array<Record<string, unknown>>, total: number, page: number, pageSize: number }>} 分页采购订单列表
+ * @throws {Error} 请求失败时 reject
+ */
+export function fetchPurchaseOrders(params = {}, config = {}) {
+  return request.get(`${BASE}/purchase-orders`, { ...config, params })
+}
+
+/**
+ * 获取采购订单详情（含 ERP 回执与到货跟踪）。
+ *
+ * @param {string} poId 采购订单 ID
+ * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方内联展示错误）
+ * @returns {Promise<Record<string, unknown>>} 采购订单详情
+ * @throws {Error} 请求失败时 reject
+ */
+export function fetchPurchaseOrderDetail(poId, config = {}) {
+  return request.get(`${BASE}/purchase-orders/${encodePath(poId)}`, config)
+}
+
+/**
+ * 查询动作账本（支持过滤与分页，返回同条件聚合计数）。
+ *
+ * @param {Record<string, string|number>} [params] 已构建的查询参数（见 buildLedgerQuery）
+ * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方内联展示错误）
+ * @returns {Promise<Record<string, unknown>>} 账本分页结果与 aggregate
+ * @throws {Error} 请求失败时 reject
+ */
+export function fetchLedger(params = {}, config = {}) {
+  return request.get(`${BASE}/ledger`, { ...config, params })
+}
+
+/**
+ * 分页查询策略版本列表（附带 activeVersion）。
+ *
+ * @param {{ page?: number, pageSize?: number }} [params] 分页参数
+ * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方内联展示错误）
+ * @returns {Promise<Record<string, unknown>>} 分页策略版本与 activeVersion
+ * @throws {Error} 请求失败时 reject
+ */
+export function fetchPolicyVersions(params = {}, config = {}) {
+  return request.get(`${BASE}/policy-versions`, { ...config, params })
+}
+
+/**
+ * 运行一次补货决策。
+ *
+ * @param {{ sku: string, asOf: string, idempotencyKey: string, autonomyLevel?: string }} payload 运行参数（驼峰）
+ * @returns {Promise<Record<string, unknown>>} 运行详情
+ * @throws {Error} 请求失败时 reject
+ */
+export function createRun(payload) {
+  return request.post(`${BASE}/runs`, payload)
+}
+
+/**
+ * 由补货草稿生成采购订单（含审批单，幂等）。
+ *
+ * @param {string} draftId 草稿 ID
+ * @returns {Promise<Record<string, unknown>>} 采购订单
+ * @throws {Error} 请求失败时 reject
+ */
+export function createPurchaseOrderFromDraft(draftId) {
+  return request.post(`${BASE}/drafts/${encodePath(draftId)}/purchase-orders`, null)
+}
+
+/**
+ * 审批通过待审批审批单（仅 planner）。
+ *
+ * @param {string} approvalId 审批单 ID
+ * @returns {Promise<Record<string, unknown>>} 更新后的审批单
+ * @throws {Error} 请求失败时 reject
+ */
+export function approveApproval(approvalId) {
+  return request.post(`${BASE}/approvals/${encodePath(approvalId)}/approve`, null)
+}
+
+/**
+ * 驳回待审批审批单（仅 planner，并终止关联运行）。
+ *
+ * @param {string} approvalId 审批单 ID
+ * @returns {Promise<Record<string, unknown>>} 更新后的审批单
+ * @throws {Error} 请求失败时 reject
+ */
+export function rejectApproval(approvalId) {
+  return request.post(`${BASE}/approvals/${encodePath(approvalId)}/reject`, null)
+}
+
+/**
+ * 续跑运行（仅 planner；可选传 asOf）。
+ *
+ * @param {string} runId 运行 ID
+ * @param {{ asOf?: string }} [payload] 可选续跑日期
+ * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方自行提示错误）
+ * @returns {Promise<Record<string, unknown>>} 更新后的运行详情
+ * @throws {Error} 请求失败时 reject
+ */
+export function resumeRun(runId, payload = {}, config = {}) {
+  return request.post(`${BASE}/runs/${encodePath(runId)}/resume`, payload || {}, config)
+}
+
+/**
+ * 回滚策略到指定已登记版本（仅 planner）。
+ *
+ * @param {string} version 目标策略版本号
+ * @returns {Promise<Record<string, unknown>>} 回滚后成为生效版本的策略版本
+ * @throws {Error} 请求失败时 reject
+ */
+export function rollbackPolicyVersion(version) {
+  return request.post(`${BASE}/policy-versions/${encodePath(version)}/rollback`, null)
+}

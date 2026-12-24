@@ -1,0 +1,127 @@
+/**
+ * 演示 SKU 决策结果页展示纯函数：停止条件提示、策略判定摘要与供应商推荐面板。
+ * 兼容只读试算预览（扁平字段）与运行/草稿详情（嵌套 supplier 字段），不依赖 Vue / Element Plus。
+ */
+import {
+  EMPTY_TEXT,
+  formatCurrency,
+  formatInteger,
+  formatNumber,
+  formatText
+} from './format.js'
+import {
+  AUTONOMY_LEVEL_LABELS,
+  AUTONOMY_LEVEL_TAG_TYPES,
+  POLICY_DECISION_LABELS,
+  POLICY_DECISION_TAG_TYPES,
+  STOP_REASON_LABELS,
+  STOP_REASON_TAG_TYPES,
+  labelOf,
+  tagTypeOf
+} from './supplyChain.js'
+
+/**
+ * 把天数格式化为「N 天」；非法值回退占位符。
+ *
+ * @param {unknown} value 天数。
+ * @returns {string} 展示文本。
+ */
+function daysText(value) {
+  const display = formatInteger(value)
+  return display === EMPTY_TEXT ? EMPTY_TEXT : `${display} 天`
+}
+
+/**
+ * 根据预览返回的停止条件生成醒目提示所需数据。
+ * 无停止条件（空值或非字符串）返回 stopped=false；未知原因保留原值并用 info 标签色。
+ *
+ * @param {unknown} stopCondition 停止原因枚举值（stopCondition 字段）。
+ * @returns {{ stopped: boolean, stopReason: string, label: string, tagType: string }} 停止条件提示数据。
+ */
+export function buildStopAlert(stopCondition) {
+  const raw = typeof stopCondition === 'string' ? stopCondition.trim() : ''
+  if (!raw) {
+    return { stopped: false, stopReason: '', label: '', tagType: 'info' }
+  }
+  return {
+    stopped: true,
+    stopReason: raw,
+    label: labelOf(STOP_REASON_LABELS, raw, raw),
+    tagType: tagTypeOf(STOP_REASON_TAG_TYPES, raw)
+  }
+}
+
+/**
+ * 提取策略判定、自治档、策略版本与幂等键摘要，供结果区标签展示。
+ * 停止预览时策略判定与自治档为空，统一回退占位符与 info 标签色。
+ *
+ * @param {Record<string, unknown>|null|undefined} data 预览结果对象（camelCase）。
+ * @returns {{ policyDecision: string, policyDecisionLabel: string, policyDecisionTagType: string, autonomyLevel: string, autonomyLevelLabel: string, autonomyLevelTagType: string, policyVersion: string, idempotencyKey: string }} 策略摘要。
+ */
+export function buildPolicySummary(data) {
+  const source = data && typeof data === 'object' ? data : {}
+  const policyDecision = typeof source.policyDecision === 'string' ? source.policyDecision : ''
+  const autonomyLevel = typeof source.autonomyLevel === 'string' ? source.autonomyLevel : ''
+  return {
+    policyDecision,
+    policyDecisionLabel: labelOf(POLICY_DECISION_LABELS, policyDecision, EMPTY_TEXT),
+    policyDecisionTagType: tagTypeOf(POLICY_DECISION_TAG_TYPES, policyDecision),
+    autonomyLevel,
+    autonomyLevelLabel: labelOf(AUTONOMY_LEVEL_LABELS, autonomyLevel, EMPTY_TEXT),
+    autonomyLevelTagType: tagTypeOf(AUTONOMY_LEVEL_TAG_TYPES, autonomyLevel),
+    policyVersion: formatText(source.policyVersion),
+    idempotencyKey: formatText(source.idempotencyKey)
+  }
+}
+
+/**
+ * 整理供应商推荐面板数据：兼容预览扁平字段（recommendedSupplier / supplierReason）
+ * 与运行/草稿详情嵌套 supplier 字段（recommended / reason / ranked）。
+ * 预览接口不返回 ranked，此时 ranked 为空数组且 hasRanked=false。
+ *
+ * @param {Record<string, unknown>|null|undefined} data 预览或详情对象。
+ * @returns {{ recommended: string, hasRecommended: boolean, reason: string, ranked: Array<Record<string, unknown>>, hasRanked: boolean }} 推荐供应商与候选评分表。
+ */
+export function buildSupplierPanel(data) {
+  const source = data && typeof data === 'object' ? data : {}
+  const nested =
+    source.supplier && typeof source.supplier === 'object' ? source.supplier : null
+  const rawRecommended = nested ? nested.recommended : source.recommendedSupplier
+  const recommended = formatText(rawRecommended)
+  const rawReason = nested ? nested.reason : source.supplierReason
+  const reason = formatText(rawReason)
+  const currency =
+    typeof source.currency === 'string' && source.currency.trim()
+      ? source.currency.trim()
+      : typeof source.decision?.currency === 'string' && source.decision.currency.trim()
+        ? source.decision.currency.trim()
+        : 'CNY'
+
+  const rankedSource = nested && Array.isArray(nested.ranked) ? nested.ranked : []
+  const ranked = rankedSource
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => {
+      const quote = item.quote && typeof item.quote === 'object' ? item.quote : {}
+      return {
+        supplierId: formatText(item.supplierId),
+        isRecommended: Boolean(nested?.recommended) && item.supplierId === nested.recommended,
+        unitPrice: formatCurrency(quote.unitPrice, currency),
+        leadTimeDays: daysText(quote.leadTimeDays),
+        qualityNote: formatText(quote.qualityNote),
+        moq: formatInteger(quote.moq),
+        priceScore: formatNumber(item.priceScore),
+        leadTimeScore: formatNumber(item.leadTimeScore),
+        qualityScore: formatNumber(item.qualityScore),
+        moqScore: formatNumber(item.moqScore),
+        totalScore: formatNumber(item.totalScore)
+      }
+    })
+
+  return {
+    recommended,
+    hasRecommended: recommended !== EMPTY_TEXT,
+    reason,
+    ranked,
+    hasRanked: ranked.length > 0
+  }
+}

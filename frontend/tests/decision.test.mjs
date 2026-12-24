@@ -1,0 +1,142 @@
+// 演示 SKU 决策结果页纯函数测试：停止条件提示、策略判定摘要与供应商推荐面板。
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  buildPolicySummary,
+  buildStopAlert,
+  buildSupplierPanel
+} from '../src/utils/decision.js'
+
+test('buildStopAlert 识别停止条件并映射中文名与标签色', () => {
+  assert.deepEqual(buildStopAlert(null), {
+    stopped: false,
+    stopReason: '',
+    label: '',
+    tagType: 'info'
+  })
+  assert.equal(buildStopAlert('').stopped, false)
+  assert.equal(buildStopAlert('   ').stopped, false)
+  assert.equal(buildStopAlert(123).stopped, false)
+
+  const missing = buildStopAlert('missing_sales')
+  assert.equal(missing.stopped, true)
+  assert.equal(missing.stopReason, 'missing_sales')
+  assert.equal(missing.label, '缺少销量数据')
+  assert.equal(missing.tagType, 'warning')
+
+  const noSupplier = buildStopAlert('no_compliant_supplier')
+  assert.equal(noSupplier.label, '无合规供应商')
+  assert.equal(noSupplier.tagType, 'danger')
+
+  // 未知停止原因保留原始值，标签色回退 info
+  const unknown = buildStopAlert('future_reason')
+  assert.equal(unknown.stopped, true)
+  assert.equal(unknown.label, 'future_reason')
+  assert.equal(unknown.tagType, 'info')
+})
+
+test('buildPolicySummary 格式化策略判定、自治档与幂等键', () => {
+  const summary = buildPolicySummary({
+    policyDecision: 'auto',
+    autonomyLevel: 'semi_auto',
+    policyVersion: 'v2',
+    idempotencyKey: 'preview-key'
+  })
+  assert.equal(summary.policyDecision, 'auto')
+  assert.equal(summary.policyDecisionLabel, '自动通过')
+  assert.equal(summary.policyDecisionTagType, 'success')
+  assert.equal(summary.autonomyLevel, 'semi_auto')
+  assert.equal(summary.autonomyLevelLabel, '半自动')
+  assert.equal(summary.autonomyLevelTagType, 'warning')
+  assert.equal(summary.policyVersion, 'v2')
+  assert.equal(summary.idempotencyKey, 'preview-key')
+
+  // 停止预览时策略判定尚未发生：全部安全回退
+  for (const input of [undefined, null, {}, { policyDecision: 'unknown', autonomyLevel: 5 }]) {
+    const empty = buildPolicySummary(input)
+    assert.equal(empty.policyDecisionLabel, '—')
+    assert.equal(empty.policyDecisionTagType, 'info')
+    assert.equal(empty.autonomyLevelLabel, '—')
+    assert.equal(empty.autonomyLevelTagType, 'info')
+    assert.equal(empty.policyVersion, '—')
+    assert.equal(empty.idempotencyKey, '—')
+  }
+})
+
+test('buildSupplierPanel 兼容预览扁平字段（推荐供应商与理由）', () => {
+  const panel = buildSupplierPanel({
+    recommendedSupplier: 'SUP-B',
+    supplierReason: '  价格与交期均衡，推荐 SUP-B  ',
+    currency: 'CNY'
+  })
+  assert.equal(panel.recommended, 'SUP-B')
+  assert.equal(panel.hasRecommended, true)
+  assert.equal(panel.reason, '价格与交期均衡，推荐 SUP-B')
+  assert.equal(panel.hasRanked, false)
+  assert.deepEqual(panel.ranked, [])
+
+  // 停止或缺少推荐时安全回退
+  for (const input of [undefined, null, {}, { recommendedSupplier: null, supplierReason: '' }]) {
+    const empty = buildSupplierPanel(input)
+    assert.equal(empty.recommended, '—')
+    assert.equal(empty.hasRecommended, false)
+    assert.equal(empty.reason, '—')
+    assert.equal(empty.hasRanked, false)
+    assert.deepEqual(empty.ranked, [])
+  }
+})
+
+test('buildSupplierPanel 格式化运行详情中的候选供应商评分表', () => {
+  const panel = buildSupplierPanel({
+    currency: 'USD',
+    supplier: {
+      recommended: 'SUP-A',
+      reason: '综合得分最高',
+      ranked: [
+        {
+          supplierId: 'SUP-A',
+          quote: {
+            unitPrice: 39,
+            leadTimeDays: 20,
+            qualityNote: '优质',
+            moq: 24
+          },
+          priceScore: 86.5,
+          leadTimeScore: 90,
+          qualityScore: 95.25,
+          moqScore: 80,
+          totalScore: 88.75
+        },
+        null,
+        { supplierId: 'SUP-B', quote: null, totalScore: 70 }
+      ]
+    }
+  })
+  assert.equal(panel.recommended, 'SUP-A')
+  assert.equal(panel.hasRecommended, true)
+  assert.equal(panel.reason, '综合得分最高')
+  assert.equal(panel.hasRanked, true)
+  assert.equal(panel.ranked.length, 2)
+
+  const [first, second] = panel.ranked
+  assert.deepEqual(first, {
+    supplierId: 'SUP-A',
+    isRecommended: true,
+    unitPrice: '$39.00',
+    leadTimeDays: '20 天',
+    qualityNote: '优质',
+    moq: '24',
+    priceScore: '86.5',
+    leadTimeScore: '90',
+    qualityScore: '95.25',
+    moqScore: '80',
+    totalScore: '88.75'
+  })
+  assert.equal(second.supplierId, 'SUP-B')
+  assert.equal(second.isRecommended, false)
+  assert.equal(second.unitPrice, '—')
+  assert.equal(second.leadTimeDays, '—')
+  assert.equal(second.qualityNote, '—')
+  assert.equal(second.moq, '—')
+  assert.equal(second.totalScore, '70')
+})

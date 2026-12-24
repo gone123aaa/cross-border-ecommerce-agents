@@ -1,0 +1,25 @@
+# 后端依赖（新增或升级依赖需走变更申请，见 claude.md §2）
+
+# Web 与配置
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.30,<1.0
+pydantic>=2.7,<3.0
+pydantic-settings>=2.3,<3.0
+httpx>=0.27,<1.0
+
+# 数据库与迁移（控制面状态，SQLite）
+sqlalchemy>=2.0,<3.0
+alembic>=1.13,<2.0
+
+# 账号鉴权
+pyjwt>=2.8,<3.0
+bcrypt>=4.1,<5.0
+
+# 测试与质量检查
+pytest>=8.0
+ruff>=0.6
+import-linter>=2.0
+
+# 选品调研（第 20 轮用户批准新增）
+beautifulsoup4>=4.12,<5.0
+pytrends>=4.9,<5.0

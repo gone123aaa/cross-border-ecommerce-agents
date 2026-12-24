@@ -1,0 +1,129 @@
+"""选品调研 HTTP 路由：发起调研、分页列表与运行详情。
+
+所有路由挂在 `/api/v1/product-research` 前缀下，登录后按 RBAC 角色校验权限
+（查看所有角色、发起仅 planner/buyer），返回统一 `ok(...)` 响应结构；
+领域异常经 `translate_domain_errors()` 转为统一错误。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, Path, Query
+
+from contexts.product_research.application.service import ProductResearchService
+from contexts.product_research.domain.models import Permission, Role
+from contexts.product_research.interface.dependencies import (
+    get_service,
+    require_permission,
+    translate_domain_errors,
+)
+from contexts.product_research.interface.schemas import (
+    ResearchRunCreateRequest,
+    serialize_run_detail,
+    serialize_run_page,
+)
+from shared.common.exception.base import NotFoundError
+from shared.infrastructure.security.auth_service import CurrentUser
+from shared.infrastructure.security.dependency import get_current_user
+from shared.infrastructure.web.response import ok
+
+router = APIRouter(prefix="/api/v1/product-research", tags=["product-research"])
+
+# RBAC 权限依赖：查看三角色均可；发起调研仅 planner/buyer。
+_READ = Depends(require_permission(Permission.READ))
+_RUN = Depends(require_permission(Permission.RUN))
+
+
+def _pagination(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100, alias="pageSize"),
+) -> tuple[int, int]:
+    """解析通用分页参数。
+
+    Args:
+        page: 页码（从 1 开始）。
+        page_size: 每页条数（1~100）。
+
+    Returns:
+        (页码, 每页条数) 元组。
+    """
+    return page, page_size
+
+
+@router.post("/runs")
+def create_run(
+    body: ResearchRunCreateRequest,
+    _role: Role = _RUN,
+    user: CurrentUser = Depends(get_current_user),
+    service: ProductResearchService = Depends(get_service),
+) -> dict[str, Any]:
+    """同步执行一次选品调研并保存结果，返回运行详情。
+
+    Args:
+        body: 发起参数（query、可选 marketplace/language）。
+        _role: 通过 run 权限校验的角色（planner/buyer）。
+        user: 当前登录用户（记录发起人）。
+        service: 请求级选品调研应用服务。
+
+    Returns:
+        统一响应包装的运行详情（含意图结果、步骤快照、报告或回答）。
+    """
+    with translate_domain_errors():
+        record = service.create_run(
+            query=body.query,
+            marketplace=body.marketplace,
+            language=body.language,
+            created_by=user.username,
+        )
+    return ok(serialize_run_detail(record))
+
+
+@router.get("/runs")
+def list_runs(
+    pagination: tuple[int, int] = Depends(_pagination),
+    _role: Role = _READ,
+    service: ProductResearchService = Depends(get_service),
+) -> dict[str, Any]:
+    """按创建时间倒序分页返回运行摘要列表。
+
+    Args:
+        pagination: 分页参数（page、pageSize）。
+        _role: 通过只读权限校验的角色（未使用）。
+        service: 请求级选品调研应用服务。
+
+    Returns:
+        统一响应包装的分页运行摘要。
+    """
+    page, page_size = pagination
+    with translate_domain_errors():
+        items, total = service.list_runs(page=page, page_size=page_size)
+    return ok(
+        serialize_run_page(items, total=total, page=page, page_size=page_size)
+    )
+
+
+@router.get("/runs/{runId}")
+def get_run(
+    runId: str = Path(min_length=1),
+    _role: Role = _READ,
+    service: ProductResearchService = Depends(get_service),
+) -> dict[str, Any]:
+    """返回运行详情：摘要、意图结果、步骤快照、报告或回答。
+
+    Args:
+        runId: 运行 ID。
+        _role: 通过只读权限校验的角色（未使用）。
+        service: 请求级选品调研应用服务。
+
+    Returns:
+        统一响应包装的运行详情。
+
+    Raises:
+        NotFoundError: 运行记录不存在。
+    """
+    with translate_domain_errors():
+        record = service.get_run(runId)
+        if record is None:
+            raise NotFoundError("运行记录不存在")
+    return ok(serialize_run_detail(record))

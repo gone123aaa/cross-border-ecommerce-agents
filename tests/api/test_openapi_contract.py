@@ -1,0 +1,117 @@
+"""阶段 4.5 Step5：OpenAPI 契约测试（与冻结接口表 docs/architecture.md §5 对齐）。"""
+
+from __future__ import annotations
+
+from tests.api.api_support import ApiHarness
+
+AUTH_FREE = {
+    ("post", "/api/v1/auth/login"),
+    ("get", "/health"),
+}
+
+FROZEN_ROUTES = {
+    ("get", "/health"),
+    ("post", "/api/v1/auth/login"),
+    ("post", "/api/v1/auth/logout"),
+    ("get", "/api/v1/auth/me"),
+    ("post", "/api/v1/auth/switch-identity"),
+    ("get", "/api/v1/supply-chain/dashboard/overview"),
+    ("get", "/api/v1/supply-chain/decisions/demo"),
+    ("post", "/api/v1/supply-chain/runs"),
+    ("get", "/api/v1/supply-chain/runs"),
+    ("get", "/api/v1/supply-chain/runs/{runId}"),
+    ("post", "/api/v1/supply-chain/runs/{runId}/resume"),
+    ("get", "/api/v1/supply-chain/drafts"),
+    ("get", "/api/v1/supply-chain/drafts/{draftId}"),
+    ("post", "/api/v1/supply-chain/drafts/{draftId}/purchase-orders"),
+    ("get", "/api/v1/supply-chain/approvals"),
+    ("post", "/api/v1/supply-chain/approvals/{approvalId}/approve"),
+    ("post", "/api/v1/supply-chain/approvals/{approvalId}/reject"),
+    ("get", "/api/v1/supply-chain/purchase-orders"),
+    ("get", "/api/v1/supply-chain/purchase-orders/{poId}"),
+    ("get", "/api/v1/supply-chain/ledger"),
+    ("get", "/api/v1/supply-chain/policy-versions"),
+    ("post", "/api/v1/supply-chain/policy-versions/{version}/rollback"),
+    ("post", "/api/v1/product-research/runs"),
+    ("get", "/api/v1/product-research/runs"),
+    ("get", "/api/v1/product-research/runs/{runId}"),
+}
+
+_HTTP_METHODS = {"get", "post", "put", "patch", "delete"}
+
+
+def _operations(spec: dict) -> dict[tuple[str, str], dict]:
+    """展开 OpenAPI paths 为 {(method, path): operation}。"""
+    result: dict[tuple[str, str], dict] = {}
+    for path, item in spec["paths"].items():
+        for method, operation in item.items():
+            if method.lower() in _HTTP_METHODS:
+                result[(method.lower(), path)] = operation
+    return result
+
+
+def test_openapi_paths_match_frozen_route_table(api: ApiHarness) -> None:
+    """生成的路由集合与冻结接口表完全一致（无遗漏、无多余）。"""
+    spec = api.app.openapi()
+    operations = _operations(spec)
+    assert set(operations) == FROZEN_ROUTES
+
+
+def test_openapi_operation_ids_unique_and_non_empty(api: ApiHarness) -> None:
+    """每个操作都有唯一非空 operationId，便于前端生成类型。"""
+    operations = _operations(api.app.openapi())
+    ids = [operation.get("operationId") for operation in operations.values()]
+    assert all(ids)
+    assert len(ids) == len(set(ids))
+
+
+def test_openapi_bearer_security_applied_to_all_non_public_routes(
+    api: ApiHarness,
+) -> None:
+    """除登录与健康检查外，所有操作都声明 HTTP Bearer 鉴权。"""
+    spec = api.app.openapi()
+    schemes = spec["components"]["securitySchemes"]
+    assert schemes == {"HTTPBearer": {"type": "http", "scheme": "bearer"}}
+    for (method, path), operation in _operations(spec).items():
+        if (method, path) in AUTH_FREE:
+            assert not operation.get("security"), f"{method} {path}"
+        else:
+            assert operation.get("security") == [{"HTTPBearer": []}], f"{method} {path}"
+
+
+def test_openapi_public_route_served(api: ApiHarness) -> None:
+    """通过 HTTP 可获取 OpenAPI 文档。"""
+    resp = api.client.get("/openapi.json")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["info"]["title"]
+
+
+def test_write_request_schemas_use_camel_case_fields(api: ApiHarness) -> None:
+    """写操作请求体字段为 camelCase：供应链运行与选品调研发起。"""
+    schemas = api.app.openapi()["components"]["schemas"]
+    run_schema = schemas["RunCreateRequest"]
+    assert set(run_schema["properties"]) == {
+        "sku",
+        "asOf",
+        "idempotencyKey",
+        "autonomyLevel",
+    }
+    assert set(run_schema["required"]) == {"sku", "asOf", "idempotencyKey"}
+    resume_schema = schemas["ResumeRequest"]
+    assert set(resume_schema["properties"]) == {"asOf"}
+    assert "required" not in resume_schema or not resume_schema["required"]
+    research_schema = schemas["ResearchRunCreateRequest"]
+    assert set(research_schema["properties"]) == {"query", "marketplace", "language"}
+    assert set(research_schema["required"]) == {"query"}
+
+
+def test_supply_chain_operations_tagged(api: ApiHarness) -> None:
+    """各业务路由带有对应标签：supply-chain、product-research 与 auth。"""
+    operations = _operations(api.app.openapi())
+    for (method, path), operation in operations.items():
+        if path.startswith("/api/v1/supply-chain"):
+            assert operation.get("tags") == ["supply-chain"], f"{method} {path}"
+        elif path.startswith("/api/v1/product-research"):
+            assert operation.get("tags") == ["product-research"], f"{method} {path}"
+        elif path.startswith("/api/v1/auth"):
+            assert operation.get("tags") == ["auth"], f"{method} {path}"

@@ -1,0 +1,49 @@
+[project]
+name = "cross-border-ecom-agent"
+version = "0.1.0"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+addopts = "-m 'not live'"
+testpaths = ["tests"]
+markers = [
+    "live: 真实外部服务测试（默认跳过，需显式运行）",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+# docs/ 下为用户提供的参考资料（含爬虫 Demo），不属于项目代码，不纳入 lint。
+extend-exclude = ["docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["B008"]
+
+[tool.importlinter]
+root_packages = ["api", "shared", "contexts"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "shared 不依赖 contexts 和 api"
+type = "forbidden"
+source_modules = ["shared"]
+forbidden_modules = ["contexts", "api"]
+
+[[tool.importlinter.contracts]]
+name = "四层依赖方向"
+type = "layers"
+layers = ["interface", "application | infrastructure", "domain"]
+containers = ["contexts.supply_chain", "contexts.product_research"]
+
+[[tool.importlinter.contracts]]
+name = "api 不直接依赖 infrastructure 与 domain"
+type = "forbidden"
+source_modules = ["api"]
+forbidden_modules = [
+    "contexts.supply_chain.infrastructure",
+    "contexts.supply_chain.domain",
+    "contexts.product_research.infrastructure",
+    "contexts.product_research.domain",
+]
+allow_indirect_imports = true
