@@ -112,7 +112,8 @@ def run_trend_step(trend: TrendPort, intent_result: IntentResult) -> StepOutput:
 
     Returns:
         StepOutput，data 含 direction、growth_rate、yoy_growth、peak_months、
-        trend_data、source、source_name、fetched_at、available、message。
+        peak_months_detail、evidence、formula、trend_data、source、source_name、
+        fetched_at、available、message。
 
     Raises:
         DomainError: 趋势点日期格式非法。
@@ -182,6 +183,8 @@ def _build_trend_output(series: TrendSeries, timeframe: str) -> StepOutput:
     yoy_growth = _calculate_yoy_growth(sorted_months, monthly_values)
     evaluation = evaluate_trend(monthly_values, available=series.available)
     available = evaluation.available and series.available
+    peak_months_detail = _build_peak_months_detail(sorted_months, monthly_values)
+    evidence, formula = _build_trend_evidence(sorted_months, monthly_values)
 
     if available:
         message = series.message
@@ -195,7 +198,10 @@ def _build_trend_output(series: TrendSeries, timeframe: str) -> StepOutput:
         "direction": evaluation.direction.value,
         "growth_rate": float(evaluation.growth_rate),
         "yoy_growth": None if yoy_growth is None else float(yoy_growth),
+        "evidence": evidence,
+        "formula": formula,
         "peak_months": peak_months,
+        "peak_months_detail": peak_months_detail,
         "trend_data": trend_data,
         "source": series.source.value,
         "source_name": series.source_name,
@@ -212,6 +218,71 @@ def _build_trend_output(series: TrendSeries, timeframe: str) -> StepOutput:
         data=data,
         llm_calls=0,
     )
+
+
+def _build_peak_months_detail(
+    months: list[str], values: list[Decimal]
+) -> list[dict[str, Any]]:
+    """构建峰值月份 Top3 明细。
+
+    Args:
+        months: 按时间升序排列的 YYYY-MM 月份键。
+        values: 与 months 对齐、保留 2 位小数的月度均值。
+
+    Returns:
+        按月度值降序、同值按月份升序排列的前 3 名列表，每项含
+        rank/month/year/value；有效月份不足 3 个时返回空列表。
+    """
+    if len(months) < 3:
+        return []
+    ranked = sorted(
+        zip(months, values, strict=True),
+        key=lambda item: (-item[1], item[0]),
+    )
+    return [
+        {
+            "rank": rank,
+            "month": month,
+            "year": int(month[:4]),
+            "value": float(value),
+        }
+        for rank, (month, value) in enumerate(ranked[:3], start=1)
+    ]
+
+
+def _build_trend_evidence(
+    months: list[str], values: list[Decimal]
+) -> tuple[dict[str, Any] | None, str]:
+    """按 evaluate_trend 的前后半段口径生成证据区间与公式说明。
+
+    Args:
+        months: 按时间升序排列的 YYYY-MM 月份键。
+        values: 与 months 对齐的月度均值。
+
+    Returns:
+        (evidence, formula)：有效月份 >= 2 且前半段均值 > 0 时返回区间与
+        4 位小数均值（ROUND_HALF_UP）及公式说明；否则返回 (None, "")。
+    """
+    if len(months) < 2:
+        return None, ""
+    mid = len(months) // 2
+    earlier_mean = sum(values[:mid], Decimal("0")) / Decimal(mid)
+    if earlier_mean <= 0:
+        return None, ""
+    recent_mean = sum(values[mid:], Decimal("0")) / Decimal(len(months) - mid)
+    earlier_avg = earlier_mean.quantize(_FOUR_PLACES, rounding=ROUND_HALF_UP)
+    recent_avg = recent_mean.quantize(_FOUR_PLACES, rounding=ROUND_HALF_UP)
+    evidence = {
+        "earlier_period": f"{months[0]}~{months[mid - 1]}",
+        "recent_period": f"{months[mid]}~{months[-1]}",
+        "earlier_avg": float(earlier_avg),
+        "recent_avg": float(recent_avg),
+    }
+    formula = (
+        "growth_rate = (recent_avg / earlier_avg - 1)"
+        f" = ({recent_avg} / {earlier_avg} - 1)"
+    )
+    return evidence, formula
 
 
 def _calculate_yoy_growth(

@@ -135,6 +135,7 @@ def test_fetch_trend_maps_marketplace_hl_geo_and_timeframe(marketplace, hl, geo,
     [
         ("12m", "today 12-m"),
         ("3m", "today 3-m"),
+        ("6m", "today 6-m"),
         ("30d", "now 30-d"),
         ("5y", "today 5-y"),
         ("today 12-m", "today 12-m"),
@@ -146,6 +147,41 @@ def test_fetch_trend_timeframe_mapping(timeframe: str, expected: str):
     adapter, state = _adapter([_frame([10.0, 20.0])])
     adapter.fetch_trend("mouse", Marketplace.US, timeframe)
     assert state["payloads"][0]["timeframe"] == expected
+
+
+def test_fetch_trend_six_months_alias_passes_today_6m_and_keeps_raw_timeframe():
+    """6m 别名传给 pytrends 为 today 6-m，返回序列仍保留原始 timeframe 字符串。"""
+    adapter, state = _adapter([_frame([10.0, 20.0])])
+
+    result = adapter.fetch_trend("mouse", Marketplace.US, "6m")
+
+    assert state["payloads"][0]["timeframe"] == "today 6-m"
+    assert result.available is True
+    assert result.source is DataSource.LIVE
+    assert result.timeframe == "6m"
+    assert [(p.date, p.value) for p in result.points] == [
+        ("2026-01-01", Decimal("10")),
+        ("2026-02-01", Decimal("20")),
+    ]
+
+
+def test_fetch_trend_six_months_alias_does_not_bypass_blocked_status():
+    """6m 别名场景下 403 仍不重试、不绕过，直接返回 fallback 空序列。"""
+    class _ForbiddenError(Exception):
+        status_code = 403
+
+    adapter, state = _adapter([_ForbiddenError("status 403")])
+
+    result = adapter.fetch_trend("mouse", Marketplace.US, "6m")
+
+    assert state["payloads"][0]["timeframe"] == "today 6-m"
+    assert len(state["payloads"]) == 1
+    assert result.available is False
+    assert result.source is DataSource.FALLBACK
+    assert result.confidence is Confidence.LOW
+    assert result.timeframe == "6m"
+    assert "403" in result.message
+    assert "未尝试绕过" in result.message
 
 
 def test_fetch_trend_confidence_scales_with_point_count():

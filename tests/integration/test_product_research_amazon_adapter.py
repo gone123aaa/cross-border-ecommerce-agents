@@ -32,6 +32,9 @@ def _card(
     title: str = "Acme Wireless Mouse",
     brand: str = "Acme",
     price_offscreen: str | None = "$29.99",
+    price_symbol: str = "$",
+    price_whole: str = "29",
+    price_fraction: str = "99",
     rating: str = "4.5 out of 5 stars",
     reviews: str = "1,234",
     href: str | None = None,
@@ -39,14 +42,17 @@ def _card(
 ) -> str:
     """构造 Amazon 搜索结果商品卡片 HTML。"""
     href = href if href is not None else f"/dp/{asin}"
+    offscreen_html = (
+        f'<span class="a-offscreen">{price_offscreen}</span>' if price_offscreen is not None else ""
+    )
     price_html = ""
-    if price_offscreen is not None:
+    if offscreen_html or price_symbol or price_whole or price_fraction:
         price_html = (
             '<span class="a-price">'
-            f'<span class="a-offscreen">{price_offscreen}</span>'
-            '<span class="a-price-symbol">$</span>'
-            '<span class="a-price-whole">29</span>'
-            '<span class="a-price-fraction">99</span>'
+            f"{offscreen_html}"
+            f'<span class="a-price-symbol">{price_symbol}</span>'
+            f'<span class="a-price-whole">{price_whole}</span>'
+            f'<span class="a-price-fraction">{price_fraction}</span>'
             "</span>"
         )
     return f"""
@@ -75,6 +81,7 @@ def _detail_html(
     title: str = "Acme Wireless Mouse",
     byline: str = "Visit the Acme Store",
     price: str = "$29.99",
+    price_symbol: str | None = None,
     rating: str = "4.5 out of 5 stars",
     reviews: str = "1,234 ratings",
     bullets: int = 5,
@@ -90,13 +97,24 @@ def _detail_html(
     image_items = "".join(f'<img src="https://img.example/{i}.jpg">' for i in range(images))
     video_html = '<div id="main-video-container"></div>' if video else ""
     aplus_html = '<div id="aplus"></div>' if aplus else ""
+    if price_symbol is None:
+        price_html = (
+            f'<div id="corePrice_feature_div"><span class="a-offscreen">{price}</span></div>'
+        )
+    else:
+        price_html = (
+            '<div id="corePrice_feature_div"><span class="a-price">'
+            f'<span class="a-offscreen">{price}</span>'
+            f'<span class="a-price-symbol">{price_symbol}</span>'
+            "</span></div>"
+        )
     return f"""
     <html><body>
       {video_html}
       {aplus_html}
       <span id="productTitle">{title}</span>
       <a id="bylineInfo">{byline}</a>
-      <div id="corePrice_feature_div"><span class="a-offscreen">{price}</span></div>
+      {price_html}
       <span id="acrPopover" title="{rating}"></span>
       <span id="acrCustomerReviewText">{reviews}</span>
       <ul id="feature-bullets">{bullet_items}</ul>
@@ -629,3 +647,175 @@ def test_crawler_policy_rejects_invalid_values(kwargs):
     """爬虫策略参数校验：超时/重试/延迟必须合法。"""
     with pytest.raises(ValueError):
         CrawlerPolicy(**kwargs)
+
+
+def test_search_card_recognizes_sgd_from_symbol_and_parses_split_price():
+    """搜索卡片符号节点为 SGD 且整数带尾点时，价格正确且币种识别为 SGD。"""
+    card = _card(
+        asin="B000TEST10",
+        title="Singapore Mouse",
+        price_offscreen=None,
+        price_symbol="SGD",
+        price_whole="36.",
+        price_fraction="45",
+    )
+    adapter, _ = _adapter(
+        _robots_handler(lambda request: httpx.Response(200, text=_search_html(card)))
+    )
+
+    result = adapter.search_products("mouse", Marketplace.US, limit=10)
+
+    product = result.products[0]
+    assert product.price == Decimal("36.45")
+    assert product.currency == "SGD"
+
+
+@pytest.mark.parametrize(
+    ("symbol", "expected_currency"),
+    [
+        ("SGD", "SGD"),
+        ("S$", "SGD"),
+        ("SG$", "SGD"),
+        ("USD", "USD"),
+        ("US$", "USD"),
+        ("$", "USD"),
+        ("GBP", "GBP"),
+        ("£", "GBP"),
+        ("EUR", "EUR"),
+        ("€", "EUR"),
+        ("CAD", "CAD"),
+        ("C$", "CAD"),
+        ("CA$", "CAD"),
+        ("JPY", "JPY"),
+        ("¥", "JPY"),
+        ("￥", "JPY"),
+        ("CNY", "CNY"),
+        ("RMB", "CNY"),
+        ("AUD", "AUD"),
+        ("A$", "AUD"),
+    ],
+)
+def test_search_card_maps_currency_symbols_to_iso_codes(symbol, expected_currency):
+    """搜索卡片符号节点映射为 ISO 币种代码；裸 $ 保持 US 默认 USD。"""
+    card = _card(
+        price_offscreen=None,
+        price_symbol=symbol,
+        price_whole="36",
+        price_fraction="45",
+    )
+    adapter, _ = _adapter(
+        _robots_handler(lambda request: httpx.Response(200, text=_search_html(card)))
+    )
+
+    result = adapter.search_products("mouse", Marketplace.US, limit=10)
+
+    assert result.products[0].currency == expected_currency
+
+
+@pytest.mark.parametrize(
+    ("offscreen", "expected_currency"),
+    [
+        ("SGD36.45", "SGD"),
+        ("S$36.45", "SGD"),
+        ("SG$36.45", "SGD"),
+        ("US$36.45", "USD"),
+        ("£36.45", "GBP"),
+        ("€36.45", "EUR"),
+        ("36,45 €", "EUR"),
+        ("C$36.45", "CAD"),
+        ("CA$36.45", "CAD"),
+        ("¥1,200", "JPY"),
+        ("RMB 36.45", "CNY"),
+        ("A$36.45", "AUD"),
+    ],
+)
+def test_search_card_recognizes_currency_from_offscreen_price_prefix(offscreen, expected_currency):
+    """符号节点为裸 $ 时，从 offscreen 价格文本前缀识别币种。"""
+    card = _card(
+        price_offscreen=offscreen,
+        price_symbol="$",
+        price_whole="36",
+        price_fraction="45",
+    )
+    adapter, _ = _adapter(
+        _robots_handler(lambda request: httpx.Response(200, text=_search_html(card)))
+    )
+
+    result = adapter.search_products("mouse", Marketplace.US, limit=10)
+
+    assert result.products[0].currency == expected_currency
+
+
+@pytest.mark.parametrize("symbol", ["", "₩", "XYZ"])
+def test_search_card_falls_back_to_marketplace_currency_for_unknown_symbol(symbol):
+    """无法识别或缺失币种符号时回退站点默认货币（DE → EUR）。"""
+    card = _card(
+        price_offscreen=None,
+        price_symbol=symbol,
+        price_whole="36",
+        price_fraction="45",
+    )
+    adapter, _ = _adapter(
+        _robots_handler(lambda request: httpx.Response(200, text=_search_html(card)))
+    )
+
+    result = adapter.search_products("mouse", Marketplace.DE, limit=10)
+
+    product = result.products[0]
+    assert product.price == Decimal("36.45")
+    assert product.currency == "EUR"
+
+
+def test_fetch_product_detail_recognizes_currency_from_price_text():
+    """详情页 offscreen 价格文本含 SGD 前缀时识别为 SGD。"""
+    html = _detail_html(price="SGD36.45")
+    adapter, _ = _adapter(_robots_handler(lambda request: httpx.Response(200, text=html)))
+
+    detail = adapter.fetch_product_detail("B000TEST01", Marketplace.US)
+
+    assert detail.price == Decimal("36.45")
+    assert detail.currency == "SGD"
+
+
+@pytest.mark.parametrize(
+    ("price", "price_symbol", "expected_currency"),
+    [
+        ("$36.45", "SGD", "SGD"),
+        ("S$36.45", "S$", "SGD"),
+        ("36.45", "SGD", "SGD"),
+    ],
+)
+def test_fetch_product_detail_recognizes_currency_from_price_symbol(
+    price, price_symbol, expected_currency
+):
+    """详情页核心价格区 .a-price-symbol 可识别币种并覆盖裸 $。"""
+    html = _detail_html(price=price, price_symbol=price_symbol)
+    adapter, _ = _adapter(_robots_handler(lambda request: httpx.Response(200, text=html)))
+
+    detail = adapter.fetch_product_detail("B000TEST01", Marketplace.US)
+
+    assert detail.price == Decimal("36.45")
+    assert detail.currency == expected_currency
+
+
+@pytest.mark.parametrize(
+    ("marketplace", "price", "price_symbol", "expected_currency"),
+    [
+        (Marketplace.DE, "19,99", None, "EUR"),
+        (Marketplace.DE, "36.45", "XYZ", "EUR"),
+        (Marketplace.US, "£36.45", None, "GBP"),
+        (Marketplace.US, "36,45 €", None, "EUR"),
+        (Marketplace.US, "￥1,200", None, "JPY"),
+        (Marketplace.US, "36.45", None, "USD"),
+    ],
+)
+def test_fetch_product_detail_detects_or_falls_back_to_marketplace_currency(
+    marketplace, price, price_symbol, expected_currency
+):
+    """详情页识别价格文本币种；无符号或未知符号回退站点默认货币。"""
+    html = _detail_html(price=price, price_symbol=price_symbol)
+    adapter, _ = _adapter(_robots_handler(lambda request: httpx.Response(200, text=html)))
+
+    detail = adapter.fetch_product_detail("B000TEST01", marketplace)
+
+    assert detail.currency == expected_currency

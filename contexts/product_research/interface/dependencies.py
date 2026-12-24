@@ -116,12 +116,13 @@ class ProductResearchContainer:
         return self._session_factory
 
     def _build_policy(self) -> CrawlerPolicy:
-        """按配置构造爬虫合规与超时策略。"""
+        """按配置构造爬虫合规与超时策略（对 429/503 做有限重试）。"""
         return CrawlerPolicy(
             timeout_seconds=self._settings.crawler_timeout_seconds,
             max_retries=self._settings.crawler_max_retries,
             min_delay_seconds=self._settings.crawler_min_delay_seconds,
             max_delay_seconds=self._settings.crawler_max_delay_seconds,
+            retry_blocked_status=True,
         )
 
     def _resolve_adapters(self) -> tuple[object, ...]:
@@ -158,7 +159,12 @@ class ProductResearchContainer:
                 # 同一容器内 Amazon 与 P1 真实适配器复用同一限流客户端
                 nonlocal http_client
                 if http_client is None:
-                    http_client = ComplianceHttpClient(policy=policy)
+                    # 应用装配层启用浏览器请求头并关闭 robots 检查（参考抓取脚本策略）
+                    http_client = ComplianceHttpClient(
+                        policy=policy,
+                        browser_headers=True,
+                        respect_robots=False,
+                    )
                 return http_client
 
             if self._amazon is None:

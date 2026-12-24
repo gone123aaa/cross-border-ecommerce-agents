@@ -45,6 +45,40 @@ MARKETPLACE_CURRENCIES: dict[Marketplace, str] = {
     Marketplace.CA: "CAD",
 }
 
+# 价格文本中可识别的 ISO 币种代码（大小写不敏感，RMB 归并为 CNY）
+_CURRENCY_CODES: dict[str, str] = {
+    "SGD": "SGD",
+    "USD": "USD",
+    "GBP": "GBP",
+    "EUR": "EUR",
+    "CAD": "CAD",
+    "JPY": "JPY",
+    "CNY": "CNY",
+    "RMB": "CNY",
+    "AUD": "AUD",
+}
+_CURRENCY_CODE_PATTERN = re.compile(r"(?<![A-Z])(" + "|".join(_CURRENCY_CODES) + r")(?![A-Z])")
+# 币种符号按长度从长到短匹配，避免 US$/CA$ 被误判为 S$/A$
+_CURRENCY_SYMBOLS: tuple[tuple[str, str], ...] = (
+    ("SG$", "SGD"),
+    ("US$", "USD"),
+    ("CA$", "CAD"),
+    ("C$", "CAD"),
+    ("A$", "AUD"),
+    ("S$", "SGD"),
+    ("£", "GBP"),
+    ("€", "EUR"),
+    ("￥", "JPY"),
+    ("¥", "JPY"),
+)
+_DETAIL_PRICE_REGION_SELECTORS = (
+    "#corePrice_feature_div",
+    "#corePriceDisplay_desktop_feature_div",
+    "#apex_desktop",
+    "#price",
+    "#buybox",
+)
+
 _CARD_SELECTORS = (
     'div[data-component-type="s-search-result"]',
     "div.s-result-item[data-asin]",
@@ -87,6 +121,31 @@ def _clean_text(node: Tag | None) -> str:
     if node is None:
         return ""
     return " ".join(node.get_text(" ", strip=True).split())
+
+
+def _parse_currency(*texts: str, default: str) -> str:
+    """按顺序从候选文本识别 ISO 币种代码；无法识别时回退默认币种。
+
+    Args:
+        *texts: 候选文本（如符号节点、offscreen 价格文本），按优先级排列。
+        default: 站点默认货币代码（如 MARKETPLACE_CURRENCIES 中的值）。
+
+    Returns:
+        ISO 4217 币种代码字符串；裸 "$" 或未知符号/代码时返回 default。
+    """
+    for text in texts:
+        cleaned = text.replace("\u00a0", " ").strip().upper()
+        if not cleaned:
+            continue
+        # 优先识别明确的币种代码，如 SGD36.45 / RMB 36.45
+        code_match = _CURRENCY_CODE_PATTERN.search(cleaned)
+        if code_match:
+            return _CURRENCY_CODES[code_match.group(1)]
+        # 再识别币种符号，如 S$ / US$ / € / ￥
+        for symbol, code in _CURRENCY_SYMBOLS:
+            if symbol in cleaned:
+                return code
+    return default
 
 
 def _parse_decimal_price(text: str) -> Decimal | None:
@@ -199,6 +258,13 @@ def _parse_card_price(card: Tag) -> Decimal | None:
     return _parse_decimal_price(combined)
 
 
+def _parse_card_currency(card: Tag, default: str) -> str:
+    """识别搜索卡片币种：符号节点优先，其次 offscreen 价格文本。"""
+    symbol = _clean_text(card.select_one(".a-price .a-price-symbol"))
+    offscreen = _clean_text(card.select_one(".a-price .a-offscreen"))
+    return _parse_currency(symbol, offscreen, default=default)
+
+
 def _parse_search_card(
     card: Tag,
     *,
@@ -239,7 +305,7 @@ def _parse_search_card(
         asin=asin,
         title=title,
         price=_parse_card_price(card),
-        currency=currency,
+        currency=_parse_card_currency(card, default=currency),
         rating=_parse_rating(rating_text),
         review_count=_parse_count(reviews_text),
         brand=brand,
@@ -491,6 +557,44 @@ def _parse_brand_detail(node: Tag | None) -> str:
     return text
 
 
+def _parse_detail_currency(
+    soup: BeautifulSoup,
+    price_node: Tag | None,
+    default: str,
+) -> str:
+    """识别详情页价格区币种；无法识别时回退站点默认货币。
+
+    Args:
+        soup: 详情页 BeautifulSoup 文档。
+        price_node: 已选定的价格节点（可能为 None）。
+        default: 站点默认货币代码。
+
+    Returns:
+        ISO 4217 币种代码字符串；裸 "$" 或未知符号时返回 default。
+    """
+    candidates: list[str] = []
+    if price_node is not None:
+        # 价格节点位于 .a-price 内时，优先读取同组符号节点
+        price_group = price_node.find_parent(class_="a-price")
+        scope = price_group if price_group is not None else price_node
+        symbol = scope.select_one(".a-price-symbol")
+        if symbol is not None:
+            candidates.append(_clean_text(symbol))
+        candidates.append(_clean_text(price_node))
+    # 核心价格区域内的币种符号与 offscreen 价格文本
+    for selector in _DETAIL_PRICE_REGION_SELECTORS:
+        region = soup.select_one(selector)
+        if region is None:
+            continue
+        symbol = region.select_one(".a-price .a-price-symbol")
+        if symbol is not None:
+            candidates.append(_clean_text(symbol))
+        offscreen = region.select_one(".a-price .a-offscreen")
+        if offscreen is not None:
+            candidates.append(_clean_text(offscreen))
+    return _parse_currency(*candidates, default=default)
+
+
 def _parse_detail(
     html: str,
     *,
@@ -512,6 +616,7 @@ def _parse_detail(
         or soup.select_one(".a-price .a-offscreen")
     )
     price = _parse_decimal_price(_clean_text(price_node)) if price_node is not None else None
+    resolved_currency = _parse_detail_currency(soup, price_node, default=currency)
 
     rating_text = ""
     popover = soup.select_one("#acrPopover")
@@ -558,7 +663,7 @@ def _parse_detail(
         title=title,
         brand=brand,
         price=price,
-        currency=currency,
+        currency=resolved_currency,
         rating=rating,
         review_count=review_count,
         bullet_count=bullet_count,

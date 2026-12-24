@@ -44,6 +44,7 @@ MARKETPLACE_LABELS: dict[Marketplace, str] = {
 
 TIMEFRAME_ALIASES: dict[str, str] = {
     "12m": "today 12-m",
+    "6m": "today 6-m",
     "3m": "today 3-m",
     "30d": "now 30-d",
     "5y": "today 5-y",
@@ -144,7 +145,11 @@ def _extract_points(frame: Any, keyword: str) -> list[TrendPoint]:
 
 
 def _normalize_timeframe(timeframe: str) -> str:
-    """将 12m/3m/30d/5y 别名映射为 pytrends timeframe 字符串。"""
+    """将别名映射为 pytrends timeframe 字符串。
+
+    支持 12m/6m/3m/30d/5y；其余原生 pytrends 格式（如 "today 12-m"、
+    "2026-01-01 2026-06-01"）去除首尾空白后原样透传。
+    """
     cleaned = timeframe.strip()
     return TIMEFRAME_ALIASES.get(cleaned, cleaned)
 
@@ -188,7 +193,7 @@ class GoogleTrendsAdapter:
         Args:
             keyword: 搜索关键词（不能为空）。
             marketplace: 目标站点，默认 US。
-            timeframe: 时间范围（12m/3m/30d/5y 或 pytrends 原生格式）。
+            timeframe: 时间范围（12m/6m/3m/30d/5y 或 pytrends 原生格式）。
 
         Returns:
             趋势序列；不可获取/无有效数据时返回 fallback 空序列（Low）。
