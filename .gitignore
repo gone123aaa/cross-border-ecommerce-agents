@@ -13,3 +13,9 @@ __pycache__/
 # 前端依赖与构建产物
 frontend/node_modules/
 frontend/dist/
+
+# 项目文档（本地保留，不上传 GitHub）
+docs/
+/claude.md
+/开场白.md
+/项目过程.md
