@@ -239,7 +239,8 @@ def test_supplier_adapter_parses_1688_cards_sorted_by_price() -> None:
     assert search.url.scheme == "https"
     assert search.url.host == "s.1688.com"
     assert search.url.path == "/selloffer/offer_search.htm"
-    assert search.url.params["keywords"] == "宠物饮水机"
+    # 1688 搜索词按 GBK 编码（UTF-8 会被站点误解码导致返回无关商品）
+    assert search.url.query == b"keywords=%B3%E8%CE%EF%D2%FB%CB%AE%BB%FA"
 
     assert len(recorder.sleeps) == 2
     assert all(1.0 <= delay <= 2.0 for delay in recorder.sleeps)
@@ -367,6 +368,75 @@ def test_supplier_adapter_skips_cards_without_name_and_normalizes_optional_field
     assert item.currency == "CNY"
 
 
+HTML_1688_RENDERED = """
+<html><body>
+<div class="offerList--FsydnV_n">
+  <div class="gridCell--PjMmdJiZ" data-offer-grid-cell="true"
+       data-offer-expose-id="1071464947851" data-complete-offer-id="1071464947851">
+    <a class="offerCard--dMshu5T4"
+       href="http://detail.1688.com/offer/1071464947851.html?trace_log=normal">
+      <div class="offerImgWrapper--PPeb9zrY"><span class="actionItem--DR279qxy">找相似</span></div>
+      <div class="titleRow--yU3JSAPp">
+        <div class="titleText--R1FHVG6p">不锈钢厨房水槽过滤弹跳芯下水器</div>
+      </div>
+      <div class="priceRow--NNjRRNPe">
+        <div class="priceItem--bNS5jF6F">
+          <span class="priceSign--nAa0s13U">¥</span>
+          <span class="priceMain--gOVM3HWw">12</span>
+          <span class="priceSub--cRZNE4GV">.50</span>
+        </div>
+      </div>
+      <div class="tagRow--Z7OOke3e">退货包运费</div>
+      <div class="shopRow--QU6RrAOK">
+        <div class="colLeft--yp2ZcHxR">义乌市测试供应商有限公司</div>
+      </div>
+    </a>
+  </div>
+</div>
+</body></html>
+"""
+
+
+def test_supplier_adapter_parses_modern_1688_rendered_dom_cards() -> None:
+    """解析新版 1688 渲染 DOM：gridCell 卡片、titleText、priceMain/priceSub 与 offerCard 链接。"""
+    adapter, _ = _adapter(_robots_handler(_page_handler(HTML_1688_RENDERED)))
+
+    result = adapter.search_suppliers("宠物饮水机")
+
+    assert result.available is True
+    assert result.source is DataSource.LIVE
+    assert result.platform is SupplierPlatform.ALIBABA_1688
+    assert len(result.suppliers) == 1
+    item = result.suppliers[0]
+    assert item.name == "不锈钢厨房水槽过滤弹跳芯下水器"
+    assert item.price == Decimal("12.50")
+    assert item.currency == "CNY"
+    assert item.url == (
+        "http://detail.1688.com/offer/1071464947851.html?trace_log=normal"
+    )
+    assert result.fetched_at == NOW
+
+
+def test_supplier_adapter_reports_spa_shell_requires_browser_rendering() -> None:
+    """1688 返回前端渲染壳页（无商品卡片）时给出需浏览器渲染/登录会话的明确说明。"""
+    html = (
+        '<html><head><link rel="preload" as="script" '
+        'href="https://g.alicdn.com/1688-search/offer_search/0.2.94/js/main.js" />'
+        '</head><body><div id="app"></div></body></html>'
+    )
+    adapter, _ = _adapter(_robots_handler(_page_handler(html)))
+
+    result = adapter.search_suppliers("宠物饮水机")
+
+    assert result.available is False
+    assert result.source is DataSource.FALLBACK
+    assert result.confidence is Confidence.LOW
+    assert result.suppliers == ()
+    assert "前端渲染" in result.message
+    assert "浏览器渲染" in result.message
+    assert "页面结构可能变化" not in result.message
+
+
 def test_supplier_adapter_returns_fallback_when_no_cards_parsed() -> None:
     """页面结构不含可解析卡片时返回空结构 + fallback + Low。"""
     html = "<html><body><div class='empty'>暂无相关供应商</div></body></html>"
@@ -383,6 +453,29 @@ def test_supplier_adapter_returns_fallback_when_no_cards_parsed() -> None:
     assert result.fetched_at == NOW
     assert SOURCE_1688 in result.message
     assert "未解析到" in result.message
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<script>window._config_ = {"action": "login", "url": "https://login.1688.com/member/signin.htm"}</script>',
+        '<script>location.href="https://s.1688.com/selloffer/offer_search.htm/_____tmd_____/page/login_jump?rand=x"</script>',
+        '<script>window._config_ = { "action" : "login" }</script>',
+    ],
+)
+def test_supplier_adapter_detects_login_wall_and_reports_clear_reason(html: str) -> None:
+    """1688/Alibaba 返回登录/风控跳转页时返回 fallback + 明确登录说明，不误报结构变化。"""
+    adapter, _ = _adapter(_robots_handler(_page_handler(html)))
+
+    result = adapter.search_suppliers("宠物饮水机")
+
+    assert result.available is False
+    assert result.source is DataSource.FALLBACK
+    assert result.confidence is Confidence.LOW
+    assert result.suppliers == ()
+    assert SOURCE_1688 in result.message
+    assert "要求登录或风控验证" in result.message
+    assert "页面结构可能变化" not in result.message
 
 
 @pytest.mark.parametrize("status", [403, 429, 503])

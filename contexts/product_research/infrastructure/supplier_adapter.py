@@ -54,6 +54,7 @@ class _PlatformConfig:
     source_name: str
     currency: str
     card_selectors: tuple[str, ...]
+    query_encoding: str = "utf-8"
 
 
 _PLATFORM_CONFIGS: dict[SupplierPlatform, _PlatformConfig] = {
@@ -62,7 +63,13 @@ _PLATFORM_CONFIGS: dict[SupplierPlatform, _PlatformConfig] = {
         query_key="keywords",
         source_name="1688 供应商搜索页（1688.com）",
         currency="CNY",
-        card_selectors=(".sm-offer-item", ".offer-list-row-offer", "[data-offer-id]"),
+        card_selectors=(
+            ".sm-offer-item",
+            ".offer-list-row-offer",
+            "[data-offer-id]",
+            '[data-offer-grid-cell="true"]',
+        ),
+        query_encoding="gbk",
     ),
     SupplierPlatform.ALIBABA: _PlatformConfig(
         search_url="https://www.alibaba.com/trade/search",
@@ -78,6 +85,12 @@ _PLATFORM_CONFIGS: dict[SupplierPlatform, _PlatformConfig] = {
     ),
 }
 
+_TITLE_SELECTORS = (
+    '[class*="titleText"]',
+    ".offer-title-row .title-text",
+    ".offer-title",
+    "h2",
+)
 _PRICE_SELECTORS = (
     ".price",
     ".offer-price",
@@ -112,6 +125,29 @@ _CONTACT_SELECTORS = (
     ".search-card-e-contact",
     "[class*='contact']",
 )
+# 登录/风控跳转页标识（1688 等站点在未登录或触发风控时返回 HTTP 200 的轻量脚本页）
+_LOGIN_WALL_MARKERS = (
+    "login.1688.com",
+    "login.alibaba.com",
+    "passport.alibaba.com",
+    "_____tmd_____",
+)
+_LOGIN_ACTION_PATTERN = re.compile(r'"action"\s*:\s*"login"', re.IGNORECASE)
+# 1688 新版前端渲染壳页标识（页面无商品卡片，需浏览器渲染/登录会话）
+_SPA_SHELL_MARKERS = ("1688-search/offer_search", "__ICE_ASSETS_MANIFEST__")
+
+
+def _is_login_wall(html: str) -> bool:
+    """判断页面是否为登录/风控跳转页（非真实搜索列表页）。"""
+    lowered = (html or "").lower()
+    if any(marker in lowered for marker in _LOGIN_WALL_MARKERS):
+        return True
+    return bool(_LOGIN_ACTION_PATTERN.search(html or ""))
+
+
+def _is_spa_shell(html: str) -> bool:
+    """判断页面是否为 1688 新版前端渲染壳页（无商品数据）。"""
+    return any(marker in (html or "") for marker in _SPA_SHELL_MARKERS)
 
 
 def _utc_now() -> datetime:
@@ -185,20 +221,28 @@ def _safe_url(base_url: str, href: str) -> str:
 
 
 def _extract_name_and_url(card, base_url: str) -> tuple[str, str]:
-    """从卡片链接中提取供应商/商品名称与合法链接；无名称返回空串。"""
-    name = ""
+    """提取商品/供应商名称与合法链接：优先结构化标题节点与 /offer/ 链接。"""
+    name = _select_text(card, _TITLE_SELECTORS)
     url = ""
-    for anchor in card.select("a[href]"):
-        candidate_name = _clean_text(anchor.get("title")) or _clean_text(
-            anchor.get_text(" ")
-        )
-        if not candidate_name:
-            continue
-        candidate_url = _safe_url(base_url, anchor.get("href") or "")
+    anchors = card.select("a[href]")
+    for anchor in anchors:
+        href = anchor.get("href") or ""
+        if "/offer/" in href or "detail." in href or "offer_id" in href:
+            candidate_url = _safe_url(base_url, href)
+            if candidate_url:
+                url = candidate_url
+                break
+    for anchor in anchors:
         if not name:
-            name = candidate_name
-        if candidate_url and not url:
-            url = candidate_url
+            candidate_name = _clean_text(anchor.get("title")) or _clean_text(
+                anchor.get_text(" ")
+            )
+            if candidate_name:
+                name = candidate_name
+        if not url:
+            candidate_url = _safe_url(base_url, anchor.get("href") or "")
+            if candidate_url:
+                url = candidate_url
         if name and url:
             break
     return name, url
@@ -261,6 +305,18 @@ def _parse_rating(text: str) -> float | None:
     return value
 
 
+def _select_price_text(card) -> str:
+    """读取价格文本：兼容新版 priceMain/priceSub 拆分节点与旧版价格节点。"""
+    main_node = card.select_one('[class*="priceMain"]')
+    if main_node is not None:
+        sign_node = card.select_one('[class*="priceSign"]')
+        sub_node = card.select_one('[class*="priceSub"]')
+        sign = _clean_text(sign_node.get_text(" ")) if sign_node is not None else ""
+        sub = _clean_text(sub_node.get_text(" ")) if sub_node is not None else ""
+        return f"{sign}{_clean_text(main_node.get_text(' '))}{sub}"
+    return _select_text(card, _PRICE_SELECTORS)
+
+
 def _parse_card(
     card,
     *,
@@ -274,7 +330,7 @@ def _parse_card(
     return SupplierItem(
         name=name,
         platform=platform,
-        price=_parse_price(_select_text(card, _PRICE_SELECTORS)),
+        price=_parse_price(_select_price_text(card)),
         min_order_quantity=_parse_moq(_select_text(card, _MOQ_SELECTORS)),
         shop_rating=_parse_rating(_select_text(card, _RATING_SELECTORS)),
         revenue=_select_text(card, _REVENUE_SELECTORS),
@@ -339,7 +395,15 @@ class SupplierSearchAdapter:
         valid_limit = _validate_positive_int("limit", limit)
 
         config = _PLATFORM_CONFIGS[resolved_platform]
-        url = f"{config.search_url}?{urlencode({config.query_key: cleaned_name})}"
+        try:
+            query_string = urlencode(
+                {config.query_key: cleaned_name}, encoding=config.query_encoding
+            )
+        except UnicodeEncodeError as exc:
+            raise ValueError(
+                f"产品名称无法按 {config.query_encoding.upper()} 编码"
+            ) from exc
+        url = f"{config.search_url}?{query_string}"
         try:
             html = self._http.fetch_text(url)
         except CrawlerError as exc:
@@ -363,6 +427,21 @@ class SupplierSearchAdapter:
             is not None
         ]
         if not parsed:
+            if _is_login_wall(html):
+                return self._fallback(
+                    cleaned_name,
+                    resolved_platform,
+                    config,
+                    f"{config.source_name} 要求登录或风控验证，无法获取供应商列表",
+                )
+            if _is_spa_shell(html):
+                return self._fallback(
+                    cleaned_name,
+                    resolved_platform,
+                    config,
+                    f"{config.source_name} 返回前端渲染页面，未解析到供应商"
+                    "（需浏览器渲染或登录会话）",
+                )
             return self._fallback(
                 cleaned_name,
                 resolved_platform,
