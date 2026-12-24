@@ -350,7 +350,7 @@ def _data_overview(outputs: dict[PipelineStep, StepOutput]) -> str:
         and not _is_available(step, outputs[step].data)
     ]
     if degraded:
-        parts.append(f"{len(degraded)} 个步骤为降级/占位/缺失数据（{'、'.join(degraded)}）")
+        parts.append(f"{len(degraded)} 个步骤为降级/缺失数据（{'、'.join(degraded)}）")
     return "；".join(parts)
 
 
@@ -553,7 +553,7 @@ def _detail_lines(
 
     if not _is_available(step, data):
         message = output.message or data.get("message") or "无可用数据"
-        lines.append(f"- 数据状态：不可用或暂未接入数据源（{message}）。")
+        lines.append(f"- 数据状态：不可用（{message}）。")
         if step is PipelineStep.REVIEW and data.get("asins"):
             asins = "、".join(str(asin) for asin in data.get("asins") or [])
             lines.append(f"- 待分析 ASIN：{asins}。")
@@ -743,7 +743,7 @@ def _next_actions(state: PipelineState, outputs: dict[PipelineStep, StepOutput])
     ]
     if degraded:
         actions.append(
-            f"以下步骤为降级或暂未接入数据源，结论需在数据接入后复核：{'、'.join(degraded)}。"
+            f"以下步骤为降级或数据不可用，结论需在数据接入后复核：{'、'.join(degraded)}。"
         )
     failed = [
         _STEP_SECTION_TITLES[step]

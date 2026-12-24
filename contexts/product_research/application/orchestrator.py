@@ -1,7 +1,7 @@
 """选品调研统一编排。
 
 根据意图决定执行路径：完整调研进入九步 Pipeline 并生成报告，单工具意图执行对应步骤，
-通用问答直接回答；单工具失败、无对应数据源或意图识别失败时降级为通用问答。
+通用问答直接回答；单工具执行失败或意图识别失败时降级为通用问答。
 全程共享同一 LLM 调用预算，超限即停止调用并显式标注原因。
 """
 
@@ -14,7 +14,6 @@ from contexts.product_research.application.dto import (
 )
 from contexts.product_research.application.intent import recognize_intent
 from contexts.product_research.application.pipeline import (
-    P1_PLACEHOLDER_MESSAGE,
     Pipeline,
     execute_step,
     failed_step_output,
@@ -35,7 +34,11 @@ from contexts.product_research.domain.models import (
 )
 from contexts.product_research.domain.ports import (
     AmazonProductPort,
+    CategoryPort,
+    KeywordPort,
     LLMPort,
+    ReviewPort,
+    SupplierPort,
     TrendPort,
 )
 from contexts.product_research.domain.rules import (
@@ -45,16 +48,6 @@ from contexts.product_research.domain.rules import (
     fail_step,
     plan_for_intent,
     start_step,
-)
-
-# P1 四个步骤对应的单工具意图暂无数据源，需降级为通用问答
-_P1_STEPS: frozenset[PipelineStep] = frozenset(
-    {
-        PipelineStep.CATEGORY,
-        PipelineStep.REVIEW,
-        PipelineStep.KEYWORD,
-        PipelineStep.SUPPLIER,
-    }
 )
 
 
@@ -67,6 +60,10 @@ class ProductResearchOrchestrator:
         amazon: AmazonProductPort,
         trend: TrendPort,
         *,
+        category: CategoryPort,
+        review: ReviewPort,
+        keyword: KeywordPort,
+        supplier: SupplierPort,
         max_llm_calls: int = DEFAULT_LLM_MAX_CALLS_PER_RUN,
     ) -> None:
         """初始化编排器。
@@ -75,11 +72,19 @@ class ProductResearchOrchestrator:
             llm: LLM 端口实现。
             amazon: Amazon 数据源端口。
             trend: 趋势数据源端口。
+            category: 类目穿透端口。
+            review: 评论分析端口。
+            keyword: 关键词研究端口。
+            supplier: 供应商寻源端口。
             max_llm_calls: 单次请求 LLM 调用总预算，默认 12。
         """
         self._llm = llm
         self._amazon = amazon
         self._trend = trend
+        self._category = category
+        self._review = review
+        self._keyword = keyword
+        self._supplier = supplier
         self._max_llm_calls = max_llm_calls
 
     def run(
@@ -175,7 +180,13 @@ class ProductResearchOrchestrator:
     ) -> ResearchResult:
         """执行九步 Pipeline 并调用报告生成。"""
         pipeline_result = Pipeline(
-            self._amazon, self._trend, max_llm_calls=limit
+            self._amazon,
+            self._trend,
+            category=self._category,
+            review=self._review,
+            keyword=self._keyword,
+            supplier=self._supplier,
+            max_llm_calls=limit,
         ).run(intent_result, initial_llm_calls=used_calls)
         report_result = generate_report(
             self._llm,
@@ -234,27 +245,21 @@ class ProductResearchOrchestrator:
         language: str | None,
         messages: list[str],
     ) -> ResearchResult:
-        """执行单工具步骤；无数据源或执行失败时降级为通用问答。"""
+        """执行单工具步骤；执行失败时降级为通用问答。"""
         step = plan_for_intent(intent_result.intent)[0]
-        if step in _P1_STEPS:
-            return self._degrade_single_step_to_qna(
-                intent_result,
-                step,
-                outputs={},
-                state=None,
-                reason=f"单工具 {step.value} {P1_PLACEHOLDER_MESSAGE}，已降级为通用问答",
-                used_calls=used_calls,
-                limit=limit,
-                language=language,
-                messages=messages,
-                allow_llm_call=True,
-            )
-
         state = PipelineState(steps=[StepState(step=step)])
         start_step(state, step)
         try:
             output = execute_step(
-                self._amazon, self._trend, step, intent_result, {}
+                self._amazon,
+                self._trend,
+                self._category,
+                self._review,
+                self._keyword,
+                self._supplier,
+                step,
+                intent_result,
+                {},
             )
         except LLMBudgetExceededError as exc:
             fail_message = f"{step.value} 单工具执行失败：LLM 调用预算已用尽：{exc}"
@@ -323,7 +328,7 @@ class ProductResearchOrchestrator:
         messages: list[str],
         allow_llm_call: bool,
     ) -> ResearchResult:
-        """单工具不可用或失败时降级为通用问答。"""
+        """单工具执行失败时降级为通用问答。"""
         remaining = max(0, limit - used_calls) if allow_llm_call else 0
         qna = answer_question(
             self._llm,

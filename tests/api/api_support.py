@@ -20,6 +20,10 @@ from alembic import command
 from api.main import create_app
 from contexts.product_research.infrastructure.fake_data_adapters import (
     FakeAmazonProductAdapter,
+    FakeCategoryAdapter,
+    FakeKeywordAdapter,
+    FakeReviewAdapter,
+    FakeSupplierAdapter,
     FakeTrendAdapter,
 )
 from contexts.product_research.infrastructure.fake_llm_adapter import FakeLLMAdapter
@@ -79,6 +83,10 @@ class ApiHarness:
         llm: Any | None = None,
         amazon: Any | None = None,
         trend: Any | None = None,
+        category: Any | None = None,
+        review: Any | None = None,
+        keyword: Any | None = None,
+        supplier: Any | None = None,
         **settings_overrides: object,
     ) -> None:
         self.settings = make_settings(tmp_path, **settings_overrides)
@@ -103,6 +111,10 @@ class ApiHarness:
                 llm=llm if llm is not None else FakeLLMAdapter(),
                 amazon=amazon if amazon is not None else FakeAmazonProductAdapter(),
                 trend=trend if trend is not None else FakeTrendAdapter(),
+                category=category if category is not None else FakeCategoryAdapter(),
+                review=review if review is not None else FakeReviewAdapter(),
+                keyword=keyword if keyword is not None else FakeKeywordAdapter(),
+                supplier=supplier if supplier is not None else FakeSupplierAdapter(),
             )
         )
         self.app = create_app(

@@ -1,7 +1,7 @@
 """选品调研关键词研究步骤单元测试（离线）。"""
 
+import json
 from datetime import UTC, datetime
-from decimal import Decimal
 
 import pytest
 
@@ -95,19 +95,19 @@ def test_keyword_step_expands_dedupes_limits_and_groups_live_suggestions() -> No
     assert first["competition"] == KeywordCompetition.HIGH.value
     assert first["is_long_tail"] is False
     assert first["search_volume"] == 20000
-    assert first["suggested_cpc"] == Decimal("1.20")
+    assert first["suggested_cpc"] == 1.2
 
     second = keywords[1]
     assert second["competition"] == KeywordCompetition.MEDIUM.value
     assert second["is_long_tail"] is True
     assert second["search_volume"] == 8000
-    assert second["suggested_cpc"] == Decimal("0.85")
+    assert second["suggested_cpc"] == 0.85
 
     fourth = keywords[3]
     assert fourth["competition"] == KeywordCompetition.LOW.value
     assert fourth["is_long_tail"] is True
     assert fourth["search_volume"] == 3000
-    assert fourth["suggested_cpc"] == Decimal("0.50")
+    assert fourth["suggested_cpc"] == 0.5
 
     assert data["core_keywords"] == ["water fountain"]
     assert data["long_tail_keywords"] == [
@@ -182,3 +182,22 @@ def test_keyword_step_rejects_blank_keyword() -> None:
         run_keyword_step(adapter, _intent(keyword="   "))
 
     assert adapter.calls == []
+
+
+def test_keyword_step_data_is_json_serializable() -> None:
+    """关键词步骤 data 必须可 json.dumps 落库，金额字段不得残留 Decimal。"""
+    output = run_keyword_step(
+        FakeKeywordAdapter(
+            suggestion_result=_suggestion_result(
+                ("water fountain timer", "pet water fountain")
+            )
+        ),
+        _intent(),
+    )
+
+    # 落库路径与 repositories._json_dumps 相同：ensure_ascii=False 的 json.dumps
+    text = json.dumps(output.data, ensure_ascii=False)
+    assert "suggested_cpc" in text
+    assert all(
+        isinstance(item["suggested_cpc"], float) for item in output.data["keywords"]
+    )

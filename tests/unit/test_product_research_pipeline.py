@@ -5,10 +5,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from contexts.product_research.application import pipeline as pipeline_module
-from contexts.product_research.application.pipeline import (
-    P1_PLACEHOLDER_MESSAGE,
-    Pipeline,
-)
+from contexts.product_research.application.pipeline import Pipeline
 from contexts.product_research.application.steps import (
     run_market_overview_step,
 )
@@ -27,12 +24,19 @@ from contexts.product_research.domain.models import (
     RunStatus,
     StepStatus,
     StopReason,
+    SupplierItem,
+    SupplierPlatform,
+    SupplierSearchResult,
     TrendPoint,
     TrendSeries,
 )
 from contexts.product_research.domain.rules import build_intent_result
 from contexts.product_research.infrastructure.fake_data_adapters import (
     FakeAmazonProductAdapter,
+    FakeCategoryAdapter,
+    FakeKeywordAdapter,
+    FakeReviewAdapter,
+    FakeSupplierAdapter,
     FakeTrendAdapter,
 )
 
@@ -123,10 +127,38 @@ def _trend_series(direction: str = "up") -> TrendSeries:
     )
 
 
+def _supplier_result(count: int = 5) -> SupplierSearchResult:
+    return SupplierSearchResult(
+        product_name="宠物饮水机",
+        platform=SupplierPlatform.ALIBABA_1688,
+        suppliers=tuple(
+            SupplierItem(
+                name=f"供应商{i}",
+                platform=SupplierPlatform.ALIBABA_1688,
+                price=Decimal(str(8 + i)),
+                min_order_quantity=10 + i,
+                shop_rating=4.5,
+                currency="CNY",
+            )
+            for i in range(count)
+        ),
+        source=DataSource.LIVE,
+        source_name="1688",
+        fetched_at=NOW,
+        confidence=Confidence.HIGH,
+        available=True,
+        message="",
+    )
+
+
 def _pipeline(
     *,
     amazon: FakeAmazonProductAdapter | None = None,
     trend: FakeTrendAdapter | None = None,
+    category: FakeCategoryAdapter | None = None,
+    review: FakeReviewAdapter | None = None,
+    keyword: FakeKeywordAdapter | None = None,
+    supplier: FakeSupplierAdapter | None = None,
     max_llm_calls: int = 12,
 ) -> tuple[Pipeline, FakeAmazonProductAdapter, FakeTrendAdapter]:
     amazon_adapter = amazon or FakeAmazonProductAdapter(
@@ -134,14 +166,22 @@ def _pipeline(
     )
     trend_adapter = trend or FakeTrendAdapter(trend_series=_trend_series("up"))
     return (
-        Pipeline(amazon_adapter, trend_adapter, max_llm_calls=max_llm_calls),
+        Pipeline(
+            amazon_adapter,
+            trend_adapter,
+            category=category or FakeCategoryAdapter(),
+            review=review or FakeReviewAdapter(),
+            keyword=keyword or FakeKeywordAdapter(),
+            supplier=supplier or FakeSupplierAdapter(),
+            max_llm_calls=max_llm_calls,
+        ),
         amazon_adapter,
         trend_adapter,
     )
 
 
 def test_pipeline_runs_all_nine_steps_in_order_and_aggregates_score() -> None:
-    """九步按固定顺序全部完成，聚合评分与 P1 降级占位输出。"""
+    """九步按固定顺序全部完成，聚合评分与 P1 兜底输出。"""
     pipeline, amazon, trend = _pipeline()
     result = pipeline.run(_intent())
 
@@ -155,24 +195,33 @@ def test_pipeline_runs_all_nine_steps_in_order_and_aggregates_score() -> None:
     assert len(amazon.search_calls) == 2
     assert amazon.detail_calls == [("B001", Marketplace.US)]
 
-    # P1 四步显式降级：空结构 + Low + 暂未接入数据源
+    # 类目/评论/供应商兜底：空结构 + fallback + Low + available=False
     for step in (
         PipelineStep.CATEGORY,
         PipelineStep.REVIEW,
-        PipelineStep.KEYWORD,
         PipelineStep.SUPPLIER,
     ):
         output = result.outputs[step]
         assert output.status is StepStatus.COMPLETED
         assert output.source is DataSource.FALLBACK
         assert output.confidence is Confidence.LOW
-        assert output.message == P1_PLACEHOLDER_MESSAGE == "暂未接入数据源"
+        assert "兜底数据" in output.message
         assert output.data["available"] is False
         assert output.llm_calls == 0
+    # 关键词步骤不可获取时用预设扩展词兜底：可用但标记 fallback
+    keyword_output = result.outputs[PipelineStep.KEYWORD]
+    assert keyword_output.status is StepStatus.COMPLETED
+    assert keyword_output.source is DataSource.FALLBACK
+    assert keyword_output.confidence is Confidence.LOW
+    assert keyword_output.data["available"] is True
+    assert keyword_output.data["keywords"] != []
+    assert keyword_output.message.startswith(
+        "搜索建议不可获取，已使用预设扩展词兜底（source=fallback）"
+    )
+    assert keyword_output.llm_calls == 0
     assert result.outputs[PipelineStep.CATEGORY].data["category_tree"] == []
     assert result.outputs[PipelineStep.REVIEW].data["asins"] == ["B001"]
     assert result.outputs[PipelineStep.REVIEW].data["reviews"] == []
-    assert result.outputs[PipelineStep.KEYWORD].data["keywords"] == []
     assert result.outputs[PipelineStep.SUPPLIER].data["suppliers"] == []
     assert result.outputs[PipelineStep.SUPPLIER].data["price_range"] == {
         "min": None,
@@ -253,7 +302,8 @@ def test_pipeline_degrades_failed_step_and_continues() -> None:
         assert output.confidence is Confidence.LOW
         assert "网络超时" in output.message
         assert output.data["available"] is False
-    assert result.outputs[PipelineStep.REVIEW].data["asins"] == []
+    # 竞品步骤失败后评论 ASIN 回退为关键词
+    assert result.outputs[PipelineStep.REVIEW].data["asins"] == ["宠物饮水机"]
     score = result.outputs[PipelineStep.SCORE]
     # 趋势 95*0.15 + 盈利 95*0.20 = 33.25，其余维度缺失记 0
     assert score.data["overall_score"] == 33.25
@@ -364,3 +414,59 @@ def test_pipeline_budget_exceeded_on_final_step_marks_stopped(monkeypatch) -> No
     assert result.state.get_step(PipelineStep.SCORE).status is StepStatus.FAILED
     assert result.outputs[PipelineStep.SCORE].status is StepStatus.FAILED
     assert result.llm_calls == 0
+
+
+def test_pipeline_scores_supply_chain_when_suppliers_available() -> None:
+    """供应商可用（5 家）时供应链分档 90 分计入总分，缺失维度清空、置信度升高。"""
+    supplier = FakeSupplierAdapter(search_result=_supplier_result(5))
+    pipeline, _, _ = _pipeline(supplier=supplier)
+    result = pipeline.run(_intent())
+
+    assert result.state.status is RunStatus.COMPLETED
+    supply = result.outputs[PipelineStep.SUPPLIER]
+    assert supply.status is StepStatus.COMPLETED
+    assert supply.data["available"] is True
+    assert supply.data["supplier_count"] == 5
+
+    score = result.outputs[PipelineStep.SCORE]
+    # 70.25 + 90*0.10 = 79.25
+    assert score.data["overall_score"] == 79.25
+    assert score.data["score_breakdown"]["supply_chain"] == 90.0
+    assert score.data["grade"] == "B"
+    assert score.data["missing_dimensions"] == []
+    assert score.confidence is Confidence.HIGH
+
+
+def test_pipeline_degrades_supplier_adapter_error() -> None:
+    """供应商适配器异常按单步失败降级，评分供应链维度记 0 并标记缺失。"""
+    supplier = FakeSupplierAdapter(error=RuntimeError("供应商页超时"))
+    pipeline, _, _ = _pipeline(supplier=supplier)
+    result = pipeline.run(_intent())
+
+    assert result.state.status is RunStatus.COMPLETED
+    supply = result.outputs[PipelineStep.SUPPLIER]
+    assert supply.status is StepStatus.FAILED
+    assert "供应商页超时" in supply.message
+    score = result.outputs[PipelineStep.SCORE]
+    assert score.data["score_breakdown"]["supply_chain"] == 0.0
+    assert "supply_chain" in score.data["missing_dimensions"]
+    assert score.data["overall_score"] == 70.25
+
+
+def test_pipeline_p1_steps_call_adapters_with_resolved_params() -> None:
+    """P1 四步以解析后的参数调用各自适配器（类目空名、默认深度/数量/平台）。"""
+    category = FakeCategoryAdapter()
+    review = FakeReviewAdapter()
+    keyword = FakeKeywordAdapter()
+    supplier = FakeSupplierAdapter()
+    pipeline, _, _ = _pipeline(
+        category=category, review=review, keyword=keyword, supplier=supplier
+    )
+    pipeline.run(_intent())
+
+    assert category.calls == [("", Marketplace.US, 2)]
+    assert review.calls == [(("B001",), Marketplace.US, 20)]
+    assert keyword.calls == [("宠物饮水机", Marketplace.US, 20)]
+    assert supplier.calls == [
+        ("宠物饮水机", SupplierPlatform.ALIBABA_1688, None, None, None, 10)
+    ]

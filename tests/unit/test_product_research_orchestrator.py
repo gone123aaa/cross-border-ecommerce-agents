@@ -9,7 +9,6 @@ from contexts.product_research.application.dto import ExecutionPath, StepOutput
 from contexts.product_research.application.orchestrator import (
     ProductResearchOrchestrator,
 )
-from contexts.product_research.application.pipeline import P1_PLACEHOLDER_MESSAGE
 from contexts.product_research.application.report import EVIDENCE_TABLE_HEADER
 from contexts.product_research.domain.models import (
     AmazonProduct,
@@ -30,6 +29,10 @@ from contexts.product_research.domain.models import (
 )
 from contexts.product_research.infrastructure.fake_data_adapters import (
     FakeAmazonProductAdapter,
+    FakeCategoryAdapter,
+    FakeKeywordAdapter,
+    FakeReviewAdapter,
+    FakeSupplierAdapter,
     FakeTrendAdapter,
 )
 from contexts.product_research.infrastructure.fake_llm_adapter import FakeLLMAdapter
@@ -135,6 +138,10 @@ def _orchestrator(
     *,
     amazon: FakeAmazonProductAdapter | None = None,
     trend: FakeTrendAdapter | None = None,
+    category: FakeCategoryAdapter | None = None,
+    review: FakeReviewAdapter | None = None,
+    keyword: FakeKeywordAdapter | None = None,
+    supplier: FakeSupplierAdapter | None = None,
     max_llm_calls: int = 12,
 ) -> tuple[ProductResearchOrchestrator, FakeAmazonProductAdapter, FakeTrendAdapter]:
     amazon_adapter = amazon or FakeAmazonProductAdapter(
@@ -143,7 +150,14 @@ def _orchestrator(
     trend_adapter = trend or FakeTrendAdapter(trend_series=_trend_series())
     return (
         ProductResearchOrchestrator(
-            llm, amazon_adapter, trend_adapter, max_llm_calls=max_llm_calls
+            llm,
+            amazon_adapter,
+            trend_adapter,
+            category=category or FakeCategoryAdapter(),
+            review=review or FakeReviewAdapter(),
+            keyword=keyword or FakeKeywordAdapter(),
+            supplier=supplier or FakeSupplierAdapter(),
+            max_llm_calls=max_llm_calls,
         ),
         amazon_adapter,
         trend_adapter,
@@ -276,20 +290,28 @@ def test_single_profit_step_uses_additional_params() -> None:
     assert trend.calls == []
 
 
-def test_single_p1_tool_without_data_source_degrades_to_qna() -> None:
-    """P1 单工具意图无可用数据源时降级为通用问答并说明原因。"""
-    llm = FakeLLMAdapter([_intent_json("keyword"), "关键词方法回答"])
-    orchestrator, _, _ = _orchestrator(llm)
+def test_single_p1_tool_runs_step_without_qna_degrade() -> None:
+    """P1 单工具关键词意图正常执行对应步骤，不再降级为通用问答。"""
+    llm = FakeLLMAdapter([_intent_json("keyword")])
+    orchestrator, amazon, trend = _orchestrator(llm)
 
     result = orchestrator.run("帮我分析关键词策略")
 
-    assert result.path is ExecutionPath.QNA
-    assert result.state is None
-    assert result.outputs == {}
-    assert result.answer == "关键词方法回答"
-    assert result.llm_calls == 2
-    assert P1_PLACEHOLDER_MESSAGE in result.message
-    assert "通用问答" in result.message
+    assert result.path is ExecutionPath.SINGLE_STEP
+    assert result.llm_calls == 1
+    assert result.report == ""
+    assert result.answer == ""
+    assert list(result.outputs) == [PipelineStep.KEYWORD]
+    output = result.outputs[PipelineStep.KEYWORD]
+    assert output.status is StepStatus.COMPLETED
+    assert output.data["keywords"] != []
+    assert output.data["source"] == "fallback"
+    assert output.data["confidence"] == "low"
+    assert "预设扩展词兜底" in output.message
+    assert result.state is not None
+    assert result.state.get_step(PipelineStep.KEYWORD).status is StepStatus.COMPLETED
+    assert amazon.search_calls == []
+    assert trend.calls == []
 
 
 def test_single_tool_failure_degrades_to_qna_and_keeps_failed_output() -> None:
@@ -396,7 +418,9 @@ def test_single_step_output_exceeding_budget_marks_stopped(monkeypatch) -> None:
     llm = FakeLLMAdapter([_intent_json("trend")])
     orchestrator, _, _ = _orchestrator(llm, max_llm_calls=1)
 
-    def execute_with_two_calls(amazon, trend, step, intent_result, outputs):
+    def execute_with_two_calls(
+        amazon, trend, category, review, keyword, supplier, step, intent_result, outputs
+    ):
         return StepOutput(
             step=step,
             status=StepStatus.COMPLETED,
@@ -426,7 +450,9 @@ def test_single_step_budget_exceeded_error_degrades_to_qna(monkeypatch) -> None:
     llm = FakeLLMAdapter([_intent_json("trend")])
     orchestrator, _, _ = _orchestrator(llm, max_llm_calls=1)
 
-    def raise_budget(amazon, trend, step, intent_result, outputs):
+    def raise_budget(
+        amazon, trend, category, review, keyword, supplier, step, intent_result, outputs
+    ):
         raise LLMBudgetExceededError("预算已用尽")
 
     monkeypatch.setattr(orchestrator_module, "execute_step", raise_budget)

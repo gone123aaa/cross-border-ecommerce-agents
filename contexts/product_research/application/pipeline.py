@@ -13,16 +13,21 @@ from contexts.product_research.application.dto import (
     StepOutput,
 )
 from contexts.product_research.application.steps import (
+    run_category_step,
     run_competitor_step,
+    run_keyword_step,
     run_market_overview_step,
     run_profit_step,
+    run_review_step,
     run_score_step,
+    run_supplier_step,
     run_trend_step,
 )
 from contexts.product_research.domain.models import (
     DEFAULT_LLM_MAX_CALLS_PER_RUN,
     Confidence,
     DataSource,
+    DomainError,
     IntentResult,
     LLMBudgetExceededError,
     PipelineState,
@@ -33,7 +38,14 @@ from contexts.product_research.domain.models import (
     TrendDirection,
     TrendEvaluation,
 )
-from contexts.product_research.domain.ports import AmazonProductPort, TrendPort
+from contexts.product_research.domain.ports import (
+    AmazonProductPort,
+    CategoryPort,
+    KeywordPort,
+    ReviewPort,
+    SupplierPort,
+    TrendPort,
+)
 from contexts.product_research.domain.rules import (
     complete_step,
     create_pipeline_state,
@@ -42,9 +54,6 @@ from contexts.product_research.domain.rules import (
     stop_pipeline,
     trend_stop_reason,
 )
-
-# P1 四步暂未接入真实数据源的统一说明
-P1_PLACEHOLDER_MESSAGE = "暂未接入数据源"
 
 
 class Pipeline:
@@ -55,6 +64,10 @@ class Pipeline:
         amazon: AmazonProductPort,
         trend: TrendPort,
         *,
+        category: CategoryPort,
+        review: ReviewPort,
+        keyword: KeywordPort,
+        supplier: SupplierPort,
         max_llm_calls: int = DEFAULT_LLM_MAX_CALLS_PER_RUN,
     ) -> None:
         """初始化 Pipeline。
@@ -62,10 +75,18 @@ class Pipeline:
         Args:
             amazon: Amazon 数据源端口。
             trend: 趋势数据源端口。
+            category: 类目穿透端口。
+            review: 评论分析端口。
+            keyword: 关键词研究端口。
+            supplier: 供应商寻源端口。
             max_llm_calls: 单次运行 LLM 调用总预算，默认 12。
         """
         self._amazon = amazon
         self._trend = trend
+        self._category = category
+        self._review = review
+        self._keyword = keyword
+        self._supplier = supplier
         self._max_llm_calls = max_llm_calls
 
     def run(
@@ -137,7 +158,17 @@ class Pipeline:
         outputs: dict[PipelineStep, StepOutput],
     ) -> StepOutput:
         """分发并执行单个步骤（委托模块级 execute_step）。"""
-        return execute_step(self._amazon, self._trend, step, intent_result, outputs)
+        return execute_step(
+            self._amazon,
+            self._trend,
+            self._category,
+            self._review,
+            self._keyword,
+            self._supplier,
+            step,
+            intent_result,
+            outputs,
+        )
 
 
     @staticmethod
@@ -161,6 +192,10 @@ class Pipeline:
 def execute_step(
     amazon: AmazonProductPort,
     trend: TrendPort,
+    category: CategoryPort,
+    review: ReviewPort,
+    keyword: KeywordPort,
+    supplier: SupplierPort,
     step: PipelineStep,
     intent_result: IntentResult,
     outputs: dict[PipelineStep, StepOutput],
@@ -170,6 +205,10 @@ def execute_step(
     Args:
         amazon: Amazon 数据源端口。
         trend: 趋势数据源端口。
+        category: 类目穿透端口。
+        review: 评论分析端口。
+        keyword: 关键词研究端口。
+        supplier: 供应商寻源端口。
         step: 待执行步骤。
         intent_result: 意图识别结果。
         outputs: 已有步骤输出快照（综合评分步骤读取前置结果）。
@@ -178,6 +217,7 @@ def execute_step(
         该步骤的 StepOutput。
 
     Raises:
+        DomainError: 步骤类型不在支持的九步范围内。
         LLMBudgetExceededError: 步骤内 LLM 调用预算超限。
         Exception: 步骤执行或数据源调用异常，由调用方降级处理。
     """
@@ -185,13 +225,21 @@ def execute_step(
         return run_market_overview_step(amazon, intent_result)
     if step is PipelineStep.TREND:
         return run_trend_step(trend, intent_result)
+    if step is PipelineStep.CATEGORY:
+        return run_category_step(category, intent_result)
     if step is PipelineStep.COMPETITOR:
         return run_competitor_step(amazon, intent_result)
+    if step is PipelineStep.REVIEW:
+        return run_review_step(review, intent_result, outputs)
+    if step is PipelineStep.KEYWORD:
+        return run_keyword_step(keyword, intent_result)
     if step is PipelineStep.PROFIT:
         return run_profit_step(intent_result)
+    if step is PipelineStep.SUPPLIER:
+        return run_supplier_step(supplier, intent_result)
     if step is PipelineStep.SCORE:
         return run_score_step(outputs, intent_result)
-    return _run_p1_placeholder(step, intent_result, outputs)
+    raise DomainError(f"不支持的步骤：{step.value}")
 
 
 def stop_pipeline_after_end(state: PipelineState, reason: StopReason) -> None:
@@ -212,62 +260,6 @@ def failed_step_output(step: PipelineStep, message: str) -> StepOutput:
         confidence=Confidence.LOW,
         message=message,
         data={"available": False, "message": message},
-        llm_calls=0,
-    )
-
-
-def _run_p1_placeholder(
-    step: PipelineStep,
-    intent_result: IntentResult,
-    outputs: dict[PipelineStep, StepOutput],
-) -> StepOutput:
-    """P1 四个步骤（类目/评论/关键词/供应商）显式降级输出，阶段 5 替换为真实实现。"""
-    base: dict[str, object] = {
-        "keyword": intent_result.keyword,
-        "marketplace": intent_result.marketplace.value,
-        "available": False,
-        "message": P1_PLACEHOLDER_MESSAGE,
-    }
-    if step is PipelineStep.CATEGORY:
-        data: dict[str, object] = {**base, "category_tree": []}
-    elif step is PipelineStep.REVIEW:
-        # 竞品步骤产出的 ASIN 传给评论分析（阶段 5 接入评论数据源后使用）
-        competitor = outputs.get(PipelineStep.COMPETITOR)
-        asins: list[str] = []
-        if competitor is not None and competitor.status is StepStatus.COMPLETED:
-            asins = [
-                str(item.get("asin", ""))
-                for item in competitor.data.get("competitors", [])
-                if item.get("asin")
-            ]
-        data = {
-            **base,
-            "asins": asins,
-            "reviews": [],
-            "avg_rating": None,
-            "rating_distribution": {},
-            "sentiment_scores": {},
-            "top_praise_points": [],
-            "top_pain_points": [],
-            "improvement_suggestions": [],
-        }
-    elif step is PipelineStep.KEYWORD:
-        data = {**base, "keywords": []}
-    elif step is PipelineStep.SUPPLIER:
-        data = {
-            **base,
-            "suppliers": [],
-            "price_range": {"min": None, "max": None},
-        }
-    else:  # pragma: no cover - 仅 P1 四步进入本函数
-        data = dict(base)
-    return StepOutput(
-        step=step,
-        status=StepStatus.COMPLETED,
-        source=DataSource.FALLBACK,
-        confidence=Confidence.LOW,
-        message=P1_PLACEHOLDER_MESSAGE,
-        data=data,
         llm_calls=0,
     )
 

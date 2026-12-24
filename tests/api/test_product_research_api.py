@@ -31,11 +31,18 @@ from contexts.product_research.domain.models import (
     PipelineStep,
     RunStatus,
     StepStatus,
+    SupplierItem,
+    SupplierPlatform,
+    SupplierSearchResult,
     TrendPoint,
     TrendSeries,
 )
 from contexts.product_research.infrastructure.fake_data_adapters import (
     FakeAmazonProductAdapter,
+    FakeCategoryAdapter,
+    FakeKeywordAdapter,
+    FakeReviewAdapter,
+    FakeSupplierAdapter,
     FakeTrendAdapter,
 )
 from contexts.product_research.infrastructure.fake_llm_adapter import FakeLLMAdapter
@@ -167,6 +174,30 @@ def _trend_series() -> TrendSeries:
     )
 
 
+def _supplier_result(count: int = 5) -> SupplierSearchResult:
+    return SupplierSearchResult(
+        product_name="宠物饮水机",
+        platform=SupplierPlatform.ALIBABA_1688,
+        suppliers=tuple(
+            SupplierItem(
+                name=f"供应商{i}",
+                platform=SupplierPlatform.ALIBABA_1688,
+                price=Decimal(str(8 + i)),
+                min_order_quantity=10 + i,
+                shop_rating=4.5,
+                currency="CNY",
+            )
+            for i in range(count)
+        ),
+        source=DataSource.LIVE,
+        source_name="1688",
+        fetched_at=NOW,
+        confidence=Confidence.HIGH,
+        available=True,
+        message="",
+    )
+
+
 @pytest.fixture
 def make_api(tmp_path: Path) -> Iterator[Callable[..., ApiHarness]]:
     """按用例构造独立的 API 实例，默认注入全离线 Fake 适配器。"""
@@ -178,6 +209,10 @@ def make_api(tmp_path: Path) -> Iterator[Callable[..., ApiHarness]]:
         llm: FakeLLMAdapter | None = None,
         amazon: FakeAmazonProductAdapter | None = None,
         trend: FakeTrendAdapter | None = None,
+        category: FakeCategoryAdapter | None = None,
+        review: FakeReviewAdapter | None = None,
+        keyword: FakeKeywordAdapter | None = None,
+        supplier: FakeSupplierAdapter | None = None,
     ) -> ApiHarness:
         case_dir = tmp_path / f"case-{next(counter)}"
         case_dir.mkdir()
@@ -186,6 +221,10 @@ def make_api(tmp_path: Path) -> Iterator[Callable[..., ApiHarness]]:
             llm=llm if llm is not None else FakeLLMAdapter(),
             amazon=amazon if amazon is not None else FakeAmazonProductAdapter(),
             trend=trend if trend is not None else FakeTrendAdapter(),
+            category=category if category is not None else FakeCategoryAdapter(),
+            review=review if review is not None else FakeReviewAdapter(),
+            keyword=keyword if keyword is not None else FakeKeywordAdapter(),
+            supplier=supplier if supplier is not None else FakeSupplierAdapter(),
         )
         harnesses.append(harness)
         return harness
@@ -474,10 +513,41 @@ def test_full_pipeline_run_is_persisted_and_returned(
     assert category["status"] == "completed"
     assert category["source"] == "fallback"
     assert category["confidence"] == "low"
-    assert "暂未接入数据源" in category["message"]
+    assert "兜底数据" in category["message"]
     assert category["data"]["categoryTree"] == []
     assert category["data"]["available"] is False
     assert "category_tree" not in category["data"]
+    assert category["data"]["sourceName"]
+    assert "source_name" not in category["data"]
+
+    review = steps[4]
+    assert review["status"] == "completed"
+    assert review["source"] == "fallback"
+    assert review["data"]["available"] is False
+    assert review["data"]["asins"] == ["B001"]
+    assert "兜底数据" in review["message"]
+
+    keyword = steps[5]
+    assert keyword["status"] == "completed"
+    assert keyword["source"] == "fallback"
+    assert keyword["data"]["available"] is True
+    assert keyword["data"]["keywords"] != []
+    assert keyword["data"]["coreKeywords"] is not None
+    assert "core_keywords" not in keyword["data"]
+
+    supplier = steps[7]
+    assert supplier["status"] == "completed"
+    assert supplier["source"] == "fallback"
+    assert supplier["data"]["available"] is False
+    assert supplier["data"]["suppliers"] == []
+    assert supplier["data"]["priceRange"] == {"min": None, "max": None}
+    assert supplier["data"]["currency"] == "CNY"
+    assert "price_range" not in supplier["data"]
+
+    score_step = steps[8]
+    assert score_step["data"]["scoreBreakdown"]["supplyChain"] == 0.0
+    assert score_step["data"]["missingDimensions"] == ["supply_chain"]
+    assert "missing_dimensions" not in score_step["data"]
 
     assert data["report"]
     assert EVIDENCE_TABLE_HEADER in data["report"]
@@ -574,11 +644,9 @@ def test_single_step_success_returns_step_without_report(
     assert row.report_markdown is None
 
 
-def test_p1_single_step_degrades_to_qna(
-    make_api: Callable[..., ApiHarness],
-) -> None:
-    """P1 单工具暂无数据源，直接降级通用问答，不保留步骤。"""
-    llm = _fake_llm(_intent_json("category"), "分类建议回答")
+def test_p1_single_step_runs_with_fallback_data(make_api: Callable[..., ApiHarness]) -> None:
+    """P1 单工具类目意图正常执行单步（兜底空结构），不再降级通用问答。"""
+    llm = _fake_llm(_intent_json("category"))
     api = make_api(llm=llm)
     headers = api.auth_headers("planner")
 
@@ -588,23 +656,60 @@ def test_p1_single_step_degrades_to_qna(
 
     assert resp.status_code == 200, resp.text
     data = resp.json()["data"]
-    assert data["path"] == "qna"
+    assert data["path"] == "single_step"
     assert data["status"] == "completed"
-    assert data["steps"] == []
-    assert data["answer"] == "分类建议回答"
     assert data["report"] == ""
-    assert "单工具 category" in data["message"]
-    assert "已降级为通用问答" in data["message"]
-    assert data["llmCalls"] == 2
-    assert len(llm.calls) == 2
+    assert data["answer"] == ""
+    assert len(data["steps"]) == 1
+    step = data["steps"][0]
+    assert set(step) == STEP_KEYS
+    assert step["step"] == "category"
+    assert step["status"] == "completed"
+    assert step["source"] == "fallback"
+    assert step["confidence"] == "low"
+    assert step["data"]["available"] is False
+    assert "兜底数据" in step["message"]
+    assert data["llmCalls"] == 1
+    assert len(llm.calls) == 1
 
-    assert _run_rows(api, data["runId"]) == []
+    result_rows = _run_rows(api, data["runId"])
+    assert len(result_rows) == 1
+    assert result_rows[0].step == "category"
+    assert result_rows[0].status == "completed"
+    assert result_rows[0].source == "fallback"
     row = _run_row(api, data["runId"])
     assert row is not None
-    assert row.report_markdown == "分类建议回答"
-    params = json.loads(row.params_json)
-    assert params["path"] == "qna"
-    assert params["answer"] == "分类建议回答"
+    assert row.report_markdown is None
+
+
+def test_full_pipeline_scores_supply_chain_with_available_suppliers(
+    make_api: Callable[..., ApiHarness],
+) -> None:
+    """供应商可用（5 家）时评分计入供应链分档：supplyChain=90、无缺失维度。"""
+    llm = _fake_llm(_intent_json("full_pipeline"), VALID_REPORT)
+    amazon = FakeAmazonProductAdapter(search_result=_search_result(), detail=_detail())
+    trend = FakeTrendAdapter(trend_series=_trend_series())
+    supplier = FakeSupplierAdapter(search_result=_supplier_result(5))
+    api = make_api(llm=llm, amazon=amazon, trend=trend, supplier=supplier)
+    headers = api.auth_headers("planner")
+
+    resp = api.client.post(
+        RUNS_URL, json={"query": "美国站宠物饮水机调研"}, headers=headers
+    )
+
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["status"] == "completed"
+    supplier_step = data["steps"][7]
+    assert supplier_step["data"]["available"] is True
+    assert supplier_step["data"]["supplierCount"] == 5
+    assert len(supplier_step["data"]["suppliers"]) == 5
+
+    score_step = data["steps"][8]
+    assert score_step["data"]["scoreBreakdown"]["supplyChain"] == 90.0
+    assert score_step["data"]["overallScore"] == 79.25
+    assert score_step["data"]["missingDimensions"] == []
+    assert score_step["confidence"] == "high"
 
 
 def test_single_step_failure_degrades_to_qna_with_failed_step(

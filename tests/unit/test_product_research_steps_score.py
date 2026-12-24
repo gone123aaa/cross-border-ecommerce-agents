@@ -65,6 +65,17 @@ def _profit(margin: float = 0.3) -> StepOutput:
     )
 
 
+def _supplier(count: int = 5, *, available: bool = True) -> StepOutput:
+    return _output(
+        PipelineStep.SUPPLIER,
+        {
+            "available": available,
+            "supplier_count": count,
+            "suppliers": [{"name": f"S{i}"} for i in range(count)],
+        },
+    )
+
+
 def _score(outputs: dict[PipelineStep, StepOutput]) -> StepOutput:
     intent = _intent()
     full: dict[PipelineStep, StepOutput] = {
@@ -125,7 +136,7 @@ def test_score_competition_tiers() -> None:
 
 
 def test_score_profit_and_supply_chain_tiers() -> None:
-    """盈利按利润率分档：>=0.35→95、>=0.25→80、>=0.15→50、其余 20；供应链阶段 3 为 0。"""
+    """盈利按利润率分档：>=0.35→95、>=0.25→80、>=0.15→50、其余 20；无供应商数据供应链为 0。"""
     assert _score({PipelineStep.PROFIT: _profit(0.35)}).data["score_breakdown"][
         "profit"
     ] == 95.0
@@ -143,6 +154,65 @@ def test_score_profit_and_supply_chain_tiers() -> None:
     assert "profit" in missing_profit.data["missing_dimensions"]
     assert missing_profit.data["score_breakdown"]["supply_chain"] == 0.0
     assert "supply_chain" in missing_profit.data["missing_dimensions"]
+
+
+def test_score_supply_chain_tiers() -> None:
+    """供应链按可用供应商数量分档：>=5→90、3-4→75、1-2→60、0 家或不可用→0 并记缺失。"""
+    assert _score({PipelineStep.SUPPLIER: _supplier(5)}).data["score_breakdown"][
+        "supply_chain"
+    ] == 90.0
+    assert _score({PipelineStep.SUPPLIER: _supplier(4)}).data["score_breakdown"][
+        "supply_chain"
+    ] == 75.0
+    assert _score({PipelineStep.SUPPLIER: _supplier(3)}).data["score_breakdown"][
+        "supply_chain"
+    ] == 75.0
+    assert _score({PipelineStep.SUPPLIER: _supplier(2)}).data["score_breakdown"][
+        "supply_chain"
+    ] == 60.0
+    assert _score({PipelineStep.SUPPLIER: _supplier(1)}).data["score_breakdown"][
+        "supply_chain"
+    ] == 60.0
+    zero = _score({PipelineStep.SUPPLIER: _supplier(0)})
+    assert zero.data["score_breakdown"]["supply_chain"] == 0.0
+    assert "supply_chain" in zero.data["missing_dimensions"]
+    unavailable = _score({PipelineStep.SUPPLIER: _supplier(5, available=False)})
+    assert unavailable.data["score_breakdown"]["supply_chain"] == 0.0
+    assert "supply_chain" in unavailable.data["missing_dimensions"]
+
+
+def test_score_supply_count_falls_back_to_supplier_list() -> None:
+    """supplier_count 缺失时按 suppliers 列表长度回退计算供应链得分。"""
+    out = _score(
+        {
+            PipelineStep.SUPPLIER: _output(
+                PipelineStep.SUPPLIER,
+                {
+                    "available": True,
+                    "suppliers": [{"name": "A"}, {"name": "B"}, {"name": "C"}],
+                },
+            )
+        }
+    )
+    assert out.data["score_breakdown"]["supply_chain"] == 75.0
+    assert "supply_chain" not in out.data["missing_dimensions"]
+
+
+def test_score_with_suppliers_applies_supply_chain_weight() -> None:
+    """默认维度 + 5 家供应商：90*0.30+85*0.15+85*0.25+80*0.20+90*0.10 = 86.0，等级 A。"""
+    out = _score(
+        {
+            PipelineStep.MARKET_OVERVIEW: _market(
+                review_average=600.0, cr3=0.3, brand_count=8
+            ),
+            PipelineStep.SUPPLIER: _supplier(5),
+        }
+    )
+    assert out.data["overall_score"] == 86.0
+    assert out.data["score_breakdown"]["supply_chain"] == 90.0
+    assert out.data["grade"] == "A"
+    assert out.data["missing_dimensions"] == []
+    assert out.confidence is Confidence.HIGH
 
 
 def test_score_aggregates_weighted_result_and_metadata() -> None:

@@ -1,6 +1,6 @@
 """选品调研接口层依赖：服务容器组装、请求级会话注入、RBAC 权限校验与异常转换。
 
-容器只在首次使用时懒加载真实 LLM / Amazon / Google Trends 适配器，
+容器只在首次使用时懒加载真实 LLM / Amazon / Google Trends / 类目 / 评论 / 关键词 / 供应商适配器，
 构造容器本身不触网、不读取外部资源；测试可注入离线 Fake 适配器。
 """
 
@@ -19,6 +19,15 @@ from contexts.product_research.application.service import ProductResearchService
 from contexts.product_research.domain.models import Permission, Role
 from contexts.product_research.domain.rules import check_permission
 from contexts.product_research.infrastructure.amazon_adapter import AmazonProductAdapter
+from contexts.product_research.infrastructure.amazon_category_adapter import (
+    AmazonCategoryAdapter,
+)
+from contexts.product_research.infrastructure.amazon_keyword_adapter import (
+    AmazonKeywordAdapter,
+)
+from contexts.product_research.infrastructure.amazon_review_adapter import (
+    AmazonReviewAdapter,
+)
 from contexts.product_research.infrastructure.compliance_http import (
     ComplianceHttpClient,
     CrawlerPolicy,
@@ -31,6 +40,9 @@ from contexts.product_research.infrastructure.llm_adapter import (
 )
 from contexts.product_research.infrastructure.repositories import (
     SqlResearchRunRepository,
+)
+from contexts.product_research.infrastructure.supplier_adapter import (
+    SupplierSearchAdapter,
 )
 from shared.common.exception.base import (
     BadRequestError,
@@ -53,6 +65,10 @@ class ProductResearchContainer:
         llm: object | None = None,
         amazon: object | None = None,
         trend: object | None = None,
+        category: object | None = None,
+        review: object | None = None,
+        keyword: object | None = None,
+        supplier: object | None = None,
     ) -> None:
         """保存配置、会话工厂与可选的测试适配器覆盖项。
 
@@ -62,15 +78,27 @@ class ProductResearchContainer:
             llm: 可选的 LLM 端口实现（测试注入）；缺省懒加载真实适配器。
             amazon: 可选的 Amazon 端口实现（测试注入）；缺省懒加载真实适配器。
             trend: 可选的趋势端口实现（测试注入）；缺省懒加载真实适配器。
+            category: 可选的类目端口实现（测试注入）；缺省懒加载真实适配器。
+            review: 可选的评论端口实现（测试注入）；缺省懒加载真实适配器。
+            keyword: 可选的关键词端口实现（测试注入）；缺省懒加载真实适配器。
+            supplier: 可选的供应商端口实现（测试注入）；缺省懒加载真实适配器。
         """
         self._settings = settings
         self._session_factory = session_factory
         self._llm_override = llm
         self._amazon_override = amazon
         self._trend_override = trend
+        self._category_override = category
+        self._review_override = review
+        self._keyword_override = keyword
+        self._supplier_override = supplier
         self._llm: object | None = None
         self._amazon: object | None = None
         self._trend: object | None = None
+        self._category: object | None = None
+        self._review: object | None = None
+        self._keyword: object | None = None
+        self._supplier: object | None = None
 
     @property
     def settings(self) -> Settings:
@@ -91,8 +119,13 @@ class ProductResearchContainer:
             max_delay_seconds=self._settings.crawler_max_delay_seconds,
         )
 
-    def _resolve_adapters(self) -> tuple[object, object, object]:
-        """懒加载 LLM、Amazon 与趋势适配器（首次调用时创建）。"""
+    def _resolve_adapters(self) -> tuple[object, ...]:
+        """懒加载 LLM、Amazon、趋势与 P1 四个适配器（首次调用时创建）。
+
+        Returns:
+            (llm, amazon, trend, category, review, keyword, supplier) 七元组；
+            真实 HTTP 适配器共享同一懒创建的 ComplianceHttpClient。
+        """
         if self._llm is None:
             if self._llm_override is not None:
                 self._llm = self._llm_override
@@ -103,21 +136,64 @@ class ProductResearchContainer:
                     self._settings.llm_model,
                     max_calls=self._settings.llm_max_calls_per_run,
                 )
-        if self._amazon is None or self._trend is None:
+        pending = (
+            self._amazon is None
+            or self._trend is None
+            or self._category is None
+            or self._review is None
+            or self._keyword is None
+            or self._supplier is None
+        )
+        if pending:
             policy = self._build_policy()
+            http_client: ComplianceHttpClient | None = None
+
+            def _shared_http() -> ComplianceHttpClient:
+                # 同一容器内 Amazon 与 P1 真实适配器复用同一限流客户端
+                nonlocal http_client
+                if http_client is None:
+                    http_client = ComplianceHttpClient(policy=policy)
+                return http_client
+
             if self._amazon is None:
                 if self._amazon_override is not None:
                     self._amazon = self._amazon_override
                 else:
-                    self._amazon = AmazonProductAdapter(
-                        ComplianceHttpClient(policy=policy)
-                    )
+                    self._amazon = AmazonProductAdapter(_shared_http())
             if self._trend is None:
                 if self._trend_override is not None:
                     self._trend = self._trend_override
                 else:
                     self._trend = GoogleTrendsAdapter(policy=policy)
-        return self._llm, self._amazon, self._trend
+            if self._category is None:
+                if self._category_override is not None:
+                    self._category = self._category_override
+                else:
+                    self._category = AmazonCategoryAdapter(_shared_http())
+            if self._review is None:
+                if self._review_override is not None:
+                    self._review = self._review_override
+                else:
+                    self._review = AmazonReviewAdapter(_shared_http())
+            if self._keyword is None:
+                if self._keyword_override is not None:
+                    self._keyword = self._keyword_override
+                else:
+                    self._keyword = AmazonKeywordAdapter(_shared_http())
+            if self._supplier is None:
+                if self._supplier_override is not None:
+                    self._supplier = self._supplier_override
+                else:
+                    self._supplier = SupplierSearchAdapter(_shared_http())
+        return (
+            self._llm,
+            self._amazon,
+            self._trend,
+            self._category,
+            self._review,
+            self._keyword,
+            self._supplier,
+        )
 
     def service(self, session: Session) -> ProductResearchService:
         """构造绑定给定数据库会话的选品调研应用服务。
@@ -128,11 +204,17 @@ class ProductResearchContainer:
         Returns:
             注入编排器与 SQL 仓储的应用服务。
         """
-        llm, amazon, trend = self._resolve_adapters()
+        llm, amazon, trend, category, review, keyword, supplier = (
+            self._resolve_adapters()
+        )
         orchestrator = ProductResearchOrchestrator(
             llm,  # type: ignore[arg-type]
             amazon,  # type: ignore[arg-type]
             trend,  # type: ignore[arg-type]
+            category=category,  # type: ignore[arg-type]
+            review=review,  # type: ignore[arg-type]
+            keyword=keyword,  # type: ignore[arg-type]
+            supplier=supplier,  # type: ignore[arg-type]
             max_llm_calls=self._settings.llm_max_calls_per_run,
         )
         return ProductResearchService(
@@ -148,6 +230,10 @@ def build_product_research_container(
     llm: object | None = None,
     amazon: object | None = None,
     trend: object | None = None,
+    category: object | None = None,
+    review: object | None = None,
+    keyword: object | None = None,
+    supplier: object | None = None,
 ) -> ProductResearchContainer:
     """构造选品调研服务容器。
 
@@ -157,6 +243,10 @@ def build_product_research_container(
         llm: 可选的 LLM 端口实现（测试注入）。
         amazon: 可选的 Amazon 端口实现（测试注入）。
         trend: 可选的趋势端口实现（测试注入）。
+        category: 可选的类目端口实现（测试注入）。
+        review: 可选的评论端口实现（测试注入）。
+        keyword: 可选的关键词端口实现（测试注入）。
+        supplier: 可选的供应商端口实现（测试注入）。
 
     Returns:
         选品调研服务容器。
@@ -167,6 +257,10 @@ def build_product_research_container(
         llm=llm,
         amazon=amazon,
         trend=trend,
+        category=category,
+        review=review,
+        keyword=keyword,
+        supplier=supplier,
     )
 
 

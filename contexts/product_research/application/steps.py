@@ -69,6 +69,7 @@ from contexts.product_research.domain.rules import (
     normalize_supplier_platform,
     profit_stop_reason,
     score_product,
+    score_supply_chain,
     select_suppliers,
     supplier_price_range,
 )
@@ -921,7 +922,8 @@ def _keyword_item(keyword: str) -> dict[str, Any]:
         "keyword": keyword,
         "search_volume": estimate_keyword_search_volume(keyword),
         "competition": competition.value,
-        "suggested_cpc": estimate_keyword_cpc(keyword),
+        # 步骤 data 会以 json.dumps 落库，金额统一转 float 保持 JSON 原生类型
+        "suggested_cpc": float(estimate_keyword_cpc(keyword)),
         "is_long_tail": is_long_tail_keyword(keyword),
     }
 
@@ -1725,7 +1727,8 @@ def run_score_step(
 
     市场需求按样本平均评论数分档；趋势按方向与增长率分档；
     竞争按 CR3 品牌集中度分档；盈利按利润率分档；
-    供应链阶段 3 无数据记 0 分（阶段 5 接入后完善）。
+    供应链按可用供应商数量分档（>=5→90、3-4→75、1-2→60），
+    无数据或 0 家记 0 分并标记缺失维度。
 
     Args:
         outputs: 已完成步骤的输出快照，用于提取前置分析结论。
@@ -1738,6 +1741,7 @@ def run_score_step(
     market_data = _available_data(outputs, PipelineStep.MARKET_OVERVIEW)
     trend_data = _available_data(outputs, PipelineStep.TREND)
     profit_data = _available_profit_data(outputs)
+    supply_data = _available_data(outputs, PipelineStep.SUPPLIER)
 
     missing: list[ScoreDimension] = []
     market_demand = _score_market_demand(market_data)
@@ -1754,9 +1758,11 @@ def run_score_step(
     profit = _score_profit(profit_data)
     if not profit_data:
         missing.append(ScoreDimension.PROFIT)
-    # 供应链数据阶段 3 暂未接入，统一记 0 分并标记缺失
-    supply_chain = Decimal("0")
-    missing.append(ScoreDimension.SUPPLY_CHAIN)
+    # 供应链按可用供应商数量分档；无数据或 0 家记 0 分并标记缺失
+    supply_count = _resolve_supply_count(supply_data)
+    supply_chain = score_supply_chain(supply_count)
+    if supply_count is None or supply_count <= 0:
+        missing.append(ScoreDimension.SUPPLY_CHAIN)
 
     score_result = score_product(
         ScoreDimensions(
@@ -1767,7 +1773,7 @@ def run_score_step(
             supply_chain=supply_chain,
         )
     )
-    has_any_data = bool(market_data or trend_data or profit_data)
+    has_any_data = bool(market_data or trend_data or profit_data or supply_data)
     source = DataSource.MIXED if has_any_data else DataSource.FALLBACK
     confidence = Confidence.LOW if missing else Confidence.HIGH
     message = (
@@ -1828,6 +1834,22 @@ def _available_profit_data(
     if "profit_margin_rate" not in output.data:
         return {}
     return output.data
+
+
+def _resolve_supply_count(supply_data: dict[str, Any]) -> int | None:
+    """从供应商步骤 data 解析可用供应商数量；无数据返回 None。
+
+    优先读取 supplier_count 整数；缺失时按 suppliers 列表长度回退。
+    """
+    if not supply_data:
+        return None
+    raw = supply_data.get("supplier_count")
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return raw
+    suppliers = supply_data.get("suppliers")
+    if isinstance(suppliers, list):
+        return len(suppliers)
+    return None
 
 
 def _score_market_demand(market_data: dict[str, Any]) -> Decimal:

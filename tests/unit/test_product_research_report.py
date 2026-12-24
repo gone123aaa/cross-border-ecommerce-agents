@@ -33,6 +33,10 @@ from contexts.product_research.domain.rules import (
 )
 from contexts.product_research.infrastructure.fake_data_adapters import (
     FakeAmazonProductAdapter,
+    FakeCategoryAdapter,
+    FakeKeywordAdapter,
+    FakeReviewAdapter,
+    FakeSupplierAdapter,
     FakeTrendAdapter,
 )
 from contexts.product_research.infrastructure.fake_llm_adapter import FakeLLMAdapter
@@ -146,12 +150,23 @@ def _run_pipeline(
     intent_result: IntentResult | None = None,
     amazon: FakeAmazonProductAdapter | None = None,
     trend: FakeTrendAdapter | None = None,
+    category: FakeCategoryAdapter | None = None,
+    review: FakeReviewAdapter | None = None,
+    keyword: FakeKeywordAdapter | None = None,
+    supplier: FakeSupplierAdapter | None = None,
 ) -> PipelineResult:
     amazon_adapter = amazon or FakeAmazonProductAdapter(
         search_result=_search_result(), detail=_detail()
     )
     trend_adapter = trend or FakeTrendAdapter(trend_series=_trend_series("up"))
-    pipeline = Pipeline(amazon_adapter, trend_adapter)
+    pipeline = Pipeline(
+        amazon_adapter,
+        trend_adapter,
+        category=category or FakeCategoryAdapter(),
+        review=review or FakeReviewAdapter(),
+        keyword=keyword or FakeKeywordAdapter(),
+        supplier=supplier or FakeSupplierAdapter(),
+    )
     return pipeline.run(intent_result or _intent())
 
 
@@ -185,7 +200,7 @@ def test_generate_report_calls_llm_once_with_context_and_appends_evidence_table(
     assert "宠物饮水机" in user_prompt
     assert "US" in user_prompt
     assert "70.25" in user_prompt
-    assert "暂未接入数据源" in user_prompt
+    assert "兜底数据" in user_prompt
     assert "2026-12-24T08:00:00+00:00" in user_prompt
 
     # 追加的确定性证据表保证每个模块结论都有四字段与更新时间
@@ -224,7 +239,7 @@ def test_generate_report_llm_error_falls_back_to_structured_summary() -> None:
     assert "29.99" in report
     assert "70.25" in report
     assert "等级 B" in report or "等级：B" in report
-    assert "暂未接入数据源" in report
+    assert "兜底数据" in report
     assert "Google Trends（live）" in report
     assert "2026-12-24T08:00:00+00:00" in report
     assert "下一步行动建议" in report
