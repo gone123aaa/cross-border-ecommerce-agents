@@ -564,6 +564,139 @@ def test_supplier_adapter_renderer_not_called_on_invalid_params() -> None:
     assert recorder.requests == []
 
 
+def test_supplier_adapter_prefers_detail_offer_link_over_ad_redirect() -> None:
+    """同一卡片同时有推广跳转链接与 detail.1688.com/offer/ 链接时优先商品详情链接。"""
+    html = """
+    <html><body>
+      <div data-offer-grid-cell="true" data-complete-offer-id="12345">
+        <a href="https://dj.1688.com/ci_bb?a=1">推广</a>
+        <a href="https://detail.1688.com/offer/12345.html"
+           class="titleText--x">宠物饮水机 静音款</a>
+      </div>
+    </body></html>
+    """
+    adapter, _ = _adapter(_robots_handler(_page_handler(html)))
+
+    result = adapter.search_suppliers("宠物饮水机")
+
+    assert result.available is True
+    assert result.suppliers[0].url == "https://detail.1688.com/offer/12345.html"
+
+
+@pytest.mark.parametrize(
+    ("attrs", "expected_id"),
+    [
+        (
+            'data-complete-offer-id="1071464947851" data-offer-expose-id="999"',
+            "1071464947851",
+        ),
+        ('data-offer-expose-id="1071464947852"', "1071464947852"),
+    ],
+)
+def test_supplier_adapter_builds_canonical_offer_url_from_card_id(
+    attrs: str, expected_id: str
+) -> None:
+    """仅有关联推广链接时，用卡片 data-*-offer-id 构造 detail.1688.com 商品链接。"""
+    html = f"""
+    <html><body>
+      <div data-offer-grid-cell="true" {attrs}>
+        <a href="https://dj.1688.com/ci_bb?a=1">
+          <div class="titleText--x">宠物饮水机 静音款</div>
+        </a>
+      </div>
+    </body></html>
+    """
+    adapter, _ = _adapter(_robots_handler(_page_handler(html)))
+
+    result = adapter.search_suppliers("宠物饮水机")
+
+    assert result.available is True
+    assert result.suppliers[0].url == (
+        f"https://detail.1688.com/offer/{expected_id}.html"
+    )
+
+
+def test_supplier_adapter_falls_back_to_ad_link_when_offer_id_not_numeric() -> None:
+    """卡片 ID 非纯数字时不构造商品链接，保留原有合法链接兜底。"""
+    html = """
+    <html><body>
+      <div data-offer-grid-cell="true" data-complete-offer-id="abc">
+        <a href="https://dj.1688.com/ci_bb?a=1">
+          <div class="titleText--x">宠物饮水机 静音款</div>
+        </a>
+      </div>
+    </body></html>
+    """
+    adapter, _ = _adapter(_robots_handler(_page_handler(html)))
+
+    result = adapter.search_suppliers("宠物饮水机")
+
+    assert result.available is True
+    assert result.suppliers[0].url == "https://dj.1688.com/ci_bb?a=1"
+
+
+def test_supplier_adapter_does_not_build_1688_url_for_alibaba_card() -> None:
+    """Alibaba 卡片即使带纯数字 data-offer-id 也不会被构造成 1688 详情链接。"""
+    html = """
+    <html><body>
+      <div class="fy23-search-card" data-offer-id="12345">
+        <h2>Pet Water Fountain</h2>
+      </div>
+    </body></html>
+    """
+    adapter, _ = _adapter(_robots_handler(_page_handler(html)))
+
+    result = adapter.search_suppliers(
+        "pet water fountain", SupplierPlatform.ALIBABA
+    )
+
+    assert result.available is True
+    assert result.suppliers[0].url == ""
+
+
+def _rendered_card_with_text(text: str) -> str:
+    """构造只含给定卡片文本的新版 1688 渲染卡片（无 MOQ 专用选择器类名）。"""
+    return f"""
+    <html><body>
+      <div data-offer-grid-cell="true" data-complete-offer-id="1">
+        <a href="https://detail.1688.com/offer/1.html">
+          <div class="titleText--x">宠物饮水机</div>
+          <div class="priceMain--x">9.90</div>
+          <div class="tagRow--x">{text}</div>
+        </a>
+      </div>
+    </body></html>
+    """
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("2件起批", 2),
+        ("100个起订", 100),
+        ("≥50件起批", 50),
+        ("起批 20 件", 20),
+        ("起订量：300件", 300),
+        ("1,000件起批", 1000),
+        ("满2件包邮", None),
+        ("2件装 包邮", None),
+        ("¥9.90", None),
+    ],
+)
+def test_supplier_adapter_parses_moq_from_card_text_without_false_positive(
+    text: str, expected: int | None
+) -> None:
+    """无 MOQ 专用节点时从卡片文本识别「N件起批/起订」等表达，不误识别满减/包装/价格。"""
+    adapter, _ = _adapter(
+        _robots_handler(_page_handler(_rendered_card_with_text(text)))
+    )
+
+    result = adapter.search_suppliers("宠物饮水机")
+
+    assert result.available is True
+    assert result.suppliers[0].min_order_quantity == expected
+
+
 def test_supplier_adapter_reports_spa_shell_requires_browser_rendering() -> None:
     """1688 返回前端渲染壳页（无商品卡片）时给出需浏览器渲染/登录会话的明确说明。"""
     html = (

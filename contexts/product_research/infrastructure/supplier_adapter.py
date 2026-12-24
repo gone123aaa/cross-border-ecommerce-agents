@@ -45,11 +45,23 @@ from contexts.product_research.infrastructure.supplier_renderer import (
 # 价格、数字与起订量提取正则
 _PRICE_PATTERN = re.compile(r"\d[\d,]*(?:\.\d+)?")
 _NUMBER_PATTERN = re.compile(r"\d+(?:\.\d+)?")
-_MOQ_PATTERN = re.compile(
-    r"(?:最小起订量|起订量|起批量|MOQ|Minimum\s+order|Min\.?\s*order|Min\.?\s*quantity)"
-    r"\D{0,12}(\d[\d,]*)",
-    re.IGNORECASE,
+_MOQ_PATTERNS = (
+    re.compile(
+        r"(?:最小起订量|起订量|起批量|MOQ|Minimum\s+order|Min\.?\s*order|Min\.?\s*quantity)"
+        r"\D{0,12}(\d[\d,]*)",
+        re.IGNORECASE,
+    ),
+    # 1688 新版渲染卡片常见表达：「2件起批」「100个起订」「≥50件起批」
+    re.compile(
+        r"(\d[\d,]*)\s*(?:件|个|台|套|只|盒|箱|包|条|张|对|双|袋|瓶|罐|支|片)"
+        r"\s*起(?:批|订|售|发)",
+        re.IGNORECASE,
+    ),
+    # 「起批 20 件」「起订：100」
+    re.compile(r"(?:起批|起订|起售)\s*[:：]?\s*(\d[\d,]*)", re.IGNORECASE),
 )
+# 1688 推广跳转链接域名（无详情链接时仅作最后兜底，优先用卡片 ID 构造详情链接）
+_AD_LINK_HOST_SUFFIXES = ("dj.1688.com",)
 
 # 平台对应的页面配置
 @dataclass(frozen=True)
@@ -230,31 +242,64 @@ def _safe_url(base_url: str, href: str) -> str:
     return resolved
 
 
+def _is_ad_link(url: str) -> bool:
+    """判断链接是否为 1688 推广跳转链接（dj.1688.com）。"""
+    host = urlsplit(url or "").netloc.lower()
+    return any(
+        host == suffix or host.endswith(f".{suffix}")
+        for suffix in _AD_LINK_HOST_SUFFIXES
+    )
+
+
+def _offer_url_from_card_attrs(card, base_url: str) -> str:
+    """1688 卡片无详情链接时，用 data-*-offer-id 构造 detail.1688.com 商品链接。"""
+    host = urlsplit(base_url).netloc.lower()
+    if not (host == "1688.com" or host.endswith(".1688.com")):
+        return ""
+    for attr in ("data-complete-offer-id", "data-offer-expose-id", "data-offer-id"):
+        value = _clean_text(card.get(attr))
+        if value.isdigit():
+            return f"https://detail.1688.com/offer/{value}.html"
+    return ""
+
+
 def _extract_name_and_url(card, base_url: str) -> tuple[str, str]:
-    """提取商品/供应商名称与合法链接：优先结构化标题节点与 /offer/ 链接。"""
+    """提取商品/供应商名称与合法链接。
+
+    链接优先级：非推广的 /offer/ 或 detail 链接 > 由卡片 offer ID 构造的 1688 详情链接
+    > 其他非推广链接 > 推广跳转链接；名称优先结构化标题节点，缺失时回退锚点文本。
+    """
     name = _select_text(card, _TITLE_SELECTORS)
-    url = ""
     anchors = card.select("a[href]")
-    for anchor in anchors:
-        href = anchor.get("href") or ""
-        if "/offer/" in href or "detail." in href or "offer_id" in href:
-            candidate_url = _safe_url(base_url, href)
-            if candidate_url:
-                url = candidate_url
-                break
-    for anchor in anchors:
-        if not name:
+    resolved_urls = [
+        resolved
+        for anchor in anchors
+        if (resolved := _safe_url(base_url, anchor.get("href") or ""))
+    ]
+    url = ""
+    for candidate in resolved_urls:
+        if _is_ad_link(candidate):
+            continue
+        if "/offer/" in candidate or "detail." in candidate or "offer_id" in candidate:
+            url = candidate
+            break
+    if not url:
+        url = _offer_url_from_card_attrs(card, base_url)
+    if not url:
+        url = next(
+            (candidate for candidate in resolved_urls if not _is_ad_link(candidate)),
+            "",
+        )
+    if not url and resolved_urls:
+        url = resolved_urls[0]
+    if not name:
+        for anchor in anchors:
             candidate_name = _clean_text(anchor.get("title")) or _clean_text(
                 anchor.get_text(" ")
             )
             if candidate_name:
                 name = candidate_name
-        if not url:
-            candidate_url = _safe_url(base_url, anchor.get("href") or "")
-            if candidate_url:
-                url = candidate_url
-        if name and url:
-            break
+                break
     return name, url
 
 
@@ -283,12 +328,23 @@ def _parse_price(text: str) -> Decimal | None:
     return value
 
 
+def _extract_moq_digits(text: str) -> str | None:
+    """按显式起订量模式匹配文本中的数量数字串；未匹配返回 None。"""
+    for pattern in _MOQ_PATTERNS:
+        match = pattern.search(text or "")
+        if match is None:
+            continue
+        digits = match.group(1).split(".")[0].replace(",", "")
+        if digits.isdigit():
+            return digits
+    return None
+
+
 def _parse_moq(text: str) -> int | None:
     """从起订量文本提取正整数；优先匹配关键词后的数字，否则取首个数字。"""
     if not text:
         return None
-    match = _MOQ_PATTERN.search(text)
-    raw = match.group(1) if match is not None else None
+    raw = _extract_moq_digits(text)
     if raw is None:
         fallback = _NUMBER_PATTERN.search(text)
         raw = fallback.group(0) if fallback is not None else None
@@ -298,6 +354,15 @@ def _parse_moq(text: str) -> int | None:
     if not digits.isdigit():
         return None
     value = int(digits)
+    return value if value >= 1 else None
+
+
+def _parse_moq_from_card_text(text: str) -> int | None:
+    """从卡片整段文本仅按显式起订量表达识别 MOQ（不取任意首个数字，避免误用价格）。"""
+    raw = _extract_moq_digits(text)
+    if raw is None:
+        return None
+    value = int(raw)
     return value if value >= 1 else None
 
 
@@ -337,11 +402,17 @@ def _parse_card(
     name, url = _extract_name_and_url(card, config.search_url)
     if not name:
         return None
+    min_order_quantity = _parse_moq(_select_text(card, _MOQ_SELECTORS))
+    if min_order_quantity is None:
+        # 新版渲染卡片可能不提供 MOQ 专用节点，回退到整卡文本的显式起订量表达
+        min_order_quantity = _parse_moq_from_card_text(
+            _clean_text(card.get_text(" "))
+        )
     return SupplierItem(
         name=name,
         platform=platform,
         price=_parse_price(_select_price_text(card)),
-        min_order_quantity=_parse_moq(_select_text(card, _MOQ_SELECTORS)),
+        min_order_quantity=min_order_quantity,
         shop_rating=_parse_rating(_select_text(card, _RATING_SELECTORS)),
         revenue=_select_text(card, _REVENUE_SELECTORS),
         contact=_select_text(card, _CONTACT_SELECTORS),
