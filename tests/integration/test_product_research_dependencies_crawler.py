@@ -15,26 +15,33 @@ from contexts.product_research.infrastructure.fake_data_adapters import (
     FakeSupplierAdapter,
     FakeTrendAdapter,
 )
+from contexts.product_research.infrastructure.supplier_adapter import (
+    SupplierSearchAdapter,
+)
+from contexts.product_research.infrastructure.supplier_renderer import (
+    PlaywrightSupplierRenderer,
+)
 from contexts.product_research.interface.dependencies import (
     build_product_research_container,
 )
 from shared.infrastructure.config import Settings
 
 
-def _settings() -> Settings:
+def _settings(**overrides) -> Settings:
     """构造不读取本机 .env 的测试配置。"""
-    return Settings(
-        _env_file=None,
-        database_url="sqlite:///:memory:",
-        jwt_secret="unit-test-jwt-secret-0123456789abcdef",
-        llm_base_url="https://llm.example.local/v1",
-        llm_api_key="sk-test-secret-key",
-        llm_model="test-model",
-        crawler_timeout_seconds=7.0,
-        crawler_max_retries=3,
-        crawler_min_delay_seconds=0.5,
-        crawler_max_delay_seconds=1.5,
-    )
+    values = {
+        "database_url": "sqlite:///:memory:",
+        "jwt_secret": "unit-test-jwt-secret-0123456789abcdef",
+        "llm_base_url": "https://llm.example.local/v1",
+        "llm_api_key": "sk-test-secret-key",
+        "llm_model": "test-model",
+        "crawler_timeout_seconds": 7.0,
+        "crawler_max_retries": 3,
+        "crawler_min_delay_seconds": 0.5,
+        "crawler_max_delay_seconds": 1.5,
+    }
+    values.update(overrides)
+    return Settings(_env_file=None, **values)
 
 
 def test_container_wires_crawler_policy_and_browser_http_client():
@@ -91,3 +98,92 @@ def test_container_policy_shared_by_adapters_and_trends():
     finally:
         amazon._http.close()
         llm.close()
+
+
+def test_container_does_not_wire_renderer_by_default():
+    """默认关闭 1688 渲染开关：供应商适配器不装配渲染器，保持纯 HTTP 行为。"""
+    container = build_product_research_container(
+        _settings(),
+        None,  # type: ignore[arg-type]
+        amazon=object(),
+        trend=FakeTrendAdapter(),
+        category=FakeCategoryAdapter(),
+        review=FakeReviewAdapter(),
+        keyword=FakeKeywordAdapter(),
+    )
+
+    _, _, _, _, _, _, supplier = container._resolve_adapters()
+    try:
+        assert isinstance(supplier, SupplierSearchAdapter)
+        assert supplier._renderer is None
+    finally:
+        container._llm.close()
+        supplier._http.close()
+
+
+def test_container_wires_playwright_renderer_when_1688_render_enabled():
+    """开启 1688 渲染开关：按配置装配 playwright 渲染器并注入供应商适配器。"""
+    container = build_product_research_container(
+        _settings(
+            supplier_browser_render_enabled=True,
+            supplier_1688_cookie="sgcookie=secret-value; cookie2=abc",
+            supplier_render_timeout_seconds=12.0,
+            supplier_render_min_interval_seconds=5.0,
+        ),
+        None,  # type: ignore[arg-type]
+        amazon=object(),
+        trend=FakeTrendAdapter(),
+        category=FakeCategoryAdapter(),
+        review=FakeReviewAdapter(),
+        keyword=FakeKeywordAdapter(),
+    )
+
+    _, _, _, _, _, _, supplier = container._resolve_adapters()
+    try:
+        assert isinstance(supplier, SupplierSearchAdapter)
+        renderer = supplier._renderer
+        assert isinstance(renderer, PlaywrightSupplierRenderer)
+        assert renderer._cookies == [
+            {
+                "name": "sgcookie",
+                "value": "secret-value",
+                "domain": ".1688.com",
+                "path": "/",
+            },
+            {
+                "name": "cookie2",
+                "value": "abc",
+                "domain": ".1688.com",
+                "path": "/",
+            },
+        ]
+        assert renderer._timeout_seconds == 12.0
+        assert renderer._min_interval_seconds == 5.0
+        # 渲染器构造不启动浏览器、不导入 playwright、不触网
+        assert renderer._last_render_at is None
+    finally:
+        container._llm.close()
+        supplier._http.close()
+
+
+def test_container_renderer_without_cookie_returns_fallback_without_network():
+    """开启渲染但未配置 Cookie：1688 搜索直接返回明确降级，不启动浏览器、不发请求。"""
+    container = build_product_research_container(
+        _settings(supplier_browser_render_enabled=True, supplier_1688_cookie=""),
+        None,  # type: ignore[arg-type]
+        amazon=object(),
+        trend=FakeTrendAdapter(),
+        category=FakeCategoryAdapter(),
+        review=FakeReviewAdapter(),
+        keyword=FakeKeywordAdapter(),
+    )
+
+    _, _, _, _, _, _, supplier = container._resolve_adapters()
+    try:
+        result = supplier.search_suppliers("宠物饮水机")
+        assert result.available is False
+        assert "Cookie" in result.message
+        assert "浏览器渲染" in result.message
+    finally:
+        container._llm.close()
+        supplier._http.close()

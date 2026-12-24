@@ -1,9 +1,12 @@
 """1688/Alibaba 公开搜索页供应商适配器（基于合规 HTTP 客户端解析公开页面）。
 
-仅抓取 1688 与 Alibaba 的公开搜索页，遵守 robots.txt 与低频随机延迟，不绕过验证码、
+默认抓取 1688 与 Alibaba 的公开搜索页，遵守 robots.txt 与低频随机延迟，不绕过验证码、
 403/429/503；获取失败、页面未解析到供应商或筛选后无匹配时返回空结构
 （fallback + Low + 说明）。解析结果按目标价格区间与可接受的起订量上限过滤，
 并按价格升序输出；搜索结果为线索，不代表已通过资质或样品审核。
+
+当注入可选页面渲染器（方案 A，配置开关启用时由容器装配）时，1688 搜索页改为
+单次无头浏览器渲染后解析，不再发纯 HTTP 请求；Alibaba 仍走原纯 HTTP 路径。
 """
 
 from __future__ import annotations
@@ -34,6 +37,10 @@ from contexts.product_research.infrastructure.compliance_http import (
     ComplianceHttpClient,
     CrawlerError,
 )
+from contexts.product_research.infrastructure.supplier_renderer import (
+    SupplierPageRenderer,
+    SupplierRenderError,
+)
 
 # 价格、数字与起订量提取正则
 _PRICE_PATTERN = re.compile(r"\d[\d,]*(?:\.\d+)?")
@@ -55,6 +62,8 @@ class _PlatformConfig:
     currency: str
     card_selectors: tuple[str, ...]
     query_encoding: str = "utf-8"
+    # 配置了等待选择器的平台在注入渲染器时走无头浏览器渲染（当前仅 1688）
+    render_wait_selector: str | None = None
 
 
 _PLATFORM_CONFIGS: dict[SupplierPlatform, _PlatformConfig] = {
@@ -70,6 +79,7 @@ _PLATFORM_CONFIGS: dict[SupplierPlatform, _PlatformConfig] = {
             '[data-offer-grid-cell="true"]',
         ),
         query_encoding="gbk",
+        render_wait_selector='[data-offer-grid-cell="true"]',
     ),
     SupplierPlatform.ALIBABA: _PlatformConfig(
         search_url="https://www.alibaba.com/trade/search",
@@ -348,15 +358,19 @@ class SupplierSearchAdapter:
         http: ComplianceHttpClient,
         *,
         now: Callable[[], datetime] | None = None,
+        renderer: SupplierPageRenderer | None = None,
     ) -> None:
         """初始化适配器。
 
         Args:
             http: 合规 HTTP 客户端（含限速、robots 与重试策略）。
             now: 获取时间的时钟函数，默认 UTC 当前时间（测试可注入）。
+            renderer: 可选的页面渲染器；提供时 1688 搜索页改走单次浏览器渲染，
+                未提供或平台为 Alibaba 时保持纯 HTTP 抓取。
         """
         self._http = http
         self._now = now or _utc_now
+        self._renderer = renderer
 
     def search_suppliers(
         self,
@@ -404,15 +418,29 @@ class SupplierSearchAdapter:
                 f"产品名称无法按 {config.query_encoding.upper()} 编码"
             ) from exc
         url = f"{config.search_url}?{query_string}"
-        try:
-            html = self._http.fetch_text(url)
-        except CrawlerError as exc:
-            return self._fallback(
-                cleaned_name,
-                resolved_platform,
-                config,
-                f"{config.source_name} 获取失败：{exc}",
-            )
+        if self._renderer is not None and config.render_wait_selector is not None:
+            # 1688 启用无头浏览器渲染：单次导航、不重试、失败不回退到 HTTP
+            try:
+                html = self._renderer.render(
+                    url, wait_selector=config.render_wait_selector
+                )
+            except SupplierRenderError as exc:
+                return self._fallback(
+                    cleaned_name,
+                    resolved_platform,
+                    config,
+                    f"{config.source_name} 获取失败（浏览器渲染）：{exc}",
+                )
+        else:
+            try:
+                html = self._http.fetch_text(url)
+            except CrawlerError as exc:
+                return self._fallback(
+                    cleaned_name,
+                    resolved_platform,
+                    config,
+                    f"{config.source_name} 获取失败：{exc}",
+                )
 
         soup = BeautifulSoup(html, "html.parser")
         cards = _select_cards(soup, config.card_selectors)

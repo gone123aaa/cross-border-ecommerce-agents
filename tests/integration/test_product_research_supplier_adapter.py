@@ -23,6 +23,9 @@ from contexts.product_research.infrastructure.compliance_http import (
 from contexts.product_research.infrastructure.supplier_adapter import (
     SupplierSearchAdapter,
 )
+from contexts.product_research.infrastructure.supplier_renderer import (
+    SupplierRenderError,
+)
 
 NOW = datetime(2026, 12, 24, 14, 0, tzinfo=UTC)
 DEFAULT_ROBOTS = "User-agent: *\nAllow: /\n"
@@ -141,11 +144,32 @@ def _transport(recorder: _Recorder, handler) -> httpx.MockTransport:
     return httpx.MockTransport(wrapped)
 
 
+class _FakeRenderer:
+    """记录渲染调用的假渲染器；按预设返回 HTML 或抛异常。"""
+
+    def __init__(
+        self,
+        *,
+        html: str = "",
+        error: Exception | None = None,
+    ) -> None:
+        self._html = html
+        self._error = error
+        self.calls: list[dict] = []
+
+    def render(self, url: str, *, wait_selector: str | None = None) -> str:
+        self.calls.append({"url": url, "wait_selector": wait_selector})
+        if self._error is not None:
+            raise self._error
+        return self._html
+
+
 def _adapter(
     handler,
     *,
     policy: CrawlerPolicy = POLICY,
     recorder: _Recorder | None = None,
+    renderer: object | None = None,
 ) -> tuple[SupplierSearchAdapter, _Recorder]:
     """构造注入假睡眠与预设随机源的供应商适配器。"""
     recorder = recorder or _Recorder()
@@ -155,7 +179,9 @@ def _adapter(
         sleep=recorder.sleeps.append,
         rng=random.Random(7),
     )
-    return SupplierSearchAdapter(http, now=lambda: NOW), recorder
+    return SupplierSearchAdapter(
+        http, now=lambda: NOW, renderer=renderer
+    ), recorder
 
 
 def _robots_handler(
@@ -415,6 +441,127 @@ def test_supplier_adapter_parses_modern_1688_rendered_dom_cards() -> None:
         "http://detail.1688.com/offer/1071464947851.html?trace_log=normal"
     )
     assert result.fetched_at == NOW
+
+
+def test_supplier_adapter_uses_renderer_for_1688_without_http_requests() -> None:
+    """注入渲染器后 1688 走单次浏览器渲染，不发任何 HTTP 请求（含 robots）。"""
+    renderer = _FakeRenderer(html=HTML_1688_RENDERED)
+    adapter, recorder = _adapter(
+        _robots_handler(_page_handler(HTML_1688)), renderer=renderer
+    )
+
+    result = adapter.search_suppliers("宠物饮水机")
+
+    assert result.available is True
+    assert result.source is DataSource.LIVE
+    assert result.platform is SupplierPlatform.ALIBABA_1688
+    assert len(result.suppliers) == 1
+    assert result.suppliers[0].price == Decimal("12.50")
+    assert renderer.calls == [
+        {
+            "url": (
+                "https://s.1688.com/selloffer/offer_search.htm"
+                "?keywords=%B3%E8%CE%EF%D2%FB%CB%AE%BB%FA"
+            ),
+            "wait_selector": '[data-offer-grid-cell="true"]',
+        }
+    ]
+    assert recorder.requests == []
+
+
+def test_supplier_adapter_returns_fallback_when_renderer_fails_once() -> None:
+    """渲染失败时仅尝试一次并返回 fallback + 明确说明，不回退到 HTTP。"""
+    renderer = _FakeRenderer(
+        error=SupplierRenderError("1688 页面渲染失败：TimeoutError: timeout")
+    )
+    adapter, recorder = _adapter(
+        _robots_handler(_page_handler(HTML_1688)), renderer=renderer
+    )
+
+    result = adapter.search_suppliers("宠物饮水机")
+
+    assert result.available is False
+    assert result.source is DataSource.FALLBACK
+    assert result.confidence is Confidence.LOW
+    assert result.suppliers == ()
+    assert result.fetched_at == NOW
+    assert SOURCE_1688 in result.message
+    assert "获取失败（浏览器渲染）" in result.message
+    assert "TimeoutError" in result.message
+    assert len(renderer.calls) == 1
+    assert recorder.requests == []
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        (
+            '<html><head><link rel="preload" as="script" '
+            'href="https://g.alicdn.com/1688-search/offer_search/0.2.94/js/main.js" />'
+            "</head><body><div id=\"app\"></div></body></html>",
+            "前端渲染",
+        ),
+        (
+            '<script>window._config_ = {"action": "login", '
+            '"url": "https://login.1688.com/member/signin.htm"}</script>',
+            "要求登录或风控验证",
+        ),
+    ],
+)
+def test_supplier_adapter_renderer_output_detects_spa_shell_and_login_wall(
+    html: str, expected: str
+) -> None:
+    """渲染后的页面仍是壳页或登录墙时，返回对应的明确降级说明。"""
+    renderer = _FakeRenderer(html=html)
+    adapter, recorder = _adapter(
+        _robots_handler(_page_handler(HTML_1688)), renderer=renderer
+    )
+
+    result = adapter.search_suppliers("宠物饮水机")
+
+    assert result.available is False
+    assert result.source is DataSource.FALLBACK
+    assert result.confidence is Confidence.LOW
+    assert result.suppliers == ()
+    assert expected in result.message
+    assert "页面结构可能变化" not in result.message
+    assert len(renderer.calls) == 1
+    assert recorder.requests == []
+
+
+def test_supplier_adapter_renderer_does_not_affect_alibaba_http_path() -> None:
+    """注入渲染器只影响 1688；Alibaba 仍走原纯 HTTP 路径且不调用渲染器。"""
+    renderer = _FakeRenderer(html=HTML_1688_RENDERED)
+    adapter, recorder = _adapter(
+        _robots_handler(_page_handler(HTML_ALIBABA)), renderer=renderer
+    )
+
+    result = adapter.search_suppliers(
+        "pet water fountain", SupplierPlatform.ALIBABA
+    )
+
+    assert result.available is True
+    assert result.platform is SupplierPlatform.ALIBABA
+    assert [item.name for item in result.suppliers] == [
+        "Pet Fountain Quiet",
+        "Pet Water Fountain Stainless Steel",
+    ]
+    assert renderer.calls == []
+    assert len(_page_requests(recorder)) == 1
+
+
+def test_supplier_adapter_renderer_not_called_on_invalid_params() -> None:
+    """参数非法时在渲染前抛出 ValueError，不启动浏览器也不发请求。"""
+    renderer = _FakeRenderer(html=HTML_1688_RENDERED)
+    adapter, recorder = _adapter(
+        _robots_handler(_page_handler(HTML_1688)), renderer=renderer
+    )
+
+    with pytest.raises(ValueError):
+        adapter.search_suppliers("")
+
+    assert renderer.calls == []
+    assert recorder.requests == []
 
 
 def test_supplier_adapter_reports_spa_shell_requires_browser_rendering() -> None:

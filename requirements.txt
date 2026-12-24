@@ -23,3 +23,5 @@ import-linter>=2.0
 # 选品调研（第 20 轮用户批准新增）
 beautifulsoup4>=4.12,<5.0
 pytrends>=4.9,<5.0
+# 1688 无头浏览器渲染（方案 A 用户批准新增；驱动系统 Edge，不下载浏览器内核）
+playwright>=1.49,<2.0

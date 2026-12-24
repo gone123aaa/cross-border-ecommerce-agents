@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -55,6 +56,19 @@ class Settings(BaseSettings):
     research_default_currency: str = "USD"
     # 目标利润率（小数，0.25 表示 25%）。
     research_target_margin: float = 0.25
+
+    # 1688 无头浏览器渲染（方案 A）：默认关闭，关闭时供应商适配器保持纯 HTTP。
+    supplier_browser_render_enabled: bool = False
+    # 1688 登录 Cookie：仅由本地环境注入，别名兼容本地 .env 已有的 1688_cookie 键；
+    # 不参与 repr，避免进入日志或错误信息。
+    supplier_1688_cookie: str = Field(
+        default="",
+        repr=False,
+        validation_alias=AliasChoices("supplier_1688_cookie", "1688_cookie"),
+    )
+    # 单次页面渲染超时（秒）与同一进程两次渲染最小间隔（秒，防频繁请求）。
+    supplier_render_timeout_seconds: float = Field(default=30.0, gt=0)
+    supplier_render_min_interval_seconds: float = Field(default=60.0, ge=0)
 
     @property
     def cors_origin_list(self) -> list[str]:

@@ -45,6 +45,9 @@ from contexts.product_research.infrastructure.repositories import (
 from contexts.product_research.infrastructure.supplier_adapter import (
     SupplierSearchAdapter,
 )
+from contexts.product_research.infrastructure.supplier_renderer import (
+    PlaywrightSupplierRenderer,
+)
 from shared.common.exception.base import (
     BadRequestError,
     ForbiddenError,
@@ -196,7 +199,21 @@ class ProductResearchContainer:
                 if self._supplier_override is not None:
                     self._supplier = self._supplier_override
                 else:
-                    self._supplier = SupplierSearchAdapter(_shared_http())
+                    # 方案 A：开关开启时为 1688 装配无头浏览器渲染器（构造不启动浏览器）
+                    renderer = None
+                    if self._settings.supplier_browser_render_enabled:
+                        renderer = PlaywrightSupplierRenderer(
+                            cookie=self._settings.supplier_1688_cookie,
+                            timeout_seconds=(
+                                self._settings.supplier_render_timeout_seconds
+                            ),
+                            min_interval_seconds=(
+                                self._settings.supplier_render_min_interval_seconds
+                            ),
+                        )
+                    self._supplier = SupplierSearchAdapter(
+                        _shared_http(), renderer=renderer
+                    )
         return (
             self._llm,
             self._amazon,

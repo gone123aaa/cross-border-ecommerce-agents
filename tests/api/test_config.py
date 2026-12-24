@@ -1,5 +1,8 @@
 """Settings tests: explicit construction must not depend on the local .env."""
 
+import pytest
+from pydantic import ValidationError
+
 from shared.infrastructure.config import Settings
 
 
@@ -26,6 +29,11 @@ def test_settings_can_be_constructed_explicitly_without_env(monkeypatch) -> None
         "RESEARCH_DEFAULT_MARKETPLACE",
         "RESEARCH_DEFAULT_CURRENCY",
         "RESEARCH_TARGET_MARGIN",
+        "SUPPLIER_BROWSER_RENDER_ENABLED",
+        "SUPPLIER_1688_COOKIE",
+        "1688_COOKIE",
+        "SUPPLIER_RENDER_TIMEOUT_SECONDS",
+        "SUPPLIER_RENDER_MIN_INTERVAL_SECONDS",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -56,6 +64,11 @@ def test_settings_can_be_constructed_explicitly_without_env(monkeypatch) -> None
     assert cfg.research_default_marketplace == "US"
     assert cfg.research_default_currency == "USD"
     assert cfg.research_target_margin == 0.25
+    # 1688 无头浏览器渲染默认关闭、Cookie 默认空、超时 30 秒、最小间隔 60 秒。
+    assert cfg.supplier_browser_render_enabled is False
+    assert cfg.supplier_1688_cookie == ""
+    assert cfg.supplier_render_timeout_seconds == 30.0
+    assert cfg.supplier_render_min_interval_seconds == 60.0
 
 
 def test_erp_write_is_disabled_by_default() -> None:
@@ -114,3 +127,61 @@ def test_research_settings_can_be_overridden_by_env(monkeypatch) -> None:
     assert cfg.research_cache_ttl_hours == 3
     assert cfg.research_default_marketplace == "UK"
     assert cfg.research_target_margin == 0.3
+
+
+def test_supplier_browser_render_settings_can_be_overridden(monkeypatch) -> None:
+    """渲染开关/超时/间隔/Cookie 可通过环境变量显式覆盖；Cookie 不出现在 repr。"""
+    monkeypatch.delenv("1688_COOKIE", raising=False)
+    monkeypatch.setenv("SUPPLIER_BROWSER_RENDER_ENABLED", "true")
+    monkeypatch.setenv("SUPPLIER_RENDER_TIMEOUT_SECONDS", "45")
+    monkeypatch.setenv("SUPPLIER_RENDER_MIN_INTERVAL_SECONDS", "15")
+    monkeypatch.setenv("SUPPLIER_1688_COOKIE", "secret-cookie-value")
+
+    cfg = Settings(
+        _env_file=None,
+        database_url="sqlite:///:memory:",
+        jwt_secret="unit-test-jwt-secret",
+    )
+
+    assert cfg.supplier_browser_render_enabled is True
+    assert cfg.supplier_render_timeout_seconds == 45.0
+    assert cfg.supplier_render_min_interval_seconds == 15.0
+    assert cfg.supplier_1688_cookie == "secret-cookie-value"
+    assert "secret-cookie-value" not in repr(cfg)
+
+
+def test_supplier_cookie_accepts_legacy_env_alias(monkeypatch) -> None:
+    """兼容本地 .env 已有的 1688_cookie 键，不要求改名或写入仓库。"""
+    monkeypatch.delenv("SUPPLIER_1688_COOKIE", raising=False)
+    monkeypatch.setenv("1688_COOKIE", "legacy-cookie-value")
+
+    cfg = Settings(
+        _env_file=None,
+        database_url="sqlite:///:memory:",
+        jwt_secret="unit-test-jwt-secret",
+    )
+
+    assert cfg.supplier_1688_cookie == "legacy-cookie-value"
+    assert "legacy-cookie-value" not in repr(cfg)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("SUPPLIER_RENDER_TIMEOUT_SECONDS", "0"),
+        ("SUPPLIER_RENDER_TIMEOUT_SECONDS", "-1"),
+        ("SUPPLIER_RENDER_MIN_INTERVAL_SECONDS", "-0.1"),
+    ],
+)
+def test_supplier_render_settings_reject_invalid_values(
+    monkeypatch, key: str, value: str
+) -> None:
+    """渲染超时必须为正数、最小间隔不得为负数，非法值在配置构造时拒绝。"""
+    monkeypatch.setenv(key, value)
+
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            database_url="sqlite:///:memory:",
+            jwt_secret="unit-test-jwt-secret",
+        )
