@@ -3,19 +3,20 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { NAV_MODULES, buildMenuModules, resolveActiveMenu } from '../src/utils/navigation.js'
 
-// 测试用路由记录桩：与 router/index.js 的 name / meta.permission 对应
+// 测试用路由记录桩：与 router/index.js 的 name / meta.permission / meta.roles 对应
+const BUSINESS_ROLES = ['planner', 'buyer', 'viewer']
 const ROUTE_RECORDS = {
   Home: { meta: { title: '首页' } },
-  ProductResearch: { meta: { permission: 'read' } },
-  ProductResearchHistory: { meta: { permission: 'read' } },
-  ProductResearchRunDetail: { meta: { permission: 'read' } },
-  ControlPanel: { meta: { permission: 'read' } },
-  Dashboard: { meta: { permission: 'read' } },
-  Decision: { meta: { permission: 'read' } },
-  Drafts: { meta: { permission: 'read' } },
-  Approvals: { meta: { permission: 'read' } },
-  Orders: { meta: { permission: 'read' } },
-  Runs: { meta: { permission: 'read' } }
+  ProductResearch: { meta: { permission: 'read', roles: BUSINESS_ROLES } },
+  ProductResearchHistory: { meta: { permission: 'read', roles: BUSINESS_ROLES } },
+  ProductResearchRunDetail: { meta: { permission: 'read', roles: BUSINESS_ROLES } },
+  ControlPanel: { meta: { permission: 'read', roles: BUSINESS_ROLES } },
+  Dashboard: { meta: { permission: 'read', roles: BUSINESS_ROLES } },
+  Decision: { meta: { permission: 'read', roles: BUSINESS_ROLES } },
+  Drafts: { meta: { permission: 'read', roles: BUSINESS_ROLES } },
+  Approvals: { meta: { permission: 'read', roles: BUSINESS_ROLES } },
+  Orders: { meta: { permission: 'read', roles: BUSINESS_ROLES } },
+  Runs: { meta: { permission: 'read', roles: BUSINESS_ROLES } }
 }
 
 /**
@@ -111,6 +112,20 @@ test('buildMenuModules 按角色与路由权限构建三个启用模块和三个
       assert.equal(mod.disabled, true)
       assert.deepEqual(mod.items, [])
     }
+  }
+})
+
+test('finance 角色不显示选品调研与供应链计划菜单，仅保留首页与规划中模块', () => {
+  const menu = buildMenuModules(NAV_MODULES, 'finance', resolveRoute)
+  assert.deepEqual(
+    menu.map((mod) => mod.key),
+    ['general', 'profit', 'advertising', 'service']
+  )
+  assert.deepEqual(menu[0].items.map((item) => item.index), ['/home'])
+  for (const mod of menu.slice(1)) {
+    assert.equal(mod.planning, true)
+    assert.equal(mod.disabled, true)
+    assert.deepEqual(mod.items, [])
   }
 })
 

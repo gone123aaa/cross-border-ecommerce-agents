@@ -1,4 +1,4 @@
-"""初始化演示账号脚本：在已迁移的控制面库中幂等写入 planner / buyer / viewer。
+"""初始化演示账号脚本：在已迁移的控制面库中幂等写入 planner / buyer / viewer / finance。
 
 用法（仓库根目录）：
     .venv/Scripts/python.exe scripts/seed_demo_users.py --password <演示密码>
@@ -42,7 +42,9 @@ def main(argv: list[str] | None = None) -> int:
     Raises:
         SystemExit: 缺少密码或数据库尚未迁移时以非 0 退出。
     """
-    parser = argparse.ArgumentParser(description="写入演示账号（planner / buyer / viewer）")
+    parser = argparse.ArgumentParser(
+        description="写入演示账号（planner / buyer / viewer / finance）"
+    )
     parser.add_argument(
         "--password",
         default=os.environ.get("DEMO_USER_PASSWORD"),

@@ -10,7 +10,7 @@ import pytest
 from shared.infrastructure.security.token import decode_access_token
 from tests.api.api_support import TEST_JWT_SECRET, TEST_PASSWORD, ApiHarness, utc_now
 
-_DISPLAY_NAMES = {"planner": "计划员", "buyer": "采购员", "viewer": "查看者"}
+_DISPLAY_NAMES = {"planner": "计划员", "buyer": "采购员", "viewer": "查看者", "finance": "财务"}
 
 
 def _assert_401(resp) -> None:
@@ -23,9 +23,9 @@ def _assert_401(resp) -> None:
     assert body["traceId"]
 
 
-@pytest.mark.parametrize("username", ["planner", "buyer", "viewer"])
+@pytest.mark.parametrize("username", ["planner", "buyer", "viewer", "finance"])
 def test_login_returns_token_and_user_info(api: ApiHarness, username: str) -> None:
-    """三个演示角色均可登录，返回 Bearer 令牌、有效期与用户信息。"""
+    """四个演示角色均可登录，返回 Bearer 令牌、有效期与用户信息。"""
     resp = api.client.post(
         "/api/v1/auth/login", json={"username": username, "password": TEST_PASSWORD}
     )
@@ -103,7 +103,7 @@ def test_login_validation_error_returns_400(api: ApiHarness, payload: dict[str, 
     assert isinstance(errors, list) and errors
 
 
-@pytest.mark.parametrize("username", ["planner", "buyer", "viewer"])
+@pytest.mark.parametrize("username", ["planner", "buyer", "viewer", "finance"])
 def test_me_returns_current_user(api: ApiHarness, username: str) -> None:
     """携带登录令牌可读取当前用户信息，且不返回密码哈希。"""
     headers = api.login_headers(username)
@@ -195,7 +195,7 @@ def _post_switch(api: ApiHarness, headers: dict[str, str] | None, payload: dict)
     return api.client.post(_SWITCH_URL, json=payload, headers=headers)
 
 
-@pytest.mark.parametrize("target", ["planner", "buyer", "viewer"])
+@pytest.mark.parametrize("target", ["planner", "buyer", "viewer", "finance"])
 def test_planner_can_switch_identity_to_each_role(api: ApiHarness, target: str) -> None:
     """planner 可切换为任一演示身份，返回新令牌且 /me 还原为目标角色。"""
     resp = _post_switch(api, api.login_headers("planner"), {"role": target})
@@ -238,9 +238,9 @@ def test_switched_token_obeys_target_role_permissions(api: ApiHarness) -> None:
     assert denied.json()["code"] == 40300
 
 
-@pytest.mark.parametrize("caller", ["buyer", "viewer"])
+@pytest.mark.parametrize("caller", ["buyer", "viewer", "finance"])
 def test_non_admin_cannot_switch_identity(api: ApiHarness, caller: str) -> None:
-    """buyer / viewer 调用身份切换返回 403/40300。"""
+    """非管理员演示角色调用身份切换返回 403/40300。"""
     resp = _post_switch(api, api.login_headers(caller), {"role": "planner"})
 
     assert resp.status_code == 403, resp.text

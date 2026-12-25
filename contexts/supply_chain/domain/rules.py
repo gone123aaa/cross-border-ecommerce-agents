@@ -355,11 +355,12 @@ _WRITE_AUTONOMY_MATRIX: dict[AutonomyLevel, dict[RiskLevel, PolicyDecision]] = {
     },
 }
 
-# 角色 → 允许的操作集合（FR-036）。
+# 角色 → 允许的操作集合（FR-036）；finance 为利润与对账专属角色，供应链模块无权限。
 _ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
     Role.PLANNER: frozenset(Permission),
     Role.BUYER: frozenset({Permission.READ, Permission.RUN}),
     Role.VIEWER: frozenset({Permission.READ}),
+    Role.FINANCE: frozenset(),
 }
 
 

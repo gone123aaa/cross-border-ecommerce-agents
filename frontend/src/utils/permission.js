@@ -1,10 +1,13 @@
 /**
  * 角色权限矩阵、路由访问与菜单过滤纯函数（与后端 RBAC 保持一致）。
- * 角色：planner（全部权限）/ buyer（只读 + 运行）/ viewer（只读）。
+ * 角色：planner（全部权限）/ buyer（只读 + 运行）/ viewer（只读）/ finance（利润与对账专属）。
  */
 
 /** 角色列表（与后端 Role 枚举值一致）。 */
-export const ROLES = Object.freeze(['planner', 'buyer', 'viewer'])
+export const ROLES = Object.freeze(['planner', 'buyer', 'viewer', 'finance'])
+
+/** 已上线的选品调研与供应链模块共用的角色白名单。 */
+export const BUSINESS_ROLES = Object.freeze(['planner', 'buyer', 'viewer'])
 
 /** 操作权限常量（与后端 Permission 枚举值一致）。 */
 export const PERMISSIONS = Object.freeze({
@@ -15,21 +18,30 @@ export const PERMISSIONS = Object.freeze({
   REJECT: 'reject',
   ROLLBACK_POLICY: 'rollback_policy',
   CONFIGURE_AUTONOMY: 'configure_autonomy',
-  MANAGE_CACHE: 'manage_cache'
+  MANAGE_CACHE: 'manage_cache',
+  CONFIRM: 'confirm',
+  MANAGE_VERSIONS: 'manage_versions'
 })
 
 /** 角色权限矩阵：只读冻结，避免运行时被误改。 */
 export const ROLE_PERMISSIONS = Object.freeze({
   planner: Object.freeze(Object.values(PERMISSIONS)),
   buyer: Object.freeze([PERMISSIONS.READ, PERMISSIONS.RUN]),
-  viewer: Object.freeze([PERMISSIONS.READ])
+  viewer: Object.freeze([PERMISSIONS.READ]),
+  finance: Object.freeze([
+    PERMISSIONS.READ,
+    PERMISSIONS.RUN,
+    PERMISSIONS.CONFIRM,
+    PERMISSIONS.MANAGE_VERSIONS
+  ])
 })
 
 /** 角色中文显示名（顶栏与首页展示用）。 */
 export const ROLE_LABELS = Object.freeze({
   planner: '计划员',
   buyer: '采购员',
-  viewer: '查看者'
+  viewer: '查看者',
+  finance: '财务'
 })
 
 /** 权限中文显示名（首页权限说明与操作提示用）。 */
@@ -41,7 +53,9 @@ export const PERMISSION_LABELS = Object.freeze({
   [PERMISSIONS.REJECT]: '审批驳回',
   [PERMISSIONS.ROLLBACK_POLICY]: '回滚策略',
   [PERMISSIONS.CONFIGURE_AUTONOMY]: '配置自治档',
-  [PERMISSIONS.MANAGE_CACHE]: '管理调研缓存'
+  [PERMISSIONS.MANAGE_CACHE]: '管理调研缓存',
+  [PERMISSIONS.CONFIRM]: '财务确认',
+  [PERMISSIONS.MANAGE_VERSIONS]: '管理口径版本'
 })
 
 /**

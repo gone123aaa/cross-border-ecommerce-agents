@@ -70,11 +70,13 @@ _SINGLE_INTENT_STEP: dict[Intent, PipelineStep] = {
     Intent.SCORE: PipelineStep.SCORE,
 }
 
-# 选品调研 RBAC 映射（FR-017）：查看所有角色；运行 planner/buyer；缓存管理仅 planner。
+# 选品调研 RBAC 映射（FR-017）：查看所有角色；运行 planner/buyer；缓存管理仅 planner；
+# finance 为利润与对账专属角色，选品调研模块无权限。
 _ROLE_PERMISSIONS: dict[Role, set[Permission]] = {
     Role.PLANNER: {Permission.READ, Permission.RUN, Permission.MANAGE_CACHE},
     Role.BUYER: {Permission.READ, Permission.RUN},
     Role.VIEWER: {Permission.READ},
+    Role.FINANCE: set(),
 }
 
 

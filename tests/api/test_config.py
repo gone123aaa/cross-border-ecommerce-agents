@@ -226,3 +226,58 @@ def test_amazon_review_cookie_can_be_overridden_and_hidden(monkeypatch) -> None:
     assert cfg.amazon_review_cookie == "session-id=secret-session; x-main=secret-main"
     assert "secret-session" not in repr(cfg)
     assert "secret-main" not in repr(cfg)
+
+
+_PROFIT_DEFAULTS = {
+    "profit_query_timeout_seconds": 30.0,
+    "profit_bridge_default_days": 30,
+    "profit_bridge_max_days": 180,
+    "profit_reconciliation_max_days": 92,
+    "profit_max_skus": 20,
+    "profit_max_orders": 5000,
+}
+
+
+def test_profit_query_settings_defaults(monkeypatch) -> None:
+    """验证利润查询默认边界，以及按每页 100 条推得的页数上限。"""
+    for key in _PROFIT_DEFAULTS:
+        monkeypatch.delenv(key.upper(), raising=False)
+    cfg = Settings(_env_file=None, jwt_secret="unit-test-jwt-secret")
+
+    assert cfg.model_dump(include=set(_PROFIT_DEFAULTS)) == _PROFIT_DEFAULTS
+    assert cfg.profit_max_pages == 50
+
+
+def test_profit_query_settings_can_be_overridden(monkeypatch) -> None:
+    """验证六项环境变量配置，以及不足一页时的页数上取整。"""
+    overrides = dict(zip(_PROFIT_DEFAULTS, (15.5, 7, 60, 45, 5, 301), strict=True))
+    for key, value in overrides.items():
+        monkeypatch.setenv(key.upper(), str(value))
+    cfg = Settings(_env_file=None, jwt_secret="unit-test-jwt-secret")
+
+    assert cfg.model_dump(include=set(_PROFIT_DEFAULTS)) == overrides
+    assert cfg.profit_max_pages == 4
+
+
+@pytest.mark.parametrize("key", _PROFIT_DEFAULTS)
+def test_profit_query_settings_reject_nonpositive_limits(key: str) -> None:
+    """验证六项边界均拒绝零值，防止无效限制进入应用。"""
+    with pytest.raises(ValidationError, match=key):
+        Settings(_env_file=None, jwt_secret="unit-test-jwt-secret", **{key: 0})
+
+
+def test_profit_query_settings_reject_inconsistent_days_and_infinite_timeout() -> None:
+    """默认查询天数不得超过最大天数，超时必须有限。"""
+    with pytest.raises(ValidationError, match="profit_bridge_default_days"):
+        Settings(
+            _env_file=None,
+            jwt_secret="unit-test-jwt-secret",
+            profit_bridge_default_days=31,
+            profit_bridge_max_days=30,
+        )
+    with pytest.raises(ValidationError, match="profit_query_timeout_seconds"):
+        Settings(
+            _env_file=None,
+            jwt_secret="unit-test-jwt-secret",
+            profit_query_timeout_seconds=float("inf"),
+        )

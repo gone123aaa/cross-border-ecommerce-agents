@@ -186,11 +186,12 @@ class Permission(StrEnum):
 
 
 class Role(StrEnum):
-    """平台角色（与现有 RBAC 角色字符串一致）。"""
+    """平台角色（与现有 RBAC 角色字符串一致；finance 为利润与对账专属角色）。"""
 
     PLANNER = "planner"
     BUYER = "buyer"
     VIEWER = "viewer"
+    FINANCE = "finance"
 
 
 # 业务默认值（FR-015 / FR-016 / FR-018）。

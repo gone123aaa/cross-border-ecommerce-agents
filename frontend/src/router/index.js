@@ -7,7 +7,7 @@ import 'nprogress/nprogress.css'
 import { ElMessage } from 'element-plus'
 import { useUserStore } from '@/stores/user'
 import { getToken } from '@/utils/auth'
-import { PERMISSIONS, canAccessRoute } from '@/utils/permission'
+import { BUSINESS_ROLES, PERMISSIONS, canAccessRoute } from '@/utils/permission'
 
 NProgress.configure({ showSpinner: false })
 
@@ -42,13 +42,23 @@ const routes = [
         path: '/product-research',
         name: 'ProductResearch',
         component: () => import('@/views/product-research/index.vue'),
-        meta: { title: '选品调研发起', requiresAuth: true, permission: PERMISSIONS.READ }
+        meta: {
+          title: '选品调研发起',
+          requiresAuth: true,
+          permission: PERMISSIONS.READ,
+          roles: BUSINESS_ROLES
+        }
       },
       {
         path: '/product-research/history',
         name: 'ProductResearchHistory',
         component: () => import('@/views/product-research/History.vue'),
-        meta: { title: '选品调研历史', requiresAuth: true, permission: PERMISSIONS.READ }
+        meta: {
+          title: '选品调研历史',
+          requiresAuth: true,
+          permission: PERMISSIONS.READ,
+          roles: BUSINESS_ROLES
+        }
       },
       {
         path: '/product-research/runs/:runId',
@@ -58,6 +68,7 @@ const routes = [
           title: '选品调研结果',
           requiresAuth: true,
           permission: PERMISSIONS.READ,
+          roles: BUSINESS_ROLES,
           hidden: true
         }
       },
@@ -65,43 +76,78 @@ const routes = [
         path: '/control-panel',
         name: 'ControlPanel',
         component: () => import('@/views/control-panel/index.vue'),
-        meta: { title: '控制面板', requiresAuth: true, permission: PERMISSIONS.READ }
+        meta: {
+          title: '控制面板',
+          requiresAuth: true,
+          permission: PERMISSIONS.READ,
+          roles: BUSINESS_ROLES
+        }
       },
       {
         path: '/dashboard',
         name: 'Dashboard',
         component: () => import('@/views/dashboard/index.vue'),
-        meta: { title: '供应链计划看板', requiresAuth: true, permission: PERMISSIONS.READ }
+        meta: {
+          title: '供应链计划看板',
+          requiresAuth: true,
+          permission: PERMISSIONS.READ,
+          roles: BUSINESS_ROLES
+        }
       },
       {
         path: '/decision',
         name: 'Decision',
         component: () => import('@/views/decision/index.vue'),
-        meta: { title: '演示 SKU 决策结果', requiresAuth: true, permission: PERMISSIONS.READ }
+        meta: {
+          title: '演示 SKU 决策结果',
+          requiresAuth: true,
+          permission: PERMISSIONS.READ,
+          roles: BUSINESS_ROLES
+        }
       },
       {
         path: '/drafts',
         name: 'Drafts',
         component: () => import('@/views/drafts/index.vue'),
-        meta: { title: '补货建议与草稿', requiresAuth: true, permission: PERMISSIONS.READ }
+        meta: {
+          title: '补货建议与草稿',
+          requiresAuth: true,
+          permission: PERMISSIONS.READ,
+          roles: BUSINESS_ROLES
+        }
       },
       {
         path: '/approvals',
         name: 'Approvals',
         component: () => import('@/views/approvals/index.vue'),
-        meta: { title: '审批中心', requiresAuth: true, permission: PERMISSIONS.READ }
+        meta: {
+          title: '审批中心',
+          requiresAuth: true,
+          permission: PERMISSIONS.READ,
+          roles: BUSINESS_ROLES
+        }
       },
       {
         path: '/orders',
         name: 'Orders',
         component: () => import('@/views/orders/index.vue'),
-        meta: { title: '采购订单与审计', requiresAuth: true, permission: PERMISSIONS.READ }
+        meta: {
+          title: '采购订单与审计',
+          requiresAuth: true,
+          permission: PERMISSIONS.READ,
+          roles: BUSINESS_ROLES
+        }
       },
       {
         path: '/runs',
         name: 'Runs',
         component: () => import('@/views/runs/index.vue'),
-        meta: { title: '运行记录与检查点', requiresAuth: true, permission: PERMISSIONS.READ }
+        meta: {
+          title: '运行记录与检查点',
+          requiresAuth: true,
+          permission: PERMISSIONS.READ,
+          roles: BUSINESS_ROLES
+        }
       }
     ]
   },

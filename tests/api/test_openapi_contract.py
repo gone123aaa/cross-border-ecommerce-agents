@@ -38,6 +38,12 @@ FROZEN_ROUTES = {
     ("get", "/api/v1/product-research/runs/{runId}"),
     ("delete", "/api/v1/product-research/cache"),
     ("get", "/api/v1/product-research/cache/stats"),
+    ("post", "/api/v1/profit-recon/analyses"),
+    ("get", "/api/v1/profit-recon/analyses"),
+    ("get", "/api/v1/profit-recon/analyses/{analysisId}"),
+    ("post", "/api/v1/profit-recon/analyses/{analysisId}/explain"),
+    ("post", "/api/v1/profit-recon/analyses/{analysisId}/confirm"),
+    ("post", "/api/v1/profit-recon/analyses/{analysisId}/refresh"),
 }
 
 _HTTP_METHODS = {"get", "post", "put", "patch", "delete"}

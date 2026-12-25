@@ -57,8 +57,9 @@
       <el-empty v-else description="当前角色暂无可访问的业务入口" :image-size="72" />
     </section>
 
-    <!-- 供应链概览：数据来自 GET /supply-chain/dashboard/overview -->
+    <!-- 供应链概览：仅对具备供应链读取权限的角色展示 -->
     <section
+      v-if="canReadSupplyChain"
       v-loading="loading"
       element-loading-text="正在加载概览..."
       class="home-section overview-section"
@@ -206,7 +207,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useUserStore } from '@/stores/user'
 import { fetchDashboardOverview } from '@/api/supplyChain'
 import StatusTag from '@/components/StatusTag.vue'
-import { PERMISSION_LABELS } from '@/utils/permission'
+import { BUSINESS_ROLES, PERMISSIONS, PERMISSION_LABELS, canAccessRoute } from '@/utils/permission'
 import {
   buildApprovalRouteRows,
   buildHomeMetrics,
@@ -233,7 +234,8 @@ const ROUTE_COLORS = {
 const ROLE_DESCRIPTIONS = {
   planner: '计划员拥有全部权限：可查看数据、运行补货决策、恢复运行、审批通过/驳回，并调整审批策略与自治档位。',
   buyer: '采购员可查看数据、运行补货决策并生成采购订单草稿；不可审批、恢复运行或修改策略。',
-  viewer: '查看者仅可查看各页面数据，不可运行决策或执行任何写操作。'
+  viewer: '查看者仅可查看各页面数据，不可运行决策或执行任何写操作。',
+  finance: '财务可访问利润与对账模块：查看利润桥与结算对账、发起分析、生成解释、财务确认与口径版本管理；不可访问其他业务模块。'
 }
 
 const overview = ref(null)
@@ -245,6 +247,9 @@ const roleDescription = computed(
 )
 const permissions = computed(() => store.permissions)
 const shortcuts = computed(() => buildHomeShortcuts(store.role))
+const canReadSupplyChain = computed(() =>
+  canAccessRoute(store.role, { roles: BUSINESS_ROLES, permission: PERMISSIONS.READ })
+)
 const metrics = computed(() => buildHomeMetrics(overview.value))
 const routeData = computed(() => buildApprovalRouteRows(overview.value))
 const runRows = computed(() => buildHomeRunRows(overview.value?.recentRuns))
@@ -260,12 +265,12 @@ function routeColor(tagType) {
 }
 
 /**
- * 加载看板概览：静默请求（错误由页面内联展示并支持重试），失败时保留已有数据。
+ * 有供应链读取权限时静默加载看板概览，失败时保留已有数据并显示重试入口。
  *
  * @returns {Promise<void>} 无返回值
  */
 async function loadOverview() {
-  if (loading.value) return
+  if (!canReadSupplyChain.value || loading.value) return
   loading.value = true
   errorMessage.value = ''
   try {

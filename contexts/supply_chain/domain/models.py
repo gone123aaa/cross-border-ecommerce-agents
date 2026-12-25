@@ -63,11 +63,12 @@ class PolicyDecision(StrEnum):
 
 
 class Role(StrEnum):
-    """RBAC 角色。"""
+    """RBAC 角色（finance 为利润与对账专属角色，供应链模块无权限）。"""
 
     PLANNER = "planner"
     BUYER = "buyer"
     VIEWER = "viewer"
+    FINANCE = "finance"
 
 
 class Permission(StrEnum):

@@ -26,7 +26,7 @@ class SwitchIdentityRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    role: Literal["planner", "buyer", "viewer"]
+    role: Literal["planner", "buyer", "viewer", "finance"]
 
 
 def _token_payload(result: LoginResult) -> dict[str, Any]:

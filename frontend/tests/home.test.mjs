@@ -158,6 +158,7 @@ test('buildHomeShortcuts 返回完整的八个业务页面入口并按权限过�
     assert.ok(item.title.trim().length > 0)
     assert.ok(item.description.trim().length > 0)
     assert.equal(item.permission, 'read')
+    assert.deepEqual([...item.roles], ['planner', 'buyer', 'viewer'])
   }
 
   for (const role of ['planner', 'buyer', 'viewer']) {
@@ -168,6 +169,8 @@ test('buildHomeShortcuts 返回完整的八个业务页面入口并按权限过�
     assert.equal(shortcuts[2].title, '供应链计划看板')
     assert.notEqual(shortcuts[0], HOME_SHORTCUTS[0], '返回副本，避免修改冻结源')
   }
+  // finance 为利润与对账专属角色：在利润页面接入前不展示其他模块快捷入口
+  assert.deepEqual(buildHomeShortcuts('finance'), [])
   assert.deepEqual(buildHomeShortcuts('unknown-role'), [])
   assert.deepEqual(buildHomeShortcuts(null), [])
 })

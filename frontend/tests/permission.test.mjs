@@ -13,8 +13,8 @@ import {
   hasPermission
 } from '../src/utils/permission.js'
 
-test('角色矩阵与后端 RBAC 一致：planner 全部、buyer 只读+运行、viewer 只读', () => {
-  assert.deepEqual([...ROLES], ['planner', 'buyer', 'viewer'])
+test('角色矩阵与后端 RBAC 一致：planner 全部、buyer 只读+运行、viewer 只读、finance 利润专属', () => {
+  assert.deepEqual([...ROLES], ['planner', 'buyer', 'viewer', 'finance'])
   assert.deepEqual(
     [...getPermissions('planner')].sort(),
     Object.values(PERMISSIONS).sort()
@@ -24,10 +24,23 @@ test('角色矩阵与后端 RBAC 一致：planner 全部、buyer 只读+运行�
     [PERMISSIONS.READ, PERMISSIONS.RUN].sort()
   )
   assert.deepEqual(getPermissions('viewer'), [PERMISSIONS.READ])
+  assert.deepEqual(
+    [...getPermissions('finance')].sort(),
+    [PERMISSIONS.READ, PERMISSIONS.RUN, PERMISSIONS.CONFIRM, PERMISSIONS.MANAGE_VERSIONS].sort()
+  )
   assert.equal(PERMISSIONS.ROLLBACK_POLICY, 'rollback_policy')
   assert.equal(PERMISSIONS.CONFIGURE_AUTONOMY, 'configure_autonomy')
   assert.equal(PERMISSIONS.MANAGE_CACHE, 'manage_cache')
+  assert.equal(PERMISSIONS.CONFIRM, 'confirm')
+  assert.equal(PERMISSIONS.MANAGE_VERSIONS, 'manage_versions')
   assert.equal(hasPermission('planner', PERMISSIONS.MANAGE_CACHE), true)
+  assert.equal(hasPermission('buyer', PERMISSIONS.CONFIRM), false)
+  assert.equal(hasPermission('buyer', PERMISSIONS.MANAGE_VERSIONS), false)
+  assert.equal(hasPermission('viewer', PERMISSIONS.CONFIRM), false)
+  assert.equal(hasPermission('finance', PERMISSIONS.CONFIRM), true)
+  assert.equal(hasPermission('finance', PERMISSIONS.MANAGE_VERSIONS), true)
+  assert.equal(PERMISSION_LABELS[PERMISSIONS.CONFIRM], '财务确认')
+  assert.equal(PERMISSION_LABELS[PERMISSIONS.MANAGE_VERSIONS], '管理口径版本')
   assert.equal(hasPermission('buyer', PERMISSIONS.MANAGE_CACHE), false)
   assert.equal(hasPermission('viewer', PERMISSIONS.MANAGE_CACHE), false)
   assert.equal(PERMISSION_LABELS[PERMISSIONS.MANAGE_CACHE], '管理调研缓存')
@@ -70,6 +83,7 @@ test('权限矩阵只读，getPermissions 返回副本', () => {
   assert.equal(ROLE_LABELS.planner, '计划员')
   assert.equal(ROLE_LABELS.buyer, '采购员')
   assert.equal(ROLE_LABELS.viewer, '查看者')
+  assert.equal(ROLE_LABELS.finance, '财务')
 })
 
 test('PERMISSION_LABELS 覆盖全部权限并提供中文展示名', () => {
@@ -100,6 +114,15 @@ test('canAccessRoute 支持无限制、角色白名单与权限要求', () => {
   )
   assert.equal(canAccessRoute('buyer', { roles: ['planner'] }), false)
   assert.equal(canAccessRoute('planner', { roles: ['planner', 'buyer'] }), true)
+  // finance 仅有利润模块权限：带现有业务模块角色白名单的路由一律拒绝
+  assert.equal(canAccessRoute('finance', { permission: PERMISSIONS.READ }), true)
+  assert.equal(
+    canAccessRoute('finance', {
+      roles: ['planner', 'buyer', 'viewer'],
+      permission: PERMISSIONS.READ
+    }),
+    false
+  )
   // roles 与 permission 同时存在时需同时满足
   assert.equal(
     canAccessRoute('buyer', { roles: ['planner', 'buyer'], permission: PERMISSIONS.APPROVE }),

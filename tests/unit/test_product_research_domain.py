@@ -453,3 +453,8 @@ def test_rbac_mapping_for_product_research() -> None:
     assert check_permission(Role.BUYER, Permission.MANAGE_CACHE) is False
     with pytest.raises(PermissionError):
         ensure_permission(Role.BUYER, Permission.MANAGE_CACHE)
+    # finance：利润与对账专属角色，选品调研模块无任何权限
+    for permission in Permission:
+        assert check_permission(Role.FINANCE, permission) is False
+        with pytest.raises(PermissionError):
+            ensure_permission(Role.FINANCE, permission)

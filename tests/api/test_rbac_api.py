@@ -675,3 +675,24 @@ class TestPolicyRollback:
         assert by_version["v1"]["active"] is True
         assert by_version["v2"]["active"] is False
         assert by_version["v2"]["autonomyLevel"] == "semi_auto"
+
+
+def test_finance_role_cannot_access_supply_chain_or_product_research(
+    api: ApiHarness,
+) -> None:
+    """finance 为利润与对账专属角色：可登录读取 /me，但访问供应链/选品调研接口返回 403。"""
+    headers = api.login_headers("finance")
+
+    me = api.client.get("/api/v1/auth/me", headers=headers)
+    assert me.status_code == 200, me.text
+    assert me.json()["data"]["role"] == "finance"
+    assert me.json()["data"]["displayName"] == "财务"
+
+    for path in (
+        f"{BASE}/runs",
+        f"{BASE}/policy-versions",
+        "/api/v1/product-research/runs",
+    ):
+        resp = api.client.get(path, headers=headers)
+        assert resp.status_code == 403, f"{path}: {resp.text}"
+        assert resp.json()["code"] == 40300

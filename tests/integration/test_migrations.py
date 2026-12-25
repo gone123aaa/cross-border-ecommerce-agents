@@ -1,6 +1,7 @@
 """控制面数据库迁移测试：临时 SQLite 下验证 Alembic 升降级、建表与默认策略种子。"""
 
 import json
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,7 @@ EXPECTED_TABLES = {
     "idempotency_keys",
     "research_runs",
     "research_results",
+    "profit_analyses",
 }
 
 
@@ -193,3 +195,82 @@ def test_research_results_unique_per_run_step(tmp_path: Path) -> None:
         engine.dispose()
 
     assert {"run_id", "step"} in unique_sets or {"run_id", "step"} in indexes
+
+
+def test_profit_migration_preserves_existing_tables_and_supports_snapshot_versions(
+    tmp_path: Path,
+) -> None:
+    """验证快照字段、索引、父版本引用，以及升级和降级对旧数据的影响。"""
+    url = _db_url(tmp_path)
+    cfg = _alembic_config(url)
+    command.upgrade(cfg, "0002_research_tables")
+
+    engine = create_db_engine(url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE policy_versions SET is_active = 0 WHERE version = 'v1'"))
+        command.upgrade(cfg, "head")
+        inspector = inspect(engine)
+        assert set(inspector.get_table_names()) == EXPECTED_TABLES | {"alembic_version"}
+        assert inspector.get_pk_constraint("profit_analyses")["constrained_columns"] == ["id"]
+        assert {
+            fk["referred_table"]: (fk["constrained_columns"], fk["referred_columns"])
+            for fk in inspector.get_foreign_keys("profit_analyses")
+        } == {"profit_analyses": (["parent_id"], ["id"])}
+        assert {
+            tuple(index["column_names"]) for index in inspector.get_indexes("profit_analyses")
+        } == {("analysis_type", "business_date"), ("created_by",)}
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
+                "0003_profit_recon"
+            )
+            assert conn.execute(text("SELECT is_active FROM policy_versions")).scalar_one() == 0
+
+        from shared.infrastructure.db.models.profit_recon import ProfitAnalysisModel
+
+        fields = {
+            "analysis_type": "profit_bridge",
+            "caliber_version": "real-v1",
+            "business_date": date(2026, 12, 1),
+            "as_of_date": date(2026, 12, 25),
+            "params_json": '{"sku":"TEST-SKU"}',
+            "created_by": "finance",
+        }
+        session_factory = create_session_factory(engine)
+        with session_factory.begin() as session:
+            session.add(
+                ProfitAnalysisModel(id="original", result_json='{"profit":"100.00"}', **fields)
+            )
+        with session_factory.begin() as session:
+            session.add(
+                ProfitAnalysisModel(
+                    id="refresh",
+                    parent_id="original",
+                    version_no=2,
+                    result_json='{"profit":"90.00"}',
+                    **fields,
+                )
+            )
+        with session_factory() as session:
+            original = session.get(ProfitAnalysisModel, "original")
+            refresh = session.get(ProfitAnalysisModel, "refresh")
+            assert original is not None and refresh is not None
+            assert (
+                original.parent_id,
+                original.version_no,
+                refresh.parent_id,
+                refresh.version_no,
+            ) == (None, 1, "original", 2)
+            assert original.created_at is not None
+            assert original.params_json == fields["params_json"]
+            assert original.result_json == '{"profit":"100.00"}'
+            assert refresh.result_json == '{"profit":"90.00"}'
+
+        command.downgrade(cfg, "0002_research_tables")
+        assert set(inspect(engine).get_table_names()) == EXPECTED_TABLES - {"profit_analyses"} | {
+            "alembic_version"
+        }
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT is_active FROM policy_versions")).scalar_one() == 0
+    finally:
+        engine.dispose()

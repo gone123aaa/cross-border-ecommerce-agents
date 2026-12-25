@@ -118,6 +118,13 @@ def test_required_approvers_by_decision(autonomy, risk, approvers):
         (Role.PLANNER, Permission.APPROVE, True),
         (Role.PLANNER, Permission.REJECT, True),
         (Role.PLANNER, Permission.ROLLBACK_POLICY, True),
+        # finance：利润与对账专属角色，供应链模块无任何权限
+        (Role.FINANCE, Permission.READ, False),
+        (Role.FINANCE, Permission.RUN, False),
+        (Role.FINANCE, Permission.RESUME, False),
+        (Role.FINANCE, Permission.APPROVE, False),
+        (Role.FINANCE, Permission.REJECT, False),
+        (Role.FINANCE, Permission.ROLLBACK_POLICY, False),
     ],
 )
 def test_rbac_permission_matrix(role, permission, allowed):

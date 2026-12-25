@@ -55,7 +55,7 @@ class LoginResult:
 
 # 演示身份切换允许的目标角色（与领域 Role 一致；管理员固定为 planner）。
 ADMIN_ROLE = "planner"
-SWITCHABLE_ROLES: tuple[str, ...] = ("planner", "buyer", "viewer")
+SWITCHABLE_ROLES: tuple[str, ...] = ("planner", "buyer", "viewer", "finance")
 
 
 class AuthService:
@@ -125,7 +125,7 @@ class AuthService:
 
         Args:
             operator: 当前已认证用户（角色取自账号表）。
-            role: 目标演示角色（planner / buyer / viewer）。
+            role: 目标演示角色（planner / buyer / viewer / finance）。
 
         Returns:
             目标账号的登录结果（令牌、有效秒数与用户信息）。

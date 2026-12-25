@@ -1,4 +1,4 @@
-"""演示账号种子数据：幂等写入 planner / buyer / viewer 三个账号（密码 bcrypt 哈希入库）。
+"""演示账号种子数据：幂等写入 planner / buyer / viewer / finance 四个账号（密码 bcrypt 哈希入库）。
 
 默认演示密码不写入仓库代码，由初始化脚本参数或本地环境变量显式传入。
 """
@@ -17,11 +17,12 @@ DEMO_ACCOUNTS: tuple[tuple[str, str, str], ...] = (
     ("planner", "planner", "计划员"),
     ("buyer", "buyer", "采购员"),
     ("viewer", "viewer", "查看者"),
+    ("finance", "finance", "财务"),
 )
 
 
 def seed_demo_users(session: Session, password: str) -> list[str]:
-    """幂等写入 3 个演示账号，已存在的用户名跳过且不修改已有密码。
+    """幂等写入 4 个演示账号，已存在的用户名跳过且不修改已有密码。
 
     Args:
         session: SQLAlchemy 会话。

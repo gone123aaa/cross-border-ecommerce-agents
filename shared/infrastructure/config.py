@@ -1,8 +1,9 @@
 """应用配置：通过环境变量或本地 .env 注入，敏感值不写入代码与日志。"""
 
 from functools import lru_cache
+from typing import Self
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -75,6 +76,33 @@ class Settings(BaseSettings):
     # 单次页面渲染超时（秒）与同一进程两次渲染最小间隔（秒，防频繁请求）。
     supplier_render_timeout_seconds: float = Field(default=30.0, gt=0)
     supplier_render_min_interval_seconds: float = Field(default=60.0, ge=0)
+
+    # 利润与对账的实时查询限制，适配器与接口层在后续阶段接入。
+    profit_query_timeout_seconds: float = Field(default=30.0, gt=0, allow_inf_nan=False)
+    profit_bridge_default_days: int = Field(default=30, gt=0)
+    profit_bridge_max_days: int = Field(default=180, gt=0)
+    profit_reconciliation_max_days: int = Field(default=92, gt=0)
+    profit_max_skus: int = Field(default=20, gt=0)
+    profit_max_orders: int = Field(default=5000, gt=0)
+
+    @model_validator(mode="after")
+    def validate_profit_date_limits(self) -> Self:
+        """校验利润桥的默认日期跨度。
+
+        Returns:
+            已通过校验的配置。
+
+        Raises:
+            ValueError: 默认日期跨度超过最大日期跨度。
+        """
+        if self.profit_bridge_default_days > self.profit_bridge_max_days:
+            raise ValueError("profit_bridge_default_days cannot exceed profit_bridge_max_days")
+        return self
+
+    @property
+    def profit_max_pages(self) -> int:
+        """按 ERP 每页 100 条计算最大翻页数，最后一页不足 100 条时向上取整。"""
+        return (self.profit_max_orders + 99) // 100
 
     @property
     def cors_origin_list(self) -> list[str]:

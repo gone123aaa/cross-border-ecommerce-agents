@@ -45,21 +45,23 @@ def session_factory(db_url: str) -> Iterator[sessionmaker[Session]]:
         engine.dispose()
 
 
-def test_seed_demo_users_creates_three_accounts_with_hashed_passwords(
+def test_seed_demo_users_creates_four_accounts_with_hashed_passwords(
     session_factory: sessionmaker[Session],
 ) -> None:
     with session_factory() as session:
         created = seed_demo_users(session, TEST_PASSWORD)
 
-    assert created == ["planner", "buyer", "viewer"]
+    assert created == ["planner", "buyer", "viewer", "finance"]
     with session_factory() as session:
         repo = SqlUserRepository(session)
         users = {user.username: user for user in repo.list()}
 
-    assert set(users) == {"planner", "buyer", "viewer"}
+    assert set(users) == {"planner", "buyer", "viewer", "finance"}
     assert users["planner"].role is Role.PLANNER
     assert users["buyer"].role is Role.BUYER
     assert users["viewer"].role is Role.VIEWER
+    assert users["finance"].role is Role.FINANCE
+    assert users["finance"].display_name == "财务"
     for user in users.values():
         assert user.password_hash != TEST_PASSWORD
         assert verify_password(TEST_PASSWORD, user.password_hash) is True
@@ -104,7 +106,7 @@ def test_seed_demo_users_only_fills_missing_accounts(
         )
     with session_factory() as session:
         created = seed_demo_users(session, TEST_PASSWORD)
-    assert created == ["planner", "viewer"]
+    assert created == ["planner", "viewer", "finance"]
     with session_factory() as session:
         repo = SqlUserRepository(session)
         assert repo.get_by_username("buyer").password_hash == "existing-hash"  # type: ignore[union-attr]
@@ -128,7 +130,7 @@ def test_seed_cli_script_writes_accounts(db_url: str) -> None:
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert "3" in result.stdout
+    assert "created 4 accounts: planner, buyer, viewer, finance" in result.stdout
     assert TEST_PASSWORD not in result.stdout
     assert TEST_PASSWORD not in result.stderr
 
@@ -138,7 +140,7 @@ def test_seed_cli_script_writes_accounts(db_url: str) -> None:
             users = SqlUserRepository(session).list()
     finally:
         engine.dispose()
-    assert [u.username for u in users] == ["planner", "buyer", "viewer"]
+    assert [u.username for u in users] == ["planner", "buyer", "viewer", "finance"]
 
     second = subprocess.run(
         [
@@ -173,4 +175,5 @@ def test_demo_accounts_roles_match_expected() -> None:
         ("planner", "planner"),
         ("buyer", "buyer"),
         ("viewer", "viewer"),
+        ("finance", "finance"),
     ]

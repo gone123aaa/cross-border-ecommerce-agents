@@ -46,7 +46,7 @@ class UserAccountRepository:
         """按角色返回一个演示账号（存在多个同角色账号时取最早创建的），不存在返回 None。
 
         Args:
-            role: 角色字符串（planner / buyer / viewer）。
+            role: 角色字符串（planner / buyer / viewer / finance）。
 
         Returns:
             账号只读视图或 None。
