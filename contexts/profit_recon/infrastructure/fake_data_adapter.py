@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from datetime import date
 from typing import Any
 
+from contexts.profit_recon.domain.evidence import SalesReturn
 from contexts.profit_recon.domain.models import (
     AccountingPeriod,
     AccountReceivable,
@@ -35,6 +36,7 @@ class FakeProfitErpAdapter:
         payables: list[dict[str, Any]] | None = None,
         ad_traffic: list[dict[str, Any]] | None = None,
         sales_returns: list[dict[str, Any]] | None = None,
+        return_evidence: list[SalesReturn] | None = None,
     ) -> None:
         self.orders = list(orders or [])
         self.receivables = list(receivables or [])
@@ -45,12 +47,19 @@ class FakeProfitErpAdapter:
         self.payables = list(payables or [])
         self.ad_traffic = list(ad_traffic or [])
         self.sales_returns = list(sales_returns or [])
+        self.return_evidence = list(return_evidence or [])
         self.calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
 
     def fetch_sales_orders(self, skus, start: date, end: date) -> list[SalesOrder]:
-        """返回日期区间内的预置订单。"""
+        """返回日期区间内的预置订单；订单带 SKU 时按 SKU 过滤。"""
         self.calls.append(("fetch_sales_orders", (tuple(skus), start, end), {}))
-        return [order for order in self.orders if start <= order.order_date <= end]
+        wanted = set(skus)
+        return [
+            order
+            for order in self.orders
+            if start <= order.order_date <= end
+            and (order.sku is None or order.sku in wanted)
+        ]
 
     def fetch_receivables(
         self, period: AccountingPeriod, order_sn: str | None = None
@@ -95,3 +104,8 @@ class FakeProfitErpAdapter:
         """返回预置退货单。"""
         self.calls.append(("fetch_sales_returns", (), dict(filters)))
         return list(self.sales_returns)
+
+    def fetch_return_evidence(self, start: date, end: date) -> list[SalesReturn]:
+        """返回预置退货退款证据。"""
+        self.calls.append(("fetch_return_evidence", (start, end), {}))
+        return list(self.return_evidence)

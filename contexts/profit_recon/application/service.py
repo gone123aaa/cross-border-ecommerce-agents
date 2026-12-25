@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
@@ -15,6 +15,15 @@ from contexts.profit_recon.application.errors import (
     ProfitReconUnsupportedError,
     ProfitReconValidationError,
 )
+from contexts.profit_recon.domain.evidence import (
+    FEE_DISPUTE_NOTE,
+    REFUND_COST_NOTE,
+    FeeDisputeItem,
+    FeeDisputeSource,
+    RefundCostItem,
+    build_fee_dispute_items,
+    build_refund_cost_items,
+)
 from contexts.profit_recon.domain.models import (
     AccountingPeriod,
     AnalysisPage,
@@ -23,15 +32,24 @@ from contexts.profit_recon.domain.models import (
     ProfitBridgeResult,
     ReconciliationResult,
     ReconciliationStatus,
+    SalesOrder,
+    SensitivityAdjustment,
+    SkuProfitSummary,
+    SkuProfitTotal,
 )
 from contexts.profit_recon.domain.ports import (
     ExplanationLLMPort,
     ProfitAnalysisRepositoryPort,
     ProfitErpReadPort,
+    ProfitEvidencePort,
 )
 from contexts.profit_recon.domain.reconciliation import reconcile_receivables
 from contexts.profit_recon.domain.rules import (
     CALIBER_RECON,
+    CALIBER_SENSITIVITY,
+    SENSITIVITY_FACTOR_LABELS,
+    aggregate_sku_profits,
+    analyze_sensitivity,
     calculate_sku_profit,
     next_snapshot_version,
 )
@@ -39,6 +57,14 @@ from shared.infrastructure.config import Settings
 
 RECONCILIATION_MAX_ORDERS_PER_RUN = 100
 MAX_PAGE_SIZE = 100
+MAX_SENSITIVITY_ADJUSTMENTS = 20
+DEFAULT_SENSITIVITY_FACTORS = ("advertising", "refund", "cost")
+DEFAULT_SENSITIVITY_DELTA = Decimal("50")
+REPORT_CALIBER_DIFFERENCE = (
+    "利润桥按订单 economics 明细逐单计算；线上贡献利润口径为净结算减按历史汇率折算的售出成本，"
+    "可能未扣广告、头程与管理费，两者不是同一口径，不能直接对比。"
+)
+SENSITIVITY_DISCLAIMER = "每次只改动单一因素，其余保持不变；退款变动不自动冲回商品成本。"
 EXPLANATION_SYSTEM_PROMPT = (
     "你是跨境电商财务解释助手。只能依据给定的事实 JSON 解释利润桥或对账结果，"
     "必须复述数字、区分已证实事实与待验证假设、不要编造未提供的原因，"
@@ -62,6 +88,14 @@ def _summary(analysis_type: str, result: dict[str, Any]) -> dict[str, Any]:
             "contributionProfit": result.get("contributionProfit"),
             "contributionRate": result.get("contributionRate"),
             "settlement": result.get("settlement"),
+        }
+    if analysis_type == AnalysisType.SENSITIVITY.value:
+        baseline = result.get("baseline") if isinstance(result.get("baseline"), dict) else {}
+        rows = result.get("rows") if isinstance(result.get("rows"), list) else []
+        return {
+            "netSales": baseline.get("netSales"),
+            "contributionProfit": baseline.get("contributionProfit"),
+            "rowCount": len(rows),
         }
     summary = result.get("summary") if isinstance(result.get("summary"), dict) else {}
     return {
@@ -122,10 +156,24 @@ class ProfitReconService:
             )
         )
 
-    def _compute_bridge(
+    def _fetch_bridge_sources(
         self, skus: list[str], start: date, end: date
-    ) -> tuple[dict[str, Any], str]:
-        orders = self._erp.fetch_sales_orders(skus, start, end)
+    ) -> tuple[list[tuple[str, list[SalesOrder]]], list[SalesOrder], dict[str, Any]]:
+        """按 SKU 分别取订单并合并去重，再按唯一订单读取历史汇率。"""
+        orders_by_sku: list[tuple[str, list[SalesOrder]]] = []
+        unique: dict[str, SalesOrder] = {}
+        for sku in skus:
+            fetched = self._erp.fetch_sales_orders([sku], start, end)
+            seen_in_sku: set[str] = set()
+            deduped: list[SalesOrder] = []
+            for order in fetched:
+                if order.record_id in seen_in_sku:
+                    continue
+                seen_in_sku.add(order.record_id)
+                deduped.append(order)
+                unique.setdefault(order.record_id, order)
+            orders_by_sku.append((sku, deduped))
+        orders = list(unique.values())
         if len(orders) > self._settings.profit_max_orders:
             raise ProfitReconLimitError(
                 f"订单数 {len(orders)} 超过单次上限 {self._settings.profit_max_orders}，"
@@ -135,8 +183,255 @@ class ProfitReconService:
             order.record_id: self._erp.fetch_order_fx(order.record_id, order.order_sn)
             for order in orders
         }
+        return orders_by_sku, orders, fx_by_order
+
+    def _compute_bridge(
+        self, skus: list[str], start: date, end: date
+    ) -> tuple[dict[str, Any], str]:
+        orders_by_sku, orders, fx_by_order = self._fetch_bridge_sources(skus, start, end)
         result = calculate_sku_profit(orders, fx_by_order)
-        return self._serialize_bridge(result, orders), result.caliber_version
+        per_sku: list[SkuProfitSummary] = []
+        for sku, sku_orders in orders_by_sku:
+            sku_result = calculate_sku_profit(sku_orders, fx_by_order)
+            complete = (
+                sku_result.net_sales is not None and sku_result.contribution_profit is not None
+            )
+            per_sku.append(
+                SkuProfitSummary(
+                    sku=sku,
+                    order_amount=sku_result.order_amount,
+                    net_sales=sku_result.net_sales,
+                    contribution_profit=sku_result.contribution_profit,
+                    contribution_rate=sku_result.contribution_rate,
+                    complete=complete,
+                    issue_codes=tuple(issue.code for issue in sku_result.issues),
+                )
+            )
+        total = aggregate_sku_profits(per_sku)
+        payload = self._serialize_bridge(result, orders)
+        payload["perSku"] = [self._serialize_sku_summary(row) for row in per_sku]
+        payload["total"] = self._serialize_sku_total(total)
+        payload["reportPenetration"] = self._build_report_penetration(
+            skus, start, end, result, orders
+        )
+        payload["feeDisputeEvidence"] = self._build_bridge_fee_dispute(orders)
+        payload["refundCostEvidence"] = self._build_refund_cost_evidence(start, end)
+        return payload, result.caliber_version
+
+    def _serialize_sku_summary(self, row: SkuProfitSummary) -> dict[str, Any]:
+        """序列化单 SKU 利润率摘要。"""
+        return {
+            "sku": row.sku,
+            "orderAmount": _decimal_str(row.order_amount),
+            "netSales": _decimal_str(row.net_sales),
+            "contributionProfit": _decimal_str(row.contribution_profit),
+            "contributionRate": _decimal_str(row.contribution_rate),
+            "complete": row.complete,
+            "issueCodes": list(row.issue_codes),
+        }
+
+    def _serialize_sku_total(self, total: SkuProfitTotal) -> dict[str, Any]:
+        """序列化多 SKU 合计与问题说明。"""
+        return {
+            "skuCount": total.sku_count,
+            "netSales": _decimal_str(total.net_sales),
+            "contributionProfit": _decimal_str(total.contribution_profit),
+            "contributionRate": _decimal_str(total.contribution_rate),
+            "issues": [
+                {"code": issue.code, "message": issue.message, "recordId": issue.record_id}
+                for issue in total.issues
+            ],
+        }
+
+    def _build_report_penetration(
+        self,
+        skus: list[str],
+        start: date,
+        end: date,
+        result: ProfitBridgeResult,
+        orders: list[SalesOrder],
+    ) -> dict[str, Any]:
+        """FR-047：报表口径穿透；报表接口失败时降级说明，不阻断利润桥。"""
+        missing_ids = [order.record_id for order in orders if order.economics is None]
+        fee_coverage = [
+            {
+                "key": line.key,
+                "label": line.label,
+                "status": line.status.value,
+                "reason": line.reason,
+            }
+            for line in result.deductions
+        ]
+        report_view: dict[str, Any] = {}
+        available = False
+        message = ""
+        if isinstance(self._erp, ProfitEvidencePort):
+            try:
+                raw = self._erp.fetch_sales_report(
+                    kind="profit",
+                    granularity="month",
+                    sku=skus[0] if len(skus) == 1 else None,
+                    date_from=start,
+                    date_to=end,
+                )
+                if isinstance(raw, Mapping):
+                    metrics = raw.get("metrics")
+                    report_view = {
+                        "sourceCount": raw.get("source_count"),
+                        "metrics": metrics if isinstance(metrics, list) else [],
+                    }
+                    available = True
+            except Exception as exc:  # noqa: BLE001 - 补充对照失败降级，不阻断主结果
+                message = f"报表汇总不可用，未完成口径对照（{type(exc).__name__}）"
+        else:
+            message = "当前 ERP 适配器不支持报表口径对照"
+        return {
+            "available": available,
+            "message": message,
+            "caliberDifference": REPORT_CALIBER_DIFFERENCE,
+            "missingEconomicsCount": len(missing_ids),
+            "missingEconomicsRecordIds": missing_ids,
+            "feeCoverage": fee_coverage,
+            "requiredOrderScope": {
+                "skus": list(skus),
+                "start": start.isoformat(),
+                "end": end.isoformat(),
+                "recordIds": list(missing_ids),
+            },
+            "report": report_view,
+        }
+
+    def _build_bridge_fee_dispute(self, orders: list[SalesOrder]) -> dict[str, Any]:
+        """FR-051：利润桥订单费用待核对证据清单。"""
+        sources: list[FeeDisputeSource] = []
+        for order in orders:
+            fee = (
+                Decimal(order.economics.fee_minor) / Decimal(100)
+                if order.economics is not None
+                else None
+            )
+            sources.append(
+                FeeDisputeSource(
+                    transaction_id=order.record_id,
+                    order_sn=order.order_sn,
+                    event_date=order.order_date,
+                    amount=fee,
+                )
+            )
+        items = build_fee_dispute_items(sources)
+        return {
+            "status": "pending_verification" if items else "none",
+            "disclaimer": FEE_DISPUTE_NOTE,
+            "items": [self._serialize_fee_dispute_item(item) for item in items],
+        }
+
+    def _serialize_fee_dispute_item(self, item: FeeDisputeItem) -> dict[str, Any]:
+        """序列化费用争议证据行（camelCase）。"""
+        return {
+            "transactionId": item.transaction_id,
+            "orderSn": item.order_sn,
+            "feeType": item.fee_type,
+            "date": item.date,
+            "amount": item.amount,
+            "region": item.region,
+            "productSpec": item.product_spec,
+            "feeRateVersion": item.fee_rate_version,
+            "calculatedDifference": item.calculated_difference,
+            "attachments": item.attachments,
+            "owner": item.owner,
+            "status": item.status,
+            "note": item.note,
+        }
+
+    def _build_reconciliation_fee_dispute(self, result: ReconciliationResult) -> dict[str, Any]:
+        """FR-051：对账差异行的费用争议待核对证据。"""
+        targets = {
+            ReconciliationStatus.DIFFERENCE,
+            ReconciliationStatus.UNMATCHED_EXPECTED,
+            ReconciliationStatus.UNMATCHED_ACTUAL,
+            ReconciliationStatus.ROW_EXPANSION,
+            ReconciliationStatus.INCOMPLETE,
+        }
+        sources: list[FeeDisputeSource] = []
+        for row in result.rows:
+            if row.status not in targets:
+                continue
+            record_ids = [order.record_id for order in row.orders] + [
+                receivable.record_id for receivable in row.receivables
+            ]
+            order_sn = row.key.order_sn if row.key is not None else None
+            transaction_id = ",".join(record_ids) or (
+                str(order_sn) if order_sn else "待补"
+            )
+            event_date = row.orders[0].order_date if row.orders else (
+                row.key.period.start if row.key is not None else None
+            )
+            amount = row.actual if row.actual is not None else row.expected
+            sources.append(
+                FeeDisputeSource(
+                    transaction_id=transaction_id,
+                    order_sn=order_sn,
+                    fee_type="结算差异（平台费/履约费待拆分）",
+                    event_date=event_date,
+                    amount=amount,
+                    fee_rate_version=row.fee_rate_version,
+                    calculated_difference=row.difference,
+                )
+            )
+        items = build_fee_dispute_items(sources)
+        return {
+            "status": "pending_verification" if items else "none",
+            "disclaimer": FEE_DISPUTE_NOTE,
+            "items": [self._serialize_fee_dispute_item(item) for item in items],
+        }
+
+    def _build_refund_cost_evidence(self, start: date, end: date) -> dict[str, Any]:
+        """FR-052：退款成本回转证据；退货接口失败时降级为待补，不阻断主结果。"""
+        if not isinstance(self._erp, ProfitEvidencePort):
+            return {
+                "status": "unavailable",
+                "autoReversedCost": False,
+                "message": "当前 ERP 适配器不支持退货证据读取",
+                "items": [],
+                "missingEvidenceCount": 0,
+            }
+        try:
+            returns = self._erp.fetch_return_evidence(start, end)
+        except Exception as exc:  # noqa: BLE001 - 退款证据失败降级，不阻断主结果
+            return {
+                "status": "unavailable",
+                "autoReversedCost": False,
+                "message": f"退货接口不可用，无法读取退款证据（{type(exc).__name__}）",
+                "items": [],
+                "missingEvidenceCount": 0,
+            }
+        items = build_refund_cost_items(returns)
+        return {
+            "status": "needs_evidence" if items else "no_returns",
+            "autoReversedCost": False,
+            "message": REFUND_COST_NOTE,
+            "items": [self._serialize_refund_cost_item(item) for item in items],
+            "missingEvidenceCount": len(items),
+        }
+
+    def _serialize_refund_cost_item(self, item: RefundCostItem) -> dict[str, Any]:
+        """序列化退款成本回转证据行（camelCase）。"""
+        return {
+            "returnNo": item.return_no,
+            "orderRef": item.order_ref,
+            "currency": item.currency,
+            "reason": item.reason,
+            "state": item.state,
+            "refundAmount": item.refund_amount,
+            "requested": item.requested,
+            "authorized": item.authorized,
+            "actual": item.actual,
+            "evidenceStatus": item.evidence_status,
+            "inspectionRecord": item.inspection_record,
+            "inventoryDisposal": item.inventory_disposal,
+            "costReversal": item.cost_reversal,
+            "note": item.note,
+        }
 
     def _serialize_bridge(
         self, result: ProfitBridgeResult, orders: Sequence[Any]
@@ -233,7 +528,10 @@ class ProfitReconService:
                 seen_ar.add(ar.record_id)
                 receivables.append(ar)
         result = reconcile_receivables(orders, receivables, period)
-        return self._serialize_reconciliation(result, period), CALIBER_RECON
+        payload = self._serialize_reconciliation(result, period)
+        payload["feeDisputeEvidence"] = self._build_reconciliation_fee_dispute(result)
+        payload["refundCostEvidence"] = self._build_refund_cost_evidence(start, end)
+        return payload, CALIBER_RECON
 
     def _serialize_reconciliation(
         self, result: ReconciliationResult, period: Any
@@ -294,6 +592,119 @@ class ProfitReconService:
             "rows": rows,
         }
 
+    def run_sensitivity(
+        self,
+        *,
+        skus: Sequence[str],
+        start: date,
+        end: date,
+        adjustments: Sequence[SensitivityAdjustment] | None = None,
+        actor: str,
+    ) -> AnalysisRecord:
+        """执行 FR-053 单因素敏感性分析并保存不可变快照。"""
+        cleaned = self._validate_skus(skus)
+        self._validate_dates(start, end, self._settings.profit_bridge_max_days)
+        parsed = self._parse_adjustments(adjustments)
+        params: dict[str, object] = {
+            "skus": cleaned,
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "adjustments": [
+                {"factor": item.factor, "delta": str(item.delta)} for item in parsed
+            ],
+        }
+        result, caliber = self._compute_sensitivity(cleaned, start, end, parsed)
+        return self._repository.save(
+            AnalysisRecord(
+                id=self._id_factory(),
+                analysis_type=AnalysisType.SENSITIVITY.value,
+                params=params,
+                caliber_version=caliber,
+                business_date=end,
+                as_of_date=end,
+                version_no=1,
+                parent_id=None,
+                result=result,
+                created_by=actor,
+                created_at=self._clock(),
+            )
+        )
+
+    def _parse_adjustments(
+        self, adjustments: Sequence[SensitivityAdjustment] | None
+    ) -> list[SensitivityAdjustment]:
+        """校验并补全敏感性单因素调整（默认广告/退款/成本各 +50）。"""
+        if adjustments is None:
+            return [
+                SensitivityAdjustment(factor, DEFAULT_SENSITIVITY_DELTA)
+                for factor in DEFAULT_SENSITIVITY_FACTORS
+            ]
+        if isinstance(adjustments, (str, bytes)) or not isinstance(adjustments, Sequence):
+            raise ProfitReconValidationError("adjustments 必须为单因素调整列表")
+        if not adjustments:
+            raise ProfitReconValidationError("adjustments 至少提供 1 项")
+        if len(adjustments) > MAX_SENSITIVITY_ADJUSTMENTS:
+            raise ProfitReconValidationError(
+                f"adjustments 数量不能超过 {MAX_SENSITIVITY_ADJUSTMENTS}"
+            )
+        cleaned: list[SensitivityAdjustment] = []
+        for item in adjustments:
+            if not isinstance(item, SensitivityAdjustment):
+                raise ProfitReconValidationError("adjustments 每项必须包含 factor 与 delta")
+            if item.factor not in SENSITIVITY_FACTOR_LABELS:
+                raise ProfitReconValidationError(f"未知的敏感性因素：{item.factor}")
+            if not isinstance(item.delta, Decimal) or not item.delta.is_finite():
+                raise ProfitReconValidationError("delta 必须为有限数值")
+            cleaned.append(SensitivityAdjustment(item.factor, item.delta))
+        return cleaned
+
+    def _compute_sensitivity(
+        self,
+        skus: list[str],
+        start: date,
+        end: date,
+        adjustments: list[SensitivityAdjustment],
+    ) -> tuple[dict[str, Any], str]:
+        """拉取基准订单与汇率，按单因素调整计算敏感性对比表。"""
+        _orders_by_sku, orders, fx_by_order = self._fetch_bridge_sources(skus, start, end)
+        bridge = calculate_sku_profit(orders, fx_by_order)
+        analysis = analyze_sensitivity(
+            bridge.net_sales, bridge.contribution_profit, adjustments
+        )
+        currencies = {order.currency for order in orders}
+        currency = next(iter(currencies)) if len(currencies) == 1 else ""
+        issues = [*bridge.issues, *analysis.issues]
+        payload = {
+            "caliberVersion": CALIBER_SENSITIVITY,
+            "currency": currency,
+            "disclaimer": SENSITIVITY_DISCLAIMER,
+            "baseline": {
+                "orderAmount": _decimal_str(bridge.order_amount),
+                "netSales": _decimal_str(bridge.net_sales),
+                "contributionProfit": _decimal_str(bridge.contribution_profit),
+                "contributionRate": _decimal_str(bridge.contribution_rate),
+            },
+            "rows": [
+                {
+                    "factor": row.factor,
+                    "factorLabel": row.factor_label,
+                    "delta": str(row.delta),
+                    "direction": row.direction,
+                    "adjustedProfit": _decimal_str(row.adjusted_profit),
+                    "profitChange": _decimal_str(row.profit_change),
+                    "adjustedRate": _decimal_str(row.adjusted_rate),
+                    "responsibleAction": row.responsible_action,
+                    "note": row.note,
+                }
+                for row in analysis.rows
+            ],
+            "issues": [
+                {"code": issue.code, "message": issue.message, "recordId": issue.record_id}
+                for issue in issues
+            ],
+        }
+        return payload, CALIBER_SENSITIVITY
+
     def _validate_skus(self, skus: Sequence[str]) -> list[str]:
         if isinstance(skus, (str, bytes)) or not isinstance(skus, Sequence):
             raise ProfitReconValidationError("skus 必须为 SKU 列表")
@@ -334,6 +745,7 @@ class ProfitReconService:
         if analysis_type is not None and analysis_type not in {
             AnalysisType.PROFIT_BRIDGE.value,
             AnalysisType.RECONCILIATION.value,
+            AnalysisType.SENSITIVITY.value,
         }:
             raise ProfitReconValidationError("未知的分析类型")
         items, total = self._repository.list(
@@ -354,6 +766,7 @@ class ProfitReconService:
         if original.analysis_type not in {
             AnalysisType.PROFIT_BRIDGE.value,
             AnalysisType.RECONCILIATION.value,
+            AnalysisType.SENSITIVITY.value,
         }:
             raise ProfitReconUnsupportedError("不支持的回刷分析类型")
         params = dict(original.params)
@@ -369,9 +782,29 @@ class ProfitReconService:
         if original.analysis_type == AnalysisType.PROFIT_BRIDGE.value:
             self._validate_dates(start, end, self._settings.profit_bridge_max_days)
             result, caliber = self._compute_bridge(skus, start, end)
-        else:
+        elif original.analysis_type == AnalysisType.RECONCILIATION.value:
             self._validate_dates(start, end, self._settings.profit_reconciliation_max_days)
             result, caliber = self._compute_reconciliation(skus, start, end)
+        else:
+            self._validate_dates(start, end, self._settings.profit_bridge_max_days)
+            raw_adjustments = params.get("adjustments")
+            if not isinstance(raw_adjustments, list):
+                raise ProfitReconValidationError("原分析参数缺少 adjustments")
+            parsed_adjustments: list[SensitivityAdjustment] = []
+            for entry in raw_adjustments:
+                if not isinstance(entry, dict):
+                    raise ProfitReconValidationError("原分析参数 adjustments 无效")
+                try:
+                    parsed_adjustments.append(
+                        SensitivityAdjustment(
+                            str(entry["factor"]), Decimal(str(entry["delta"]))
+                        )
+                    )
+                except (KeyError, ArithmeticError, ValueError) as exc:
+                    raise ProfitReconValidationError("原分析参数 adjustments 无效") from exc
+            result, caliber = self._compute_sensitivity(
+                skus, start, end, self._parse_adjustments(parsed_adjustments)
+            )
         chain = self._repository.list_chain(original.id)
         version_no = next_snapshot_version([item.version_no for item in chain])
         result["refreshComparison"] = {
@@ -472,6 +905,28 @@ class ProfitReconService:
                 f"扣费范围：{'；'.join(parts) or '无'}。数据问题：{issue_text}。"
                 "以上数字由确定性规则计算、可复算；"
                 "广告费未分摊时不计入贡献利润，未证实原因不作结论。"
+            )
+        if record.analysis_type == AnalysisType.SENSITIVITY.value:
+            baseline = result.get("baseline") if isinstance(result.get("baseline"), dict) else {}
+            rows = result.get("rows") if isinstance(result.get("rows"), list) else []
+            parts = []
+            for row in rows:
+                if isinstance(row, dict):
+                    parts.append(
+                        f"{row.get('factorLabel') or row.get('factor')} {row.get('delta')} →"
+                        f"利润 {row.get('adjustedProfit') or '未知'}"
+                        f"（{row.get('responsibleAction') or '责任动作未知'}）"
+                    )
+            issues = result.get("issues") if isinstance(result.get("issues"), list) else []
+            issue_text = (
+                "；".join(str(item.get("message")) for item in issues if isinstance(item, dict))
+                or "无"
+            )
+            return (
+                f"敏感性分析（口径 {record.caliber_version}，基准贡献利润"
+                f" {baseline.get('contributionProfit') or '未知'}，基准净销售"
+                f" {baseline.get('netSales') or '未知'}）：{'；'.join(parts) or '无对比项'}。"
+                f"数据问题：{issue_text}。{SENSITIVITY_DISCLAIMER}"
             )
         summary = result.get("summary") if isinstance(result.get("summary"), dict) else {}
         period = result.get("period") if isinstance(result.get("period"), dict) else {}

@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
 
-from contexts.profit_recon.domain.models import AnalysisRecord
+from contexts.profit_recon.domain.models import AnalysisRecord, SensitivityAdjustment
 from contexts.profit_recon.interface.dependencies import (
     ProfitReconContainer,
     get_container,
@@ -54,6 +54,24 @@ def run_analysis(body: AnalysisRequest, user: Runner, container: Container) -> d
     """
     start, end = body.period(container.today(), container.settings.profit_bridge_default_days)
     with container.service() as service:
+        if body.analysis_type == "sensitivity":
+            adjustments = (
+                [
+                    SensitivityAdjustment(factor=item.factor, delta=item.delta)
+                    for item in body.adjustments
+                ]
+                if body.adjustments is not None
+                else None
+            )
+            return _snapshot(
+                service.run_sensitivity(
+                    skus=body.skus,
+                    start=start,
+                    end=end,
+                    adjustments=adjustments,
+                    actor=user.username,
+                )
+            )
         run = (
             service.run_profit_bridge
             if body.analysis_type == "profit_bridge"

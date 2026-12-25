@@ -33,6 +33,7 @@
 
         <ProfitBridgeResult v-if="record.analysisType === 'profit_bridge'" :record="record" />
         <ReconciliationResult v-else-if="record.analysisType === 'reconciliation'" :record="record" />
+        <SensitivityResult v-else-if="record.analysisType === 'sensitivity'" :record="record" />
 
         <!-- 操作栏 -->
         <div class="action-bar">
@@ -88,6 +89,7 @@ import {
 import { useUserStore } from '@/stores/user'
 import ProfitBridgeResult from './ProfitBridgeResult.vue'
 import ReconciliationResult from './ReconciliationResult.vue'
+import SensitivityResult from './SensitivityResult.vue'
 import {
   confirmAnalysis as apiConfirm,
   explainAnalysis as apiExplain,

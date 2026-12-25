@@ -2,14 +2,16 @@
 
 from calendar import monthrange
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
 from contexts.profit_recon.application.service import MAX_PAGE_SIZE
 
-AnalysisKind = Literal["profit_bridge", "reconciliation"]
+AnalysisKind = Literal["profit_bridge", "reconciliation", "sensitivity"]
+SensitivityFactor = Literal["advertising", "refund", "cost"]
 
 
 class EmptyAction(BaseModel):
@@ -33,6 +35,22 @@ class AnalysisQuery(BaseModel):
     pageSize: int = Field(default=20, ge=1, le=MAX_PAGE_SIZE)
 
 
+class AdjustmentRequest(BaseModel):
+    """FR-053 单因素变动请求。"""
+
+    model_config = ConfigDict(extra="forbid")
+    factor: SensitivityFactor
+    delta: Decimal
+
+    @field_validator("delta")
+    @classmethod
+    def validate_delta(cls, value: Decimal) -> Decimal:
+        """拒绝非有限数值。"""
+        if not value.is_finite():
+            raise ValueError("delta 必须为有限数值")
+        return value
+
+
 class AnalysisRequest(BaseModel):
     """首次分析的日期可成对省略；配置化跨度、SKU 数量由服务统一校验。"""
 
@@ -41,20 +59,23 @@ class AnalysisRequest(BaseModel):
     skus: list[str] = Field(min_length=1)
     start: date | None = None
     end: date | None = None
+    adjustments: list[AdjustmentRequest] | None = None
 
     @model_validator(mode="after")
     def validate_period(self) -> Self:
-        """检查日期组合。
+        """检查日期组合与敏感性调整字段。
 
         Returns:
             合法的分析请求。
         Raises:
-            ValueError: 日期不成对或区间倒置。
+            ValueError: 日期不成对、区间倒置或非敏感性请求携带 adjustments。
         """
         if (self.start is None) != (self.end is None):
             raise ValueError("start 和 end 必须同时提供或同时省略")
         if self.start and self.end and self.start > self.end:
             raise ValueError("start 不能晚于 end")
+        if self.adjustments is not None and self.analysis_type != "sensitivity":
+            raise ValueError("adjustments 仅用于敏感性分析")
         return self
 
     def period(self, today: date, default_days: int) -> tuple[date, date]:
@@ -68,7 +89,7 @@ class AnalysisRequest(BaseModel):
         """
         if self.start and self.end:
             return self.start, self.end
-        if self.analysis_type == "profit_bridge":
+        if self.analysis_type in ("profit_bridge", "sensitivity"):
             return today - timedelta(days=default_days - 1), today
         last_day = monthrange(today.year, today.month)[1]
         return today.replace(day=1), today.replace(day=last_day)

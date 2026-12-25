@@ -92,7 +92,11 @@ def test_invalid_inputs_before_fetch(profit_api, api):
         {k: v for k, v in BODY.items() if k != "start"},
         {k: v for k, v in BODY.items() if k != "end"},
         {**BODY, "end": "2026-04-03"},
-        {**BODY, "analysisType": "sensitivity"},
+        {
+            **BODY,
+            "analysisType": "sensitivity",
+            "adjustments": [{"factor": "unknown", "delta": "50"}],
+        },
         {**BODY, "skus": [str(i) for i in range(21)]},
         {**BODY, "skus": []},
     ):

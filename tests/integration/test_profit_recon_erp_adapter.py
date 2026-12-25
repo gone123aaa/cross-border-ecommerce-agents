@@ -328,3 +328,76 @@ def test_fake_adapter_records_calls_and_satisfies_port() -> None:
         "metrics": [],
         "summary": {"headers": [], "rows": []},
     }
+
+
+def test_fetch_sales_orders_sets_sku_and_return_evidence_maps_refund_view() -> None:
+    """P1：订单映射携带查询 SKU；退货单读取日期参数并映射 refund_view。"""
+    return_row = {
+        "return_no": "R-2026-01",
+        "order_id": 501,
+        "order_sn": "SO-2026-0501",
+        "reason": "damaged",
+        "refund_amount": "15.00",
+        "currency": "USD",
+        "state": "completed",
+        "refund_view": {
+            "requested": "15.00",
+            "authorized": "15.00",
+            "actual": 15,
+            "evidence_status": "matched",
+        },
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/sales-orders"):
+            return _paged([ORDER_ROW])(request)
+        if request.url.path.endswith("/sales-returns"):
+            return _paged([return_row, {"reason": "no return no"}])(request)
+        return _paged([])(request)
+
+    adapter, calls, client = _make_adapter(handler)
+    try:
+        orders = adapter.fetch_sales_orders(["SKU-A"], date(2026, 1, 1), date(2026, 1, 31))
+        returns = adapter.fetch_return_evidence(date(2026, 1, 1), date(2026, 1, 31))
+    finally:
+        adapter.close()
+        client.close()
+    assert orders[0].sku == "SKU-A"
+    assert len(returns) == 1
+    item = returns[0]
+    assert (item.return_no, item.order_ref, item.currency, item.state) == (
+        "R-2026-01",
+        "SO-2026-0501",
+        "USD",
+        "completed",
+    )
+    assert item.refund_amount == Decimal("15.00")
+    assert (item.requested, item.authorized, item.actual, item.evidence_status) == (
+        "15.00",
+        "15.00",
+        "15",
+        "matched",
+    )
+    return_calls = [
+        c for c in calls if c.url.path.endswith("/sales-returns")
+    ]
+    assert return_calls[0].url.params["date_from"] == "2026-01-01"
+    assert return_calls[0].url.params["date_to"] == "2026-01-31"
+
+
+def test_fake_and_adapter_satisfy_profit_evidence_port() -> None:
+    """P1 证据端口由真实适配器与 Fake 适配器共同满足。"""
+    from contexts.profit_recon.domain.evidence import SalesReturn
+    from contexts.profit_recon.domain.ports import ProfitEvidencePort
+
+    adapter, _, client = _make_adapter(_paged([]))
+    try:
+        assert isinstance(adapter, ProfitEvidencePort)
+    finally:
+        adapter.close()
+        client.close()
+    fake = FakeProfitErpAdapter(
+        return_evidence=[SalesReturn(return_no="R-1", order_ref="SO-1")]
+    )
+    assert isinstance(fake, ProfitEvidencePort)
+    assert fake.fetch_return_evidence(date(2026, 1, 1), date(2026, 1, 31))[0].return_no == "R-1"

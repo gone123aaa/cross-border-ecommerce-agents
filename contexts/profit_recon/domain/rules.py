@@ -1,5 +1,6 @@
 """利润桥、汇率精度和回刷序号规则（FR-042～045）。"""
 
+from collections.abc import Sequence
 from decimal import ROUND_HALF_UP, Decimal
 
 from contexts.profit_recon.domain.models import (
@@ -12,6 +13,11 @@ from contexts.profit_recon.domain.models import (
     ProfitDomainError,
     ProfitIssue,
     SalesOrder,
+    SensitivityAdjustment,
+    SensitivityResult,
+    SensitivityRow,
+    SkuProfitSummary,
+    SkuProfitTotal,
 )
 
 _MINOR_UNIT = Decimal(100)
@@ -19,7 +25,18 @@ _TWO_PLACES = Decimal("0.01")
 CALIBER_CLASSROOM = "classroom-v1"
 CALIBER_REAL = "real-v1"
 CALIBER_RECON = "recon-v1"
+CALIBER_SENSITIVITY = "sensitivity-v1"
 AD_SPEND_STORE_LEVEL = "店铺/活动级，不摊入单订单"
+SENSITIVITY_FACTOR_LABELS: dict[str, str] = {
+    "advertising": "广告费",
+    "refund": "退款",
+    "cost": "商品成本",
+}
+SENSITIVITY_ACTIONS: dict[str, str] = {
+    "advertising": "核查广告投放与预算（店铺/活动级广告费）",
+    "refund": "核查退款原因与退货处理；退款变动不自动冲回商品成本",
+    "cost": "核查采购成本与供应商价格",
+}
 
 
 def round_display(amount: Decimal) -> Decimal:
@@ -257,6 +274,118 @@ def calculate_sku_profit(
         ),
         settlement=_from_minor(settlement_sum) if all_economics else None,
         caliber_version=CALIBER_REAL,
+    )
+
+
+def aggregate_sku_profits(rows: Sequence[SkuProfitSummary]) -> SkuProfitTotal:
+    """FR-046 多 SKU 合计：先汇总金额，再计算合计贡献率。
+
+    Args:
+        rows: 各 SKU 的净销售与贡献利润摘要。
+
+    Returns:
+        合计净利润/销售额/贡献率；缺项或净销售不大于零时返回空并说明。
+
+    Raises:
+        ProfitDomainError: SKU 摘要为空。
+    """
+    if not rows:
+        raise ProfitDomainError("at least one SKU summary is required")
+    incomplete = [
+        row
+        for row in rows
+        if not row.complete or row.net_sales is None or row.contribution_profit is None
+    ]
+    if incomplete:
+        issues = tuple(
+            ProfitIssue(
+                "incomplete_sku",
+                f"SKU {row.sku} 成本或汇率不完整，不输出合计",
+                row.sku,
+            )
+            for row in incomplete
+        )
+        return SkuProfitTotal(len(rows), None, None, None, issues)
+    net_sales = sum((row.net_sales for row in rows if row.net_sales is not None), Decimal(0))
+    profit = sum(
+        (row.contribution_profit for row in rows if row.contribution_profit is not None),
+        Decimal(0),
+    )
+    issues: list[ProfitIssue] = []
+    rate: Decimal | None = None
+    if net_sales > 0:
+        rate = profit / net_sales
+    else:
+        issues.append(
+            ProfitIssue("nonpositive_net_sales", "合计净销售不大于零，不输出合计贡献率")
+        )
+    return SkuProfitTotal(len(rows), net_sales, profit, rate, tuple(issues))
+
+
+def analyze_sensitivity(
+    net_sales: Decimal | None,
+    baseline_profit: Decimal | None,
+    adjustments: Sequence[SensitivityAdjustment],
+) -> SensitivityResult:
+    """FR-053 单因素敏感性：每次只变动单一因素，其余保持不变。
+
+    Args:
+        net_sales: 利润桥基准净销售。
+        baseline_profit: 利润桥基准贡献利润。
+        adjustments: 单因素变动量与方向（正数表示增加费用/成本）。
+
+    Returns:
+        各因素调整后的利润、变动额与责任动作；基准不完整时不输出金额。
+
+    Raises:
+        ProfitDomainError: 因素未知或变动量不是有限 Decimal。
+    """
+    if not adjustments:
+        raise ProfitDomainError("at least one sensitivity adjustment is required")
+    for adjustment in adjustments:
+        if adjustment.factor not in SENSITIVITY_FACTOR_LABELS:
+            raise ProfitDomainError(f"unknown sensitivity factor: {adjustment.factor}")
+        delta = adjustment.delta
+        if not isinstance(delta, Decimal) or not delta.is_finite():
+            raise ProfitDomainError("sensitivity delta must be a finite Decimal")
+    issues: list[ProfitIssue] = []
+    baseline_ready = net_sales is not None and baseline_profit is not None
+    if not baseline_ready:
+        issues.append(ProfitIssue("incomplete_baseline", "利润桥基准不完整，不输出敏感性金额"))
+    rate_ready = net_sales is not None and net_sales > 0
+    if baseline_ready and not rate_ready:
+        issues.append(ProfitIssue("nonpositive_net_sales", "净销售不大于零，不输出调整后贡献率"))
+    rows: list[SensitivityRow] = []
+    for adjustment in adjustments:
+        factor = adjustment.factor
+        delta = adjustment.delta
+        direction = "increase" if delta > 0 else "decrease" if delta < 0 else "unchanged"
+        adjusted_profit: Decimal | None = None
+        profit_change: Decimal | None = None
+        adjusted_rate: Decimal | None = None
+        if baseline_ready:
+            adjusted_profit = baseline_profit - delta
+            profit_change = -delta
+            if rate_ready:
+                adjusted_rate = adjusted_profit / net_sales
+        rows.append(
+            SensitivityRow(
+                factor=factor,
+                factor_label=SENSITIVITY_FACTOR_LABELS[factor],
+                delta=delta,
+                direction=direction,
+                adjusted_profit=adjusted_profit,
+                profit_change=profit_change,
+                adjusted_rate=adjusted_rate,
+                responsible_action=SENSITIVITY_ACTIONS[factor],
+                note="退款变动不自动冲回商品成本" if factor == "refund" else "",
+            )
+        )
+    return SensitivityResult(
+        net_sales=net_sales,
+        baseline_profit=baseline_profit,
+        rows=tuple(rows),
+        issues=tuple(issues),
     )
 
 

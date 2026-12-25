@@ -30,6 +30,55 @@
       <el-table-column prop="reason" label="说明" min-width="240" />
     </el-table>
 
+    <!-- FR-046 多 SKU 明细与合计 -->
+    <template v-if="skuRows.length > 1">
+      <h4>多 SKU 明细与合计</h4>
+      <el-table :data="skuRows" border size="small">
+        <el-table-column prop="sku" label="SKU" min-width="120" />
+        <el-table-column prop="orderAmount" label="订单额" min-width="100" align="right" />
+        <el-table-column prop="netSales" label="净销售" min-width="100" align="right" />
+        <el-table-column prop="contributionProfit" label="贡献利润" min-width="110" align="right" />
+        <el-table-column prop="contributionRate" label="贡献率" min-width="100" align="right" />
+        <el-table-column prop="statusLabel" label="完整性" min-width="90">
+          <template #default="{ row }">
+            <el-tag :type="row.statusTag" size="small">{{ row.statusLabel }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="issueText" label="问题代码" min-width="160" show-overflow-tooltip />
+      </el-table>
+      <div class="total-grid">
+        <div v-for="item in skuTotalItems" :key="item.key" class="total-cell">
+          <div class="metric-label">{{ item.label }}</div>
+          <div class="total-value">{{ item.value }}</div>
+        </div>
+      </div>
+      <ul v-if="totalIssues.length" class="issue-list">
+        <li v-for="(issue, idx) in totalIssues" :key="idx">
+          <el-tag v-if="issue.code" size="small" type="warning">{{ issue.code }}</el-tag>
+          {{ issue.message }}
+        </li>
+      </ul>
+    </template>
+
+    <!-- FR-047 报表口径穿透 -->
+    <template v-if="reportBlock">
+      <h4>报表口径穿透</h4>
+      <el-descriptions :column="2" border size="small">
+        <el-descriptions-item
+          v-for="item in reportItems"
+          :key="item.key"
+          :label="item.label"
+          :span="item.key === 'caliberDifference' ? 2 : 1"
+        >
+          {{ item.value }}
+        </el-descriptions-item>
+      </el-descriptions>
+    </template>
+
+    <!-- FR-051 / FR-052 证据区块 -->
+    <FeeDisputeBlock :block="feeDispute" />
+    <RefundCostBlock :block="refundCost" />
+
     <!-- 汇率证据 -->
     <h4 v-if="fxEvidence.length">汇率证据</h4>
     <el-table v-if="fxEvidence.length" :data="fxEvidence" border size="small">
@@ -72,8 +121,13 @@ import {
   ANALYSIS_KIND_LABELS,
   ANALYSIS_KIND_TAG_TYPES,
   buildBridgeMetrics,
-  buildDeductionRows
+  buildDeductionRows,
+  buildReportPenetrationItems,
+  buildSkuRows,
+  buildSkuTotalItems
 } from '@/utils/profitRecon'
+import FeeDisputeBlock from './FeeDisputeBlock.vue'
+import RefundCostBlock from './RefundCostBlock.vue'
 
 const props = defineProps({
   record: { type: Object, required: true }
@@ -88,6 +142,14 @@ const deductions = computed(() => {
   const rows = props.record.result?.deductions || []
   return buildDeductionRows(rows)
 })
+
+const skuRows = computed(() => buildSkuRows(props.record.result?.perSku || []))
+const skuTotalItems = computed(() => buildSkuTotalItems(props.record.result?.total || {}))
+const totalIssues = computed(() => props.record.result?.total?.issues || [])
+const reportBlock = computed(() => props.record.result?.reportPenetration || null)
+const reportItems = computed(() => buildReportPenetrationItems(reportBlock.value || {}))
+const feeDispute = computed(() => props.record.result?.feeDisputeEvidence || null)
+const refundCost = computed(() => props.record.result?.refundCostEvidence || null)
 
 const fxEvidence = computed(() => {
   const items = props.record.result?.fxEvidence || []
@@ -161,6 +223,23 @@ h4 {
   margin: 18px 0 8px;
   padding-bottom: 4px;
   border-bottom: 1px solid #ebeef5;
+}
+.total-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+.total-cell {
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid #e5e7eb;
+  background: #fafbfc;
+}
+.total-value {
+  font-size: 16px;
+  font-weight: 600;
+  color: #1f2430;
 }
 .issue-list {
   padding-left: 20px;

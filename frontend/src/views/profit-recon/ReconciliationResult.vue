@@ -47,6 +47,10 @@
       <el-icon><InfoFilled /></el-icon> {{ record.result.coverageNote }}
     </p>
 
+    <!-- FR-051 / FR-052 证据区块 -->
+    <FeeDisputeBlock :block="feeDispute" />
+    <RefundCostBlock :block="refundCost" />
+
     <!-- 解释 -->
     <div v-if="explanation" class="explanation">
       <h4>证据化解释</h4>
@@ -73,6 +77,8 @@ import {
   buildReconMetrics,
   buildReconRows
 } from '@/utils/profitRecon'
+import FeeDisputeBlock from './FeeDisputeBlock.vue'
+import RefundCostBlock from './RefundCostBlock.vue'
 
 const props = defineProps({
   record: { type: Object, required: true }
@@ -88,6 +94,8 @@ const period = computed(() => {
 
 const metrics = computed(() => buildReconMetrics(props.record.result?.summary || {}))
 const rows = computed(() => buildReconRows(props.record.result?.rows || []))
+const feeDispute = computed(() => props.record.result?.feeDisputeEvidence || null)
+const refundCost = computed(() => props.record.result?.refundCostEvidence || null)
 const explanation = computed(() => props.record.result?.explanation || null)
 </script>
 

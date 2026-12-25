@@ -9,13 +9,22 @@ import { labelOf, tagTypeOf } from './supplyChain.js'
 /** 分析类型中文名映射。 */
 export const ANALYSIS_KIND_LABELS = Object.freeze({
   profit_bridge: '利润桥',
-  reconciliation: '结算对账'
+  reconciliation: '结算对账',
+  sensitivity: '敏感性分析'
 })
 
 /** 分析类型标签色。 */
 export const ANALYSIS_KIND_TAG_TYPES = Object.freeze({
   profit_bridge: 'primary',
-  reconciliation: 'success'
+  reconciliation: 'success',
+  sensitivity: 'warning'
+})
+
+/** 敏感性变动方向中文名。 */
+export const SENSITIVITY_DIRECTION_LABELS = Object.freeze({
+  increase: '增加',
+  decrease: '减少',
+  unchanged: '不变'
 })
 
 /** 扣费范围表状态中文名。 */
@@ -149,4 +158,140 @@ export function canConfirmAnalysis(role) {
 /** 判断当前角色能否执行月末回刷。 */
 export function canRefreshAnalysis(role) {
   return hasPermission(role, PERMISSIONS.MANAGE_VERSIONS)
+}
+
+/** FR-046 多 SKU 分行展示（缺项保留不完整标记与问题代码）。 */
+export function buildSkuRows(perSku = []) {
+  if (!Array.isArray(perSku)) return []
+  return perSku.map((row) => {
+    const complete = Boolean(row?.complete)
+    const issueCodes = Array.isArray(row?.issueCodes) ? row.issueCodes : []
+    return {
+      sku: formatText(row?.sku),
+      orderAmount: row?.orderAmount ?? EMPTY_TEXT,
+      netSales: row?.netSales ?? EMPTY_TEXT,
+      contributionProfit: row?.contributionProfit ?? EMPTY_TEXT,
+      contributionRate: row?.contributionRate ?? EMPTY_TEXT,
+      statusLabel: complete ? '完整' : '不完整',
+      statusTag: complete ? 'success' : 'warning',
+      issueText: issueCodes.join(', ')
+    }
+  })
+}
+
+/** FR-046 多 SKU 合计指标展示。 */
+export function buildSkuTotalItems(total = {}) {
+  return [
+    { key: 'skuCount', label: 'SKU 数量', value: formatText(total.skuCount ?? 0) },
+    { key: 'netSales', label: '合计净销售', value: total.netSales ?? EMPTY_TEXT },
+    { key: 'contributionProfit', label: '合计贡献利润', value: total.contributionProfit ?? EMPTY_TEXT },
+    { key: 'contributionRate', label: '合计贡献率', value: total.contributionRate ?? EMPTY_TEXT }
+  ]
+}
+
+/** FR-047 报表口径穿透展示项。 */
+export function buildReportPenetrationItems(block = {}) {
+  const available = Boolean(block.available)
+  const message = block.message || EMPTY_TEXT
+  const scope = block.requiredOrderScope || {}
+  const range =
+    scope.start && scope.end ? `${scope.start} ~ ${scope.end}` : EMPTY_TEXT
+  const orderScope =
+    [Array.isArray(scope.skus) ? scope.skus.join(', ') : '', range]
+      .filter((part) => part && part !== EMPTY_TEXT)
+      .join(' / ') || EMPTY_TEXT
+  const feeCoverage = Array.isArray(block.feeCoverage) ? block.feeCoverage : []
+  const coverageText = feeCoverage
+    .map(
+      (line) =>
+        `${formatText(line.label)}:${labelOf(DEDUCTION_STATUS_LABELS, line.status, EMPTY_TEXT)}`
+    )
+    .join('；')
+  const missingIds = Array.isArray(block.missingEconomicsRecordIds)
+    ? block.missingEconomicsRecordIds
+    : []
+  return [
+    {
+      key: 'available',
+      label: '报表口径对照',
+      value: available ? '可用' : `不可用（${message}）`
+    },
+    {
+      key: 'caliberDifference',
+      label: '口径差异说明',
+      value: block.caliberDifference || EMPTY_TEXT
+    },
+    {
+      key: 'missingCount',
+      label: '缺经济明细订单数',
+      value: formatText(block.missingEconomicsCount ?? 0)
+    },
+    {
+      key: 'missingIds',
+      label: '需补齐订单记录',
+      value: missingIds.join(', ') || EMPTY_TEXT
+    },
+    { key: 'orderScope', label: '订单范围', value: orderScope },
+    { key: 'feeCoverage', label: '费用覆盖范围', value: coverageText || EMPTY_TEXT }
+  ]
+}
+
+/** FR-051 费用争议待核对证据清单行。 */
+export function buildFeeDisputeRows(block = {}) {
+  const items = Array.isArray(block.items) ? block.items : []
+  return items.map((row) => ({
+    transactionId: row?.transactionId ?? EMPTY_TEXT,
+    orderSn: row?.orderSn ?? EMPTY_TEXT,
+    feeType: row?.feeType ?? EMPTY_TEXT,
+    date: row?.date ?? EMPTY_TEXT,
+    amount: row?.amount ?? EMPTY_TEXT,
+    region: row?.region ?? EMPTY_TEXT,
+    productSpec: row?.productSpec ?? EMPTY_TEXT,
+    feeRateVersion: row?.feeRateVersion ?? EMPTY_TEXT,
+    calculatedDifference: row?.calculatedDifference ?? EMPTY_TEXT,
+    attachments: row?.attachments ?? EMPTY_TEXT,
+    owner: row?.owner ?? EMPTY_TEXT,
+    status: row?.status ?? EMPTY_TEXT,
+    statusLabel: row?.status || '待核对',
+    note: row?.note ?? block.disclaimer ?? ''
+  }))
+}
+
+/** FR-052 退款成本回转证据行（展示 refund_view 与待补证据）。 */
+export function buildRefundCostRows(block = {}) {
+  const items = Array.isArray(block.items) ? block.items : []
+  return items.map((row) => ({
+    returnNo: row?.returnNo ?? EMPTY_TEXT,
+    orderRef: row?.orderRef ?? EMPTY_TEXT,
+    currency: row?.currency ?? EMPTY_TEXT,
+    reason: row?.reason ?? EMPTY_TEXT,
+    state: row?.state ?? EMPTY_TEXT,
+    refundAmount: row?.refundAmount ?? EMPTY_TEXT,
+    amount: row?.refundAmount ?? EMPTY_TEXT,
+    requested: row?.requested ?? EMPTY_TEXT,
+    authorized: row?.authorized ?? EMPTY_TEXT,
+    actual: row?.actual ?? EMPTY_TEXT,
+    evidenceStatus: row?.evidenceStatus ?? EMPTY_TEXT,
+    inspectionRecord: row?.inspectionRecord ?? '待补',
+    inventoryDisposal: row?.inventoryDisposal ?? '待补',
+    costReversal: row?.costReversal ?? '待补证据',
+    note: row?.note ?? block.message ?? ''
+  }))
+}
+
+/** FR-053 敏感性对比行展示。 */
+export function buildSensitivityRows(rows = []) {
+  if (!Array.isArray(rows)) return []
+  return rows.map((row) => ({
+    factor: row?.factor ?? EMPTY_TEXT,
+    factorLabel: row?.factorLabel ?? row?.factor ?? EMPTY_TEXT,
+    delta: row?.delta ?? EMPTY_TEXT,
+    direction: row?.direction,
+    directionLabel: labelOf(SENSITIVITY_DIRECTION_LABELS, row?.direction, EMPTY_TEXT),
+    adjustedProfit: row?.adjustedProfit ?? EMPTY_TEXT,
+    profitChange: row?.profitChange ?? EMPTY_TEXT,
+    adjustedRate: row?.adjustedRate ?? EMPTY_TEXT,
+    responsibleAction: row?.responsibleAction || EMPTY_TEXT,
+    note: row?.note || ''
+  }))
 }

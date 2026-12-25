@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
+from contexts.profit_recon.domain.evidence import SalesReturn
 from contexts.profit_recon.domain.models import (
     AccountingPeriod,
     AccountReceivable,
@@ -31,6 +32,29 @@ class ProfitErpReadPort(Protocol):
 
     def fetch_order_fx(self, record_id: str, order_sn: str) -> HistoricalFx | None:
         """读取单据保存的历史汇率；缺失时返回 None，不使用默认汇率。"""
+        ...
+
+
+@runtime_checkable
+class ProfitEvidencePort(Protocol):
+    """P1 证据补充端口：报表口径对照与退货退款证据（失败时由服务降级）。"""
+
+    def fetch_sales_report(
+        self,
+        kind: str = "profit",
+        granularity: str = "month",
+        *,
+        sku: str | None = None,
+        date_from: date | str | None = None,
+        date_to: date | str | None = None,
+        store_name: str | None = None,
+        site: str | None = None,
+    ) -> Mapping[str, Any]:
+        """读取服务端销售/利润汇总。"""
+        ...
+
+    def fetch_return_evidence(self, start: date, end: date) -> list[SalesReturn]:
+        """按日期区间读取规范化退货单证据。"""
         ...
 
 

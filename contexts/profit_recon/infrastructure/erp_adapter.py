@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 
+from contexts.profit_recon.domain.evidence import SalesReturn
 from contexts.profit_recon.domain.models import (
     AccountingPeriod,
     AccountReceivable,
@@ -109,7 +110,7 @@ def _map_economics(raw: Any) -> OrderEconomics | None:
     )
 
 
-def _map_order(row: Mapping[str, Any]) -> SalesOrder | None:
+def _map_order(row: Mapping[str, Any], sku: str | None = None) -> SalesOrder | None:
     """把 ERP 订单行映射为领域 SalesOrder；缺关键日期或币种的行跳过。"""
     record_id = str(row.get("id") or row.get("order_sn") or "").strip()
     order_sn = str(row.get("order_sn") or "").strip()
@@ -123,6 +124,7 @@ def _map_order(row: Mapping[str, Any]) -> SalesOrder | None:
         currency=currency,
         order_date=order_date,
         economics=_map_economics(row.get("economics")),
+        sku=sku,
     )
 
 
@@ -195,6 +197,36 @@ def _map_fx(row: Mapping[str, Any]) -> HistoricalFx | None:
     quote = str(row.get("quote_currency") or "CNY").strip().upper()
     return HistoricalFx(
         rate=rate, fx_date=fx_date, source=source, base_currency=base, quote_currency=quote
+    )
+
+
+def _text_or_none(value: Any) -> str | None:
+    """把原始字段转为去空白文本；缺失、布尔或容器类型返回 None。"""
+    if value is None or isinstance(value, bool) or isinstance(value, (Mapping, list, tuple)):
+        return None
+    text = str(value).strip()
+    return text if text else None
+
+
+def _map_sales_return(row: Mapping[str, Any]) -> SalesReturn | None:
+    """把退货单行映射为领域证据模型；缺退货单号时跳过。"""
+    return_no = str(row.get("return_no") or row.get("id") or "").strip()
+    if not return_no:
+        return None
+    order_ref = _text_or_none(row.get("order_sn")) or _text_or_none(row.get("order_id"))
+    refund_view = row.get("refund_view")
+    view = refund_view if isinstance(refund_view, Mapping) else {}
+    return SalesReturn(
+        return_no=return_no,
+        order_ref=order_ref,
+        reason=_text_or_none(row.get("reason")),
+        refund_amount=_to_decimal(row.get("refund_amount")),
+        currency=_text_or_none(row.get("currency")),
+        state=_text_or_none(row.get("state")),
+        requested=_text_or_none(view.get("requested")),
+        authorized=_text_or_none(view.get("authorized")),
+        actual=_text_or_none(view.get("actual")),
+        evidence_status=_text_or_none(view.get("evidence_status")),
     )
 
 
@@ -413,7 +445,7 @@ class ProfitReconErpAdapter:
             for row in self._http.iter_items("/api/v1/sales-orders", params):
                 if not _order_has_sku(row, sku):
                     continue
-                order = _map_order(row)
+                order = _map_order(row, sku)
                 if order is None or order.record_id in seen:
                     continue
                 seen.add(order.record_id)
@@ -503,3 +535,16 @@ class ProfitReconErpAdapter:
     def fetch_sales_returns(self, **filters: Any) -> list[dict[str, Any]]:
         """读取退货单（退款金额/退货类型）。"""
         return self._list("/api/v1/sales-returns", filters)
+
+    def fetch_return_evidence(self, start: date, end: date) -> list[SalesReturn]:
+        """按日期区间读取退货单并映射为退款证据模型。"""
+        rows = self._list(
+            "/api/v1/sales-returns",
+            {"date_from": start.isoformat(), "date_to": end.isoformat()},
+        )
+        mapped: list[SalesReturn] = []
+        for row in rows:
+            item = _map_sales_return(row)
+            if item is not None:
+                mapped.append(item)
+        return mapped

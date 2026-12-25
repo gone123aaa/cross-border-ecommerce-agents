@@ -55,6 +55,49 @@
       <div v-else-if="!bridgeLoading" class="empty-block">
         <el-empty description="输入 SKU 与日期后运行利润桥" />
       </div>
+
+      <!-- FR-053 敏感性分析（复用上方 SKU 与日期区间） -->
+      <div class="sensitivity-panel">
+        <div class="section-head">
+          <div>
+            <h3>敏感性分析（单因素）</h3>
+            <p>复用上方 SKU 与日期区间；正数表示费用/成本增加，负数表示减少，留空不列入对比。</p>
+          </div>
+          <el-button type="warning" plain :loading="sensitivityLoading" @click="runSensitivity">
+            运行敏感性分析
+          </el-button>
+        </div>
+        <el-form :inline="true" class="filter-form">
+          <el-form-item label="广告费变动">
+            <el-input-number
+              v-model="sensitivityForm.advertising"
+              :step="10"
+              controls-position="right"
+              placeholder="如 50"
+            />
+          </el-form-item>
+          <el-form-item label="退款变动">
+            <el-input-number
+              v-model="sensitivityForm.refund"
+              :step="10"
+              controls-position="right"
+              placeholder="如 50"
+            />
+          </el-form-item>
+          <el-form-item label="成本变动">
+            <el-input-number
+              v-model="sensitivityForm.cost"
+              :step="10"
+              controls-position="right"
+              placeholder="如 50"
+            />
+          </el-form-item>
+        </el-form>
+        <div v-if="sensitivityError" class="error-block" role="alert">
+          {{ sensitivityError }}
+        </div>
+        <SensitivityResult v-if="sensitivityResult" :record="sensitivityResult" />
+      </div>
     </section>
 
     <!-- 结算对账页签 -->
@@ -114,6 +157,7 @@
           <el-select v-model="historyQuery.analysisType" clearable placeholder="全部">
             <el-option label="利润桥" value="profit_bridge" />
             <el-option label="结算对账" value="reconciliation" />
+            <el-option label="敏感性分析" value="sensitivity" />
           </el-select>
         </el-form-item>
         <el-form-item label="每页">
@@ -159,6 +203,7 @@ import {
 } from '@/api/profitRecon'
 import ProfitBridgeResult from './ProfitBridgeResult.vue'
 import ReconciliationResult from './ReconciliationResult.vue'
+import SensitivityResult from './SensitivityResult.vue'
 import HistoryList from './HistoryList.vue'
 import AnalysisDetail from './AnalysisDetail.vue'
 
@@ -281,6 +326,51 @@ function splitSkus(input) {
     .filter((s) => s.length)
 }
 
+// 敏感性分析
+const sensitivityForm = ref({ advertising: 50, refund: 50, cost: 50 })
+const sensitivityResult = ref(null)
+const sensitivityLoading = ref(false)
+const sensitivityError = ref('')
+const SENSITIVITY_FACTORS = ['advertising', 'refund', 'cost']
+
+function runSensitivity() {
+  const skus = splitSkus(bridgeForm.value.skusInput)
+  if (!skus.length) {
+    sensitivityError.value = '至少输入 1 个 SKU'
+    return
+  }
+  const adjustments = SENSITIVITY_FACTORS.filter(
+    (factor) =>
+      sensitivityForm.value[factor] !== null &&
+      sensitivityForm.value[factor] !== undefined &&
+      sensitivityForm.value[factor] !== ''
+  ).map((factor) => ({ factor, delta: String(sensitivityForm.value[factor]) }))
+  if (!adjustments.length) {
+    sensitivityError.value = '至少填写 1 个单因素变动量'
+    return
+  }
+  sensitivityError.value = ''
+  sensitivityLoading.value = true
+  const payload = {
+    analysisType: 'sensitivity',
+    skus,
+    start: bridgeForm.value.start,
+    end: bridgeForm.value.end,
+    adjustments
+  }
+  createAnalysis(payload)
+    .then((data) => {
+      sensitivityResult.value = data
+      ElMessage.success('敏感性分析已生成')
+    })
+    .catch((err) => {
+      sensitivityError.value = err?.message || '敏感性分析运行失败'
+    })
+    .finally(() => {
+      sensitivityLoading.value = false
+    })
+}
+
 onMounted(() => {})
 </script>
 
@@ -343,5 +433,15 @@ onMounted(() => {})
 }
 .empty-block {
   padding: 40px 0;
+}
+.sensitivity-panel {
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px dashed #dcdfe6;
+}
+.sensitivity-panel h3 {
+  font-size: 16px;
+  margin: 0 0 4px;
+  color: #1f2430;
 }
 </style>

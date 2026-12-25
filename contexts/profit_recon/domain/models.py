@@ -25,6 +25,7 @@ class AnalysisType(StrEnum):
 
     PROFIT_BRIDGE = "profit_bridge"
     RECONCILIATION = "reconciliation"
+    SENSITIVITY = "sensitivity"
 
 
 class DeductionStatus(StrEnum):
@@ -131,6 +132,7 @@ class SalesOrder:
     economics: OrderEconomics | None = None
     received_minor: int | None = None
     actual_refund_minor: int | None = None
+    sku: str | None = None
 
 
 # 四类口径定义：金额口径不同，不得混用或相互替代。
@@ -197,6 +199,63 @@ class ProfitBridgeResult:
     net_cash_received: Decimal | None = None
     settlement: Decimal | None = None
     caliber_version: str = "classroom-v1"
+
+
+@dataclass(frozen=True)
+class SkuProfitSummary:
+    """单个 SKU 的利润桥摘要，用于 FR-046 多 SKU 合计。"""
+
+    sku: str
+    order_amount: Decimal | None
+    net_sales: Decimal | None
+    contribution_profit: Decimal | None
+    contribution_rate: Decimal | None
+    complete: bool = True
+    issue_codes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class SkuProfitTotal:
+    """多 SKU 合计：先汇总金额，再计算合计贡献率。"""
+
+    sku_count: int
+    net_sales: Decimal | None
+    contribution_profit: Decimal | None
+    contribution_rate: Decimal | None
+    issues: tuple[ProfitIssue, ...] = ()
+
+
+@dataclass(frozen=True)
+class SensitivityAdjustment:
+    """FR-053 单因素变动量与方向（正数增加支出/成本，负数减少）。"""
+
+    factor: str
+    delta: Decimal
+
+
+@dataclass(frozen=True)
+class SensitivityRow:
+    """单因素敏感性对比行。"""
+
+    factor: str
+    factor_label: str
+    delta: Decimal
+    direction: str
+    adjusted_profit: Decimal | None
+    profit_change: Decimal | None
+    adjusted_rate: Decimal | None
+    responsible_action: str
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class SensitivityResult:
+    """敏感性分析结果：基准与各单因素对比行。"""
+
+    net_sales: Decimal | None
+    baseline_profit: Decimal | None
+    rows: tuple[SensitivityRow, ...] = ()
+    issues: tuple[ProfitIssue, ...] = ()
 
 
 @dataclass(frozen=True)
