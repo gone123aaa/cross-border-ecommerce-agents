@@ -10,6 +10,7 @@ import random
 import httpx
 import pytest
 
+from contexts.product_research.infrastructure import compliance_http
 from contexts.product_research.infrastructure.compliance_http import (
     BROWSER_ACCEPT,
     BROWSER_ACCEPT_ENCODING,
@@ -391,3 +392,46 @@ def test_diagnostics_reset_between_calls_and_record_timeout():
         assert client.last_error == ""
     finally:
         client.close()
+
+
+def test_client_passes_proxy_url_to_httpx(monkeypatch) -> None:
+    """提供 proxy_url 时透传给 httpx.Client（仅评论适配器使用代理）。"""
+    captured: dict = {}
+
+    class _FakeClient:
+        def __init__(self, **kwargs) -> None:
+            captured.update(kwargs)
+
+        def close(self) -> None:
+            captured["closed"] = True
+
+    monkeypatch.setattr(compliance_http.httpx, "Client", _FakeClient)
+    client = ComplianceHttpClient(
+        proxy_url="http://proxy-user:secret-pass@proxy.example.com:18347",
+        browser_headers=True,
+    )
+    client.close()
+
+    assert captured["proxy"] == (
+        "http://proxy-user:secret-pass@proxy.example.com:18347"
+    )
+    assert captured["closed"] is True
+
+
+def test_client_without_proxy_keeps_default_httpx_client(monkeypatch) -> None:
+    """未配置或空白 proxy_url 时不启用代理（proxy 为 None）。"""
+    captured: dict = {}
+
+    class _FakeClient:
+        def __init__(self, **kwargs) -> None:
+            captured.update(kwargs)
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(compliance_http.httpx, "Client", _FakeClient)
+    for value in (None, "", "   "):
+        captured.clear()
+        client = ComplianceHttpClient(proxy_url=value)
+        client.close()
+        assert captured.get("proxy") is None

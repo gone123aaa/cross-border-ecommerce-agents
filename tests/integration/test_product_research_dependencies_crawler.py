@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from contexts.product_research.infrastructure.amazon_review_adapter import (
+    AmazonReviewAdapter,
+)
 from contexts.product_research.infrastructure.compliance_http import (
     BROWSER_ACCEPT,
     BROWSER_ACCEPT_ENCODING,
@@ -15,6 +18,7 @@ from contexts.product_research.infrastructure.fake_data_adapters import (
     FakeSupplierAdapter,
     FakeTrendAdapter,
 )
+from contexts.product_research.infrastructure.fake_llm_adapter import FakeLLMAdapter
 from contexts.product_research.infrastructure.supplier_adapter import (
     SupplierSearchAdapter,
 )
@@ -97,7 +101,6 @@ def test_container_policy_shared_by_adapters_and_trends():
         assert amazon._http._respect_robots is False
     finally:
         amazon._http.close()
-        llm.close()
 
 
 def test_container_does_not_wire_renderer_by_default():
@@ -187,3 +190,56 @@ def test_container_renderer_without_cookie_returns_fallback_without_network():
     finally:
         container._llm.close()
         supplier._http.close()
+
+
+def test_container_wires_amazon_review_proxy_only_for_review_adapter():
+    """配置 Amazon 评论代理时仅评论适配器使用独立代理客户端，其余适配器不变。"""
+    container = build_product_research_container(
+        _settings(
+            amazon_review_proxy_url=(
+                "http://proxy-user:secret-pass@proxy.example.com:18347"
+            )
+        ),
+        None,  # type: ignore[arg-type]
+        llm=FakeLLMAdapter(),
+        amazon=object(),
+        trend=FakeTrendAdapter(),
+        category=FakeCategoryAdapter(),
+        keyword=FakeKeywordAdapter(),
+        supplier=FakeSupplierAdapter(),
+    )
+
+    llm, amazon, trend, category, review, keyword, supplier = (
+        container._resolve_adapters()
+    )
+    try:
+        assert isinstance(review, AmazonReviewAdapter)
+        assert isinstance(review._http, ComplianceHttpClient)
+        # 独立代理客户端开启了 httpx 代理挂载，其余共享客户端不受影响
+        assert review._http._client._mounts
+        assert review._http._respect_robots is False
+    finally:
+        review._http.close()
+
+
+def test_container_review_keeps_shared_http_client_without_proxy():
+    """未配置评论代理时评论适配器继续共享容器 HTTP 客户端且不启用代理。"""
+    container = build_product_research_container(
+        _settings(),
+        None,  # type: ignore[arg-type]
+        llm=FakeLLMAdapter(),
+        trend=FakeTrendAdapter(),
+        category=FakeCategoryAdapter(),
+        keyword=FakeKeywordAdapter(),
+        supplier=FakeSupplierAdapter(),
+    )
+
+    llm, amazon, trend, category, review, keyword, supplier = (
+        container._resolve_adapters()
+    )
+    try:
+        assert isinstance(review, AmazonReviewAdapter)
+        assert review._http is amazon._http
+        assert not review._http._client._mounts
+    finally:
+        amazon._http.close()

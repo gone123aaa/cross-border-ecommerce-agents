@@ -189,7 +189,18 @@ class ProductResearchContainer:
                 if self._review_override is not None:
                     self._review = self._review_override
                 else:
-                    self._review = AmazonReviewAdapter(_shared_http())
+                    # 配置评论代理时仅评论适配器使用独立代理客户端，其余保持共享直连
+                    review_proxy = self._settings.amazon_review_proxy_url.strip()
+                    if review_proxy:
+                        review_http = ComplianceHttpClient(
+                            policy=policy,
+                            browser_headers=True,
+                            respect_robots=False,
+                            proxy_url=review_proxy,
+                        )
+                        self._review = AmazonReviewAdapter(review_http)
+                    else:
+                        self._review = AmazonReviewAdapter(_shared_http())
             if self._keyword is None:
                 if self._keyword_override is not None:
                     self._keyword = self._keyword_override

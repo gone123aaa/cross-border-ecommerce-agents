@@ -34,6 +34,7 @@ def test_settings_can_be_constructed_explicitly_without_env(monkeypatch) -> None
         "1688_COOKIE",
         "SUPPLIER_RENDER_TIMEOUT_SECONDS",
         "SUPPLIER_RENDER_MIN_INTERVAL_SECONDS",
+        "AMAZON_REVIEW_PROXY_URL",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -69,6 +70,8 @@ def test_settings_can_be_constructed_explicitly_without_env(monkeypatch) -> None
     assert cfg.supplier_1688_cookie == ""
     assert cfg.supplier_render_timeout_seconds == 30.0
     assert cfg.supplier_render_min_interval_seconds == 60.0
+    # Amazon 评论代理默认关闭（空字符串）。
+    assert cfg.amazon_review_proxy_url == ""
 
 
 def test_erp_write_is_disabled_by_default() -> None:
@@ -163,6 +166,25 @@ def test_supplier_cookie_accepts_legacy_env_alias(monkeypatch) -> None:
 
     assert cfg.supplier_1688_cookie == "legacy-cookie-value"
     assert "legacy-cookie-value" not in repr(cfg)
+
+
+def test_amazon_review_proxy_url_can_be_overridden_and_hidden(monkeypatch) -> None:
+    """Amazon 评论代理可由环境变量覆盖，且代理账号密码不出现在 repr。"""
+    monkeypatch.setenv(
+        "AMAZON_REVIEW_PROXY_URL",
+        "http://proxy-user:secret-proxy-pass@proxy.example.com:18347",
+    )
+
+    cfg = Settings(
+        _env_file=None,
+        database_url="sqlite:///:memory:",
+        jwt_secret="unit-test-jwt-secret",
+    )
+
+    assert cfg.amazon_review_proxy_url == (
+        "http://proxy-user:secret-proxy-pass@proxy.example.com:18347"
+    )
+    assert "secret-proxy-pass" not in repr(cfg)
 
 
 @pytest.mark.parametrize(

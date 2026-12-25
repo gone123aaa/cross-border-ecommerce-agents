@@ -102,6 +102,7 @@ class ComplianceHttpClient:
         browser_headers: 是否使用浏览器风格请求头，默认 False（保持原请求头不变）。
         respect_robots: 是否检查 robots.txt，默认 True。
         follow_redirects: 是否跟随重定向，默认 True。
+        proxy_url: 可选代理 URL（如 http://user:pass@host:port）；为空/None 时不启用代理。
     """
 
     def __init__(
@@ -115,6 +116,7 @@ class ComplianceHttpClient:
         browser_headers: bool = False,
         respect_robots: bool = True,
         follow_redirects: bool = True,
+        proxy_url: str | None = None,
     ) -> None:
         self._policy = policy or CrawlerPolicy()
         self._sleep = sleep
@@ -147,11 +149,14 @@ class ComplianceHttpClient:
             }
         # 按 origin 缓存 robots 解析器；None 表示允许全部（404/410 或其他 4xx）
         self._robots_cache: dict[str, RobotFileParser | None] = {}
+        # 仅允许非空白字符串启用代理；代理凭据只在 httpx 客户端内部使用，不写入日志
+        proxy = proxy_url.strip() if isinstance(proxy_url, str) else ""
         self._client = httpx.Client(
             timeout=self._policy.timeout_seconds,
             transport=transport,
             follow_redirects=follow_redirects,
             headers=headers,
+            proxy=proxy or None,
         )
 
     def __enter__(self) -> ComplianceHttpClient:
