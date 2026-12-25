@@ -250,3 +250,17 @@ def test_unknown_fee_or_missing_economics_does_not_become_zero() -> None:
         [ORDER, replace(ORDER, record_id="o2", economics=None)], {"o1": FX}
     )
     assert result.settlement is None and result.net_cash_received is None
+
+
+def test_real_bridge_subtracts_refund_once_and_keeps_deduction_line() -> None:
+    """真实口径退款只经净销售扣除一次，不在扣费表重复扣减。"""
+    refunded = replace(ORDER, economics=OrderEconomics(2056, 308, 500, 1248, 7000))
+    result = calculate_sku_profit([refunded], {"o1": FX})
+    assert result.order_amount == Decimal("20.56")
+    assert result.net_sales == Decimal("15.56")
+    assert result.contribution_profit == Decimal("2.48")
+    assert result.contribution_rate == Decimal("2.48") / Decimal("15.56")
+    lines = {line.key: line for line in result.deductions}
+    assert lines["refund"].amount == Decimal("5.00")
+    assert lines["refund"].status is DeductionStatus.DEDUCTED
+    assert "不重复" in lines["refund"].reason

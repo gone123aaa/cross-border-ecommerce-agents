@@ -154,6 +154,8 @@ def test_refund_evidence_queries_refund_flagged_order_ids(env) -> None:
         record = service.run_profit_bridge(
             skus=["SKU-A"], start=START, end=END, actor="finance"
         )
+        assert record.result["netSales"] == "15.56"
+        assert record.result["contributionProfit"] == "2.48"
         refund_block = record.result["refundCostEvidence"]
         assert refund_block["status"] == "needs_evidence"
         assert refund_block["autoReversedCost"] is False

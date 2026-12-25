@@ -236,7 +236,13 @@ def calculate_sku_profit(
     net = gross - refund
     lines = (
         DeductionLine("combined_fee", "费（平台费 + 履约费，合并）", fee, DeductionStatus.DEDUCTED),
-        DeductionLine("refund", "退款", refund, DeductionStatus.DEDUCTED),
+        DeductionLine(
+            "refund",
+            "退款",
+            refund,
+            DeductionStatus.DEDUCTED,
+            "已从毛额扣减，不重复扣除",
+        ),
         DeductionLine("discount", "折扣", None, DeductionStatus.DEDUCTED, "已含在毛额，不重复扣减"),
         DeductionLine(
             "cogs",
@@ -253,7 +259,8 @@ def calculate_sku_profit(
     rate = None
     bridge_complete = complete and all_fx and cogs is not None
     if bridge_complete:
-        profit, rate = _assemble(net, lines[:2] + lines[3:])
+        # 净销售已扣除退款，这里只再扣费用与商品成本，避免退款重复扣减。
+        profit, rate = _assemble(net, lines[:1] + lines[3:])
         if rate is None:
             issues.append(ProfitIssue("nonpositive_net_sales", "净销售不大于零，不输出贡献率"))
     else:
