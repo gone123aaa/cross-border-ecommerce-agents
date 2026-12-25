@@ -16,6 +16,7 @@ FROZEN_ROUTES = {
     ("get", "/api/v1/auth/me"),
     ("post", "/api/v1/auth/switch-identity"),
     ("get", "/api/v1/supply-chain/dashboard/overview"),
+    ("post", "/api/v1/supply-chain/control-plane/route"),
     ("get", "/api/v1/supply-chain/decisions/demo"),
     ("post", "/api/v1/supply-chain/runs"),
     ("get", "/api/v1/supply-chain/runs"),
@@ -110,6 +111,16 @@ def test_write_request_schemas_use_camel_case_fields(api: ApiHarness) -> None:
         "forceRefresh",
     }
     assert set(research_schema["required"]) == {"query"}
+    control_schema = schemas["ControlPlaneRouteRequest"]
+    assert set(control_schema["properties"]) == {
+        "module",
+        "action",
+        "amount",
+        "agent",
+        "target",
+        "autonomyLevel",
+    }
+    assert set(control_schema["required"]) == {"action", "amount"}
 
 
 def test_supply_chain_operations_tagged(api: ApiHarness) -> None:

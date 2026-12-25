@@ -75,6 +75,12 @@ export const NAV_MODULES = Object.freeze(
       title: '供应链计划',
       items: [
         {
+          key: 'supply-chain-control-panel',
+          title: '控制面板',
+          routeName: 'ControlPanel',
+          path: '/control-panel'
+        },
+        {
           key: 'supply-chain-dashboard',
           title: '供应链计划看板',
           routeName: 'Dashboard',

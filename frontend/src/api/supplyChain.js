@@ -140,6 +140,18 @@ export function fetchLedger(params = {}, config = {}) {
 }
 
 /**
+ * 控制面路由判定（Tab0 控制面板）：风险分级 → 策略矩阵 → 写动作账本。
+ *
+ * @param {{ module?: string, action: string, amount: number, agent?: string, target?: string, autonomyLevel?: string }} payload 路由判定载荷（驼峰）
+ * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方内联展示错误）
+ * @returns {Promise<Record<string, unknown>>} 判定结果（含决策、风险、审批人、策略版本与账本 ID）
+ * @throws {Error} 请求失败时 reject
+ */
+export function routeControlPlane(payload, config = {}) {
+  return request.post(`${BASE}/control-plane/route`, payload, config)
+}
+
+/**
  * 分页查询策略版本列表（附带 activeVersion）。
  *
  * @param {{ page?: number, pageSize?: number }} [params] 分页参数

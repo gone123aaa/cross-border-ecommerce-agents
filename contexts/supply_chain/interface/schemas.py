@@ -12,15 +12,17 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from contexts.supply_chain.application.services import (
+    ControlPlaneRouteResult,
     DashboardOverview,
     DecisionPreview,
     PolicyVersionsView,
 )
 from contexts.supply_chain.domain.models import (
     ActionLedgerEntry,
+    ActionType,
     Approval,
     AutonomyLevel,
     Draft,
@@ -51,6 +53,42 @@ class ResumeRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     as_of: date | None = Field(default=None, alias="asOf")
+
+
+class ControlPlaneRouteRequest(BaseModel):
+    """POST /control-plane/route 请求体（camelCase 别名，拒绝未知字段）。"""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    module: str = Field(default="supply_chain", min_length=1, max_length=64)
+    action: ActionType
+    amount: Decimal = Field(ge=0)
+    agent: str = Field(default="procurement_agent", max_length=64)
+    target: str = Field(default="", max_length=128)
+    autonomy_level: AutonomyLevel | None = Field(default=None, alias="autonomyLevel")
+
+    @field_validator("amount")
+    @classmethod
+    def _validate_amount(cls, value: Decimal) -> Decimal:
+        """金额必须是有限数值。"""
+        if not value.is_finite():
+            raise ValueError("金额必须是非负有限数值")
+        return value
+
+    @field_validator("module")
+    @classmethod
+    def _validate_module(cls, value: str) -> str:
+        """去除空白并拒绝空模块名。"""
+        cleaned = " ".join(value.split())
+        if not cleaned:
+            raise ValueError("module 不能为空")
+        return cleaned
+
+    @field_validator("agent", "target")
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        """去除首尾空白并合并连续空白（target 允许为空）。"""
+        return " ".join(value.split())
 
 # 预览响应中扁平展开的决策字段（除 sku/asOf 外的 camelCase 字段）。
 _PREVIEW_DECISION_FIELDS = (
@@ -427,6 +465,32 @@ def serialize_policy_version(version: PolicyVersion, *, active: bool) -> dict[st
             "approvalLimit": _number(version.thresholds.approval_limit),
         },
         "autonomyLevel": version.autonomy_level.value,
+    }
+
+
+def serialize_control_plane_route(result: ControlPlaneRouteResult) -> dict[str, Any]:
+    """把控制面路由判定结果转为 camelCase 字典。"""
+    return {
+        "module": result.module,
+        "action": result.action.value,
+        "amount": _number(result.amount),
+        "agent": result.agent,
+        "target": result.target,
+        "riskLevel": result.risk_level.value,
+        "decision": result.decision.value,
+        "approvalRequired": result.approval_required,
+        "requiredApprovers": list(result.required_approvers),
+        "policyVersion": result.policy_version,
+        "autonomyLevel": result.autonomy_level.value,
+        "policyAutonomyLevel": result.policy_autonomy_level.value,
+        "autonomyOverridden": result.autonomy_overridden,
+        "thresholds": {
+            "autoLimit": _number(result.thresholds.auto_limit),
+            "approvalLimit": _number(result.thresholds.approval_limit),
+        },
+        "ledgerRecordId": result.ledger_record_id,
+        "ledgerObjectId": result.ledger_object_id,
+        "explanation": result.explanation,
     }
 
 

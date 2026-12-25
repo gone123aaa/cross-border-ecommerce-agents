@@ -31,6 +31,7 @@ from contexts.supply_chain.domain.models import (
     LedgerFilter,
     Permission,
     PolicyDecision,
+    PolicyThresholds,
     PolicyVersion,
     PurchaseOrder,
     PurchaseOrderRequest,
@@ -115,6 +116,29 @@ class DashboardOverview:
     approval_route_distribution: dict[str, int]
     pending_approval_count: int
     recent_runs: list[Run]
+
+
+@dataclass(frozen=True)
+class ControlPlaneRouteResult:
+    """控制面路由判定结果：风险、策略判定、审批人与账本记录。"""
+
+    module: str
+    action: ActionType
+    amount: Decimal
+    agent: str
+    target: str
+    risk_level: RiskLevel
+    decision: PolicyDecision
+    approval_required: bool
+    required_approvers: tuple[str, ...]
+    autonomy_level: AutonomyLevel
+    policy_autonomy_level: AutonomyLevel
+    autonomy_overridden: bool
+    policy_version: str
+    thresholds: PolicyThresholds
+    ledger_record_id: int | None
+    ledger_object_id: str
+    explanation: str
 
 
 _STOP_REASON_TEXT: dict[StopReason, str] = {
@@ -667,6 +691,127 @@ class SupplyChainService:
         except ValueError:
             active = None
         return PolicyVersionsView(active=active, versions=versions)
+
+    def route_control_plane_action(
+        self,
+        *,
+        module: str = "supply_chain",
+        action: ActionType,
+        amount: Decimal,
+        agent: str = "",
+        target: str = "",
+        autonomy_level: AutonomyLevel | None = None,
+    ) -> ControlPlaneRouteResult:
+        """控制面路由判定：风险分级 → 策略矩阵 → 写动作账本（不改变业务状态）。
+
+        只读动作始终 auto；付款动作始终 deny；其余写操作按当前生效策略阈值与
+        自治档（可由调用方临时模拟覆盖，不写回策略）判定并记录一条账本。
+
+        Args:
+            module: 动作所属模块，当前仅支持 supply_chain。
+            action: 动作类型。
+            amount: 金额（非负有限 Decimal）。
+            agent: 发起动作的 Agent 标识（空白时使用 procurement_agent）。
+            target: 动作对象（可选）。
+            autonomy_level: 可选模拟自治档；缺省使用当前生效策略版本自治档。
+
+        Returns:
+            ControlPlaneRouteResult（含风险、判定、审批人、策略版本与账本 ID）。
+
+        Raises:
+            ValueError: 模块不支持、动作/金额/自治档非法或没有生效策略版本。
+        """
+        cleaned_module = (module or "").strip()
+        if cleaned_module != "supply_chain":
+            raise ValueError("暂不支持该模块的控制面路由")
+        if not isinstance(action, ActionType):
+            raise ValueError("不支持的动作类型")
+        if (
+            not isinstance(amount, Decimal)
+            or not amount.is_finite()
+            or amount < 0
+        ):
+            raise ValueError("金额必须是非负有限数值")
+        cleaned_agent = " ".join((agent or "").split()) or "procurement_agent"
+        cleaned_target = " ".join((target or "").split())
+        if len(cleaned_agent) > 64:
+            raise ValueError("agent 长度不能超过 64")
+        if len(cleaned_target) > 128:
+            raise ValueError("target 长度不能超过 128")
+
+        policy = self._policies.get_active()
+        thresholds = policy.thresholds
+        effective_autonomy = autonomy_level or policy.autonomy_level
+        if not isinstance(effective_autonomy, AutonomyLevel):
+            raise ValueError("不支持的自治档")
+        autonomy_overridden = effective_autonomy is not policy.autonomy_level
+        risk_level = classify_risk(amount, thresholds)
+        evaluation = evaluate_policy(action, risk_level, effective_autonomy)
+        approval_required = evaluation.decision in (
+            PolicyDecision.APPROVAL,
+            PolicyDecision.MULTI_APPROVAL,
+        )
+        if action is ActionType.READ:
+            action_note = "只读动作始终自动放行（auto）"
+        elif action is ActionType.PAYMENT:
+            action_note = "付款动作始终拒绝自动执行（deny），需人工处理"
+        else:
+            action_note = (
+                f"写操作在 {effective_autonomy.value} 自治档与 {risk_level.value} "
+                f"风险下判定为 {evaluation.decision.value}"
+            )
+        approver_text = (
+            f"，所需审批人：{'、'.join(evaluation.required_approvers)}"
+            if approval_required
+            else ""
+        )
+        explanation = (
+            f"{action_note}（金额 {_fmt_decimal(amount)}，策略版本 {policy.version}"
+            f"{approver_text}）"
+        )
+        ledger_object_id = _new_id("route")
+        ledger = self._append_ledger(
+            action_type=action,
+            object_type="control_plane",
+            object_id=ledger_object_id,
+            result=evaluation.decision.value,
+            idempotency_key=None,
+            policy_version=policy.version,
+            risk_level=risk_level,
+            detail={
+                "module": cleaned_module,
+                "action": action.value,
+                "amount": _decimal_str(amount),
+                "agent": cleaned_agent,
+                "target": cleaned_target,
+                "riskLevel": risk_level.value,
+                "decision": evaluation.decision.value,
+                "approvalRequired": approval_required,
+                "requiredApprovers": list(evaluation.required_approvers),
+                "autonomyLevel": effective_autonomy.value,
+                "policyAutonomyLevel": policy.autonomy_level.value,
+                "autonomyOverridden": autonomy_overridden,
+            },
+        )
+        return ControlPlaneRouteResult(
+            module=cleaned_module,
+            action=action,
+            amount=amount,
+            agent=cleaned_agent,
+            target=cleaned_target,
+            risk_level=risk_level,
+            decision=evaluation.decision,
+            approval_required=approval_required,
+            required_approvers=evaluation.required_approvers,
+            autonomy_level=effective_autonomy,
+            policy_autonomy_level=policy.autonomy_level,
+            autonomy_overridden=autonomy_overridden,
+            policy_version=policy.version,
+            thresholds=thresholds,
+            ledger_record_id=ledger.record_id,
+            ledger_object_id=ledger_object_id,
+            explanation=explanation,
+        )
 
     def rollback_policy_version(self, version: str, *, role: Role) -> PolicyVersion:
         """回滚当前生效策略版本到指定已登记版本（FR-039）。

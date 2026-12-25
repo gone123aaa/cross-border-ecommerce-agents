@@ -28,10 +28,12 @@ from contexts.supply_chain.interface.dependencies import (
     translate_domain_errors,
 )
 from contexts.supply_chain.interface.schemas import (
+    ControlPlaneRouteRequest,
     ResumeRequest,
     RunCreateRequest,
     paginate,
     serialize_approval,
+    serialize_control_plane_route,
     serialize_dashboard,
     serialize_draft,
     serialize_draft_detail,
@@ -162,6 +164,29 @@ def dashboard_overview(
     with translate_domain_errors():
         overview = service.dashboard_overview()
     return ok(serialize_dashboard(overview))
+
+
+@router.post("/control-plane/route")
+def route_control_plane(
+    body: ControlPlaneRouteRequest,
+    role: Role = _RUN,
+    service: SupplyChainService = Depends(get_service),
+) -> dict[str, Any]:
+    """控制面路由判定（Tab0 控制面板）：风险分级 → 策略矩阵 → 写动作账本。
+
+    Raises:
+        BadRequestError: 金额/动作/模块非法或没有生效策略版本。
+    """
+    with translate_domain_errors():
+        result = service.route_control_plane_action(
+            module=body.module,
+            action=body.action,
+            amount=body.amount,
+            agent=body.agent,
+            target=body.target,
+            autonomy_level=body.autonomy_level,
+        )
+    return ok(serialize_control_plane_route(result))
 
 
 @router.get("/runs")

@@ -62,6 +62,12 @@ const routes = [
         }
       },
       {
+        path: '/control-panel',
+        name: 'ControlPanel',
+        component: () => import('@/views/control-panel/index.vue'),
+        meta: { title: '控制面板', requiresAuth: true, permission: PERMISSIONS.READ }
+      },
+      {
         path: '/dashboard',
         name: 'Dashboard',
         component: () => import('@/views/dashboard/index.vue'),
