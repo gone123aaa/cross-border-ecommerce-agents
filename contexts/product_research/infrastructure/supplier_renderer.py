@@ -36,7 +36,7 @@ class SupplierPageRenderer(Protocol):
         ...
 
 
-def _parse_cookie_string(raw: str) -> list[dict[str, str]]:
+def _parse_cookie_string(raw: str, domain: str = _COOKIE_DOMAIN) -> list[dict[str, str]]:
     """把 Cookie 请求头字符串解析为 Playwright Cookie 列表（忽略非法片段）。"""
     cookies: list[dict[str, str]] = []
     for part in (raw or "").split(";"):
@@ -52,7 +52,7 @@ def _parse_cookie_string(raw: str) -> list[dict[str, str]]:
             {
                 "name": name,
                 "value": value,
-                "domain": _COOKIE_DOMAIN,
+                "domain": domain,
                 "path": "/",
             }
         )
@@ -79,17 +79,26 @@ class PlaywrightSupplierRenderer:
         browser_channel: str = "msedge",
         user_agent: str = BROWSER_USER_AGENTS[0],
         headless: bool = True,
+        cookie_domain: str = _COOKIE_DOMAIN,
+        service_label: str = "1688 搜索页",
+        cookie_env_name: str = "SUPPLIER_1688_COOKIE",
+        proxy_url: str | None = None,
     ) -> None:
         """初始化渲染器（不启动浏览器、不导入 playwright）。
 
         Args:
-            cookie: 1688 登录 Cookie 请求头字符串；为空时渲染直接失败。
+            cookie: 登录 Cookie 请求头字符串；为空时渲染直接失败。
             timeout_seconds: 单次页面导航/等待超时（秒），必须为正数。
             min_interval_seconds: 两次渲染之间的最小间隔（秒），不得为负数。
             now: 单调时钟函数，默认 time.monotonic（测试可注入）。
             browser_channel: 浏览器通道，默认使用系统 Edge（msedge）。
             user_agent: 浏览器 User-Agent，默认复用爬虫层浏览器 UA。
             headless: 是否无头运行，默认 True。
+            cookie_domain: Cookie 注入域名，默认 .1688.com。
+            service_label: 错误与限流提示中的服务名称。
+            cookie_env_name: 未配置 Cookie 时提示的环境变量名。
+            proxy_url: 可选浏览器代理 URL（传给 Playwright launch 的 proxy.server）；
+                为空/None 时浏览器直连。
 
         Raises:
             ValueError: 超时非正数或最小间隔为负数。
@@ -99,7 +108,13 @@ class PlaywrightSupplierRenderer:
         if min_interval_seconds < 0:
             raise ValueError("渲染最小间隔不能为负数")
         self._cookie = (cookie or "").strip()
-        self._cookies = _parse_cookie_string(self._cookie)
+        self._cookie_domain = cookie_domain
+        self._service_label = service_label
+        self._cookie_env_name = cookie_env_name
+        self._proxy_url = proxy_url.strip() if isinstance(proxy_url, str) else ""
+        if not self._proxy_url:
+            self._proxy_url = None
+        self._cookies = _parse_cookie_string(self._cookie, cookie_domain)
         # 仅保存非空 Cookie 值用于错误信息脱敏
         self._secret_values = [c["value"] for c in self._cookies if c["value"]]
         self._timeout_seconds = float(timeout_seconds)
@@ -125,7 +140,8 @@ class PlaywrightSupplierRenderer:
         """
         if not self._cookies:
             raise SupplierRenderError(
-                "未配置 1688 登录 Cookie（SUPPLIER_1688_COOKIE），无法渲染 1688 搜索页"
+                f"未配置 {self._service_label} 所需的登录 Cookie"
+                f"（{self._cookie_env_name}），无法加载页面"
             )
         now = self._now()
         if self._last_render_at is not None and self._min_interval_seconds > 0:
@@ -133,7 +149,7 @@ class PlaywrightSupplierRenderer:
             if elapsed < self._min_interval_seconds:
                 remaining = math.ceil(self._min_interval_seconds - elapsed)
                 raise SupplierRenderError(
-                    f"1688 页面渲染请求过于频繁，请 {remaining} 秒后再试"
+                    f"{self._service_label} 渲染请求过于频繁，请 {remaining} 秒后再试"
                 )
         # 先记录时间：即使本次失败也计入最小间隔，避免失败时被连续重试
         self._last_render_at = now
@@ -141,9 +157,14 @@ class PlaywrightSupplierRenderer:
         try:
             sync_playwright = _load_sync_playwright()
             with sync_playwright() as playwright:
-                browser = playwright.chromium.launch(
-                    channel=self._browser_channel, headless=self._headless
-                )
+                launch_kwargs: dict = {
+                    "channel": self._browser_channel,
+                    "headless": self._headless,
+                }
+                if self._proxy_url:
+                    # 浏览器代理：本地网络无法直连目标站时走代理
+                    launch_kwargs["proxy"] = {"server": self._proxy_url}
+                browser = playwright.chromium.launch(**launch_kwargs)
                 try:
                     context = browser.new_context(
                         user_agent=self._user_agent,
@@ -162,7 +183,9 @@ class PlaywrightSupplierRenderer:
                     browser.close()
         except Exception as exc:
             detail = self._sanitize(f"{exc.__class__.__name__}: {exc}")
-            raise SupplierRenderError(f"1688 页面渲染失败：{detail}") from None
+            raise SupplierRenderError(
+                f"{self._service_label} 渲染失败：{detail}"
+            ) from None
 
     def _sanitize(self, text: str) -> str:
         """脱敏错误信息：替换 Cookie 值并截断过长内容。"""

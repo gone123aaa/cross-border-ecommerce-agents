@@ -29,6 +29,16 @@ from contexts.product_research.infrastructure.compliance_http import (
     ComplianceHttpClient,
     CrawlerError,
 )
+from contexts.product_research.infrastructure.supplier_renderer import (
+    SupplierPageRenderer,
+    SupplierRenderError,
+)
+
+# 评论卡片等待选择器（无头渲染路径使用）
+_REVIEW_WAIT_SELECTOR = (
+    '[data-hook="review"], li[id^="customer_review-"], '
+    'article[data-testid="arp-review"]'
+)
 
 
 def _utc_now() -> datetime:
@@ -83,43 +93,99 @@ def _extract_review_title(card: Tag) -> str:
     return _clean_text(title_node)
 
 
+def _clean_review_id(card: Tag, asin: str, index: int) -> str:
+    """提取评论 ID（去掉 customer_review- 前缀）；缺失时用 ASIN-序号兜底。"""
+    review_id = (card.get("id") or "").strip()
+    if not review_id:
+        article = card.select_one('article[data-testid="arp-review"]')
+        if article is not None:
+            review_id = (article.get("id") or "").strip()
+    if review_id.startswith("customer_review-"):
+        review_id = review_id[len("customer_review-") :]
+    return review_id or f"{asin}-{index}"
+
+
+def _parse_legacy_review_card(card: Tag, asin: str, index: int) -> ReviewItem | None:
+    """解析旧版评论卡片（data-hook="review"）；缺少评分或内容返回 None。"""
+    rating = _parse_star_rating(
+        _clean_text(
+            card.select_one('[data-hook="review-star-rating"] .a-icon-alt')
+            or card.select_one('[data-hook="review-star-rating"]')
+            or card.select_one("i.review-rating span")
+        )
+    )
+    if rating is None:
+        return None
+    title = _extract_review_title(card)
+    body = _clean_text(
+        card.select_one('[data-hook="review-body"] span')
+        or card.select_one('[data-hook="review-body"]')
+    )
+    if not title and not body:
+        return None
+    return ReviewItem(
+        review_id=_clean_review_id(card, asin, index),
+        asin=asin,
+        rating=rating,
+        title=title,
+        body=body,
+        reviewed_at=_clean_text(card.select_one('[data-hook="review-date"]')),
+    )
+
+
+def _parse_arp_review_card(card: Tag, asin: str, index: int) -> ReviewItem | None:
+    """解析新版评论卡片（li customer_review + article.arp-review）；无效返回 None。"""
+    stars = card.select_one(
+        '.arp-stars [role="img"][aria-label], '
+        '[data-testid="arp-review-stars"] [aria-label]'
+    )
+    star_text = (
+        str(stars.get("aria-label") or "")
+        if stars is not None
+        else _clean_text(card.select_one('[data-testid="arp-review-stars"]'))
+    )
+    rating = _parse_star_rating(star_text)
+    if rating is None:
+        return None
+    title = _clean_text(
+        card.select_one(".arp-review-title-content")
+        or card.select_one('[data-testid="arp-review-title"]')
+    )
+    body = _clean_text(
+        card.select_one(".arp-review-body")
+        or card.select_one('[data-testid="arp-review-body"]')
+    )
+    if not title and not body:
+        return None
+    return ReviewItem(
+        review_id=_clean_review_id(card, asin, index),
+        asin=asin,
+        rating=rating,
+        title=title,
+        body=body,
+        reviewed_at=_clean_text(
+            card.select_one(".arp-review-date")
+            or card.select_one('[data-testid="arp-review-date"]')
+        ),
+    )
+
+
 def _parse_reviews(html: str, asin: str) -> list[ReviewItem]:
-    """解析单个 ASIN 评论页 HTML 中的评论卡片，无效卡片跳过。"""
+    """解析单个 ASIN 评论页 HTML 中的评论卡片（兼容旧版与新版 arp-review 布局）。"""
     soup = BeautifulSoup(html, "html.parser")
+    legacy_cards = soup.select('[data-hook="review"]')
+    if legacy_cards:
+        cards, parser = legacy_cards, _parse_legacy_review_card
+    else:
+        new_cards = soup.select('li[id^="customer_review-"]') or soup.select(
+            'article[data-testid="arp-review"]'
+        )
+        cards, parser = new_cards, _parse_arp_review_card
     reviews: list[ReviewItem] = []
-    for index, card in enumerate(soup.select('[data-hook="review"]'), start=1):
-        rating = _parse_star_rating(
-            _clean_text(
-                card.select_one('[data-hook="review-star-rating"] .a-icon-alt')
-                or card.select_one('[data-hook="review-star-rating"]')
-                or card.select_one("i.review-rating span")
-            )
-        )
-        if rating is None:
-            continue
-        title = _extract_review_title(card)
-        body = _clean_text(
-            card.select_one('[data-hook="review-body"] span')
-            or card.select_one('[data-hook="review-body"]')
-        )
-        if not title and not body:
-            continue
-        reviewed_at = _clean_text(card.select_one('[data-hook="review-date"]'))
-        review_id = (card.get("id") or "").strip()
-        if review_id.startswith("customer_review-"):
-            review_id = review_id[len("customer_review-") :]
-        if not review_id:
-            review_id = f"{asin}-{index}"
-        reviews.append(
-            ReviewItem(
-                review_id=review_id,
-                asin=asin,
-                rating=rating,
-                title=title,
-                body=body,
-                reviewed_at=reviewed_at,
-            )
-        )
+    for index, card in enumerate(cards, start=1):
+        item = parser(card, asin, index)
+        if item is not None:
+            reviews.append(item)
     return reviews
 
 
@@ -145,15 +211,18 @@ class AmazonReviewAdapter:
         http: ComplianceHttpClient,
         *,
         now: Callable[[], datetime] | None = None,
+        renderer: SupplierPageRenderer | None = None,
     ) -> None:
         """初始化评论适配器。
 
         Args:
             http: 合规 HTTP 客户端（负责 robots、延迟、重试与阻断判定）。
             now: 获取时间的时钟函数，默认 UTC 当前时间。
+            renderer: 可选的页面渲染器；提供时评论页改走无头浏览器渲染，不再发 HTTP 请求。
         """
         self._http = http
         self._now = now or _utc_now
+        self._renderer = renderer
 
     def fetch_reviews(
         self,
@@ -202,11 +271,22 @@ class AmazonReviewAdapter:
         for asin in normalized:
             if len(reviews) >= limit:
                 break
-            try:
-                html = self._http.fetch_text(_review_url(asin, mp))
-            except CrawlerError as exc:
-                failed_asins.append(f"{asin}（{exc}）")
-                continue
+            url = _review_url(asin, mp)
+            if self._renderer is not None:
+                # 配置了渲染器（Amazon 登录 Cookie）：单次无头渲染，失败不回退 HTTP
+                try:
+                    html = self._renderer.render(
+                        url, wait_selector=_REVIEW_WAIT_SELECTOR
+                    )
+                except SupplierRenderError as exc:
+                    failed_asins.append(f"{asin}（{exc}）")
+                    continue
+            else:
+                try:
+                    html = self._http.fetch_text(url)
+                except CrawlerError as exc:
+                    failed_asins.append(f"{asin}（{exc}）")
+                    continue
             for review in _parse_reviews(html, asin):
                 if len(reviews) >= limit:
                     break

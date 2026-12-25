@@ -28,6 +28,9 @@ from contexts.product_research.infrastructure.amazon_keyword_adapter import (
 from contexts.product_research.infrastructure.amazon_review_adapter import (
     AmazonReviewAdapter,
 )
+from contexts.product_research.infrastructure.amazon_review_renderer import (
+    AmazonReviewPageRenderer,
+)
 from contexts.product_research.infrastructure.compliance_http import (
     ComplianceHttpClient,
     CrawlerPolicy,
@@ -189,9 +192,19 @@ class ProductResearchContainer:
                 if self._review_override is not None:
                     self._review = self._review_override
                 else:
-                    # 配置评论代理时仅评论适配器使用独立代理客户端，其余保持共享直连
+                    review_cookie = self._settings.amazon_review_cookie.strip()
                     review_proxy = self._settings.amazon_review_proxy_url.strip()
-                    if review_proxy:
+                    if review_cookie:
+                        # 配置 Amazon 评论登录 Cookie：优先无头 Edge 渲染（不再用 HTTP/代理）
+                        renderer = AmazonReviewPageRenderer(
+                            cookie=review_cookie,
+                            proxy_url=review_proxy or None,
+                        )
+                        self._review = AmazonReviewAdapter(
+                            _shared_http(), renderer=renderer
+                        )
+                    elif review_proxy:
+                        # 配置评论代理时仅评论适配器使用独立代理客户端，其余保持共享直连
                         review_http = ComplianceHttpClient(
                             policy=policy,
                             browser_headers=True,

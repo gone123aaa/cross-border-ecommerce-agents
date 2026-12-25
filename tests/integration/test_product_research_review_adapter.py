@@ -18,6 +18,9 @@ from contexts.product_research.infrastructure.compliance_http import (
     ComplianceHttpClient,
     CrawlerPolicy,
 )
+from contexts.product_research.infrastructure.supplier_renderer import (
+    SupplierRenderError,
+)
 
 NOW = datetime(2026, 12, 24, 11, 0, tzinfo=UTC)
 DEFAULT_ROBOTS = "User-agent: *\nAllow: /\n"
@@ -366,3 +369,136 @@ def test_review_adapter_live_amazon_fetch() -> None:
 
     assert result.source_name == "Amazon 商品评论页（amazon.com）"
     assert result.marketplace is Marketplace.US
+
+
+class _FakeRenderer:
+    """记录渲染调用的假渲染器；按 URL 返回预设 HTML 或抛异常。"""
+
+    def __init__(
+        self,
+        *,
+        pages: dict[str, str] | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        self._pages = pages or {}
+        self._error = error
+        self.calls: list[dict] = []
+
+    def render(self, url: str, *, wait_selector: str | None = None) -> str:
+        self.calls.append({"url": url, "wait_selector": wait_selector})
+        if self._error is not None:
+            raise self._error
+        for asin, html in self._pages.items():
+            if f"/product-reviews/{asin}" in url:
+                return html
+        return ""
+
+
+def test_review_adapter_uses_renderer_and_skips_http() -> None:
+    """注入渲染器时通过无头浏览器获取评论页，不发 HTTP/robots 请求。"""
+    html = _page(
+        _card("R1", "5.0", "Quiet and easy to clean", "Very quiet at night."),
+        _card("R2", "2.0", "Leaks a lot", "It leaks water and is noisy."),
+    )
+    renderer = _FakeRenderer(pages={"B001": html})
+    base_adapter, recorder = _adapter(_review_pages({}))
+    adapter = AmazonReviewAdapter(base_adapter._http, now=lambda: NOW, renderer=renderer)
+
+    result = adapter.fetch_reviews(["B001"], Marketplace.US, limit=5)
+
+    assert result.available is True
+    assert result.source is DataSource.LIVE
+    assert result.confidence is Confidence.MEDIUM
+    assert len(result.reviews) == 2
+    assert result.reviews[0].title == "Quiet and easy to clean"
+    assert result.reviews[1].rating == 2
+    assert len(renderer.calls) == 1
+    assert "/product-reviews/B001" in renderer.calls[0]["url"]
+    assert renderer.calls[0]["wait_selector"] == (
+        '[data-hook="review"], li[id^="customer_review-"], '
+        'article[data-testid="arp-review"]'
+    )
+    assert recorder.requests == []
+
+
+def test_review_adapter_renderer_failure_returns_fallback_once() -> None:
+    """渲染失败时只尝试一次并返回 fallback + 明确说明，不回退到 HTTP。"""
+    renderer = _FakeRenderer(
+        error=SupplierRenderError("Amazon 评论页 渲染失败：TimeoutError: timeout")
+    )
+    base_adapter, recorder = _adapter(_review_pages({}))
+    adapter = AmazonReviewAdapter(base_adapter._http, now=lambda: NOW, renderer=renderer)
+
+    result = adapter.fetch_reviews(["B001"], Marketplace.US, limit=5)
+
+    assert result.available is False
+    assert result.source is DataSource.FALLBACK
+    assert result.confidence is Confidence.LOW
+    assert result.reviews == ()
+    assert "获取失败" in result.message
+    assert "渲染失败" in result.message
+    assert len(renderer.calls) == 1
+    assert recorder.requests == []
+
+
+def _new_layout_card(
+    review_id: str,
+    stars: str,
+    title: str,
+    body: str,
+    *,
+    date: str = "Reviewed in the United States on November 21, 2026",
+) -> str:
+    """构造新版 Amazon 评论卡片（arp-review 布局）HTML。"""
+    return f"""
+    <li id="customer_review-{review_id}" class="arp-review-item">
+      <article class="arp-review" data-testid="arp-review">
+        <span class="a-profile-name" data-testid="arp-review-author">Tester</span>
+        <h5 class="arp-review-title">
+          <span class="arp-stars" data-testid="arp-review-stars">
+            <span role="img" aria-label="{stars} out of 5 stars"></span>
+          </span>
+          <span class="arp-review-title-content" data-testid="arp-review-title">{title}</span>
+        </h5>
+        <div class="arp-review-date a-size-base" data-testid="arp-review-date">{date}</div>
+        <div class="arp-review-body" data-testid="arp-review-body">
+          <div class="arp-rich-review-content"><span>{body}</span></div>
+        </div>
+      </article>
+    </li>
+    """
+
+
+def test_review_adapter_parses_new_arp_review_layout() -> None:
+    """新版 Amazon 评论页（li customer_review + arp-review）可解析标题/星级/正文/日期。"""
+    html = _page(
+        _new_layout_card(
+            "RNEW1", "5.0", "Works great", "Very quiet and easy to clean."
+        ),
+        _new_layout_card(
+            "RNEW2",
+            "2.0",
+            "Leaks a lot",
+            "It leaks water and is noisy.",
+            date="Reviewed in the United States on September 8, 2026",
+        ),
+    )
+    renderer = _FakeRenderer(pages={"B001": html})
+    base_adapter, recorder = _adapter(_review_pages({}))
+    adapter = AmazonReviewAdapter(base_adapter._http, now=lambda: NOW, renderer=renderer)
+
+    result = adapter.fetch_reviews(["B001"], Marketplace.US, limit=5)
+
+    assert result.available is True
+    assert result.source is DataSource.LIVE
+    assert len(result.reviews) == 2
+    first = result.reviews[0]
+    assert first.review_id == "RNEW1"
+    assert first.rating == 5
+    assert first.title == "Works great"
+    assert first.body == "Very quiet and easy to clean."
+    assert first.reviewed_at == "Reviewed in the United States on November 21, 2026"
+    assert result.reviews[1].review_id == "RNEW2"
+    assert result.reviews[1].rating == 2
+    assert result.reviews[1].title == "Leaks a lot"
+    assert recorder.requests == []

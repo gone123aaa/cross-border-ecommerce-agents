@@ -5,6 +5,9 @@ from __future__ import annotations
 from contexts.product_research.infrastructure.amazon_review_adapter import (
     AmazonReviewAdapter,
 )
+from contexts.product_research.infrastructure.amazon_review_renderer import (
+    AmazonReviewPageRenderer,
+)
 from contexts.product_research.infrastructure.compliance_http import (
     BROWSER_ACCEPT,
     BROWSER_ACCEPT_ENCODING,
@@ -243,3 +246,49 @@ def test_container_review_keeps_shared_http_client_without_proxy():
         assert not review._http._client._mounts
     finally:
         amazon._http.close()
+
+
+def test_container_wires_amazon_review_renderer_when_cookie_configured():
+    """配置 Amazon 评论 Cookie 时为评论适配器装配无头渲染器（优先于代理配置）。"""
+    container = build_product_research_container(
+        _settings(
+            amazon_review_cookie="session-id=secret-session; x-main=secret-main",
+            amazon_review_proxy_url=(
+                "http://proxy-user:secret-pass@proxy.example.com:18347"
+            ),
+        ),
+        None,  # type: ignore[arg-type]
+        llm=FakeLLMAdapter(),
+        amazon=object(),
+        trend=FakeTrendAdapter(),
+        category=FakeCategoryAdapter(),
+        keyword=FakeKeywordAdapter(),
+        supplier=FakeSupplierAdapter(),
+    )
+
+    llm, amazon, trend, category, review, keyword, supplier = (
+        container._resolve_adapters()
+    )
+    try:
+        assert isinstance(review, AmazonReviewAdapter)
+        renderer = review._renderer
+        assert isinstance(renderer, AmazonReviewPageRenderer)
+        assert renderer._proxy_url == "http://proxy-user:secret-pass@proxy.example.com:18347"
+        assert renderer._cookies == [
+            {
+                "name": "session-id",
+                "value": "secret-session",
+                "domain": ".amazon.com",
+                "path": "/",
+            },
+            {
+                "name": "x-main",
+                "value": "secret-main",
+                "domain": ".amazon.com",
+                "path": "/",
+            },
+        ]
+        # 配置了渲染 Cookie 时不再启用 HTTP 代理
+        assert not review._http._client._mounts
+    finally:
+        review._http.close()

@@ -5,6 +5,9 @@ from __future__ import annotations
 import pytest
 
 from contexts.product_research.infrastructure import supplier_renderer
+from contexts.product_research.infrastructure.amazon_review_renderer import (
+    AmazonReviewPageRenderer,
+)
 from contexts.product_research.infrastructure.supplier_renderer import (
     PlaywrightSupplierRenderer,
     SupplierRenderError,
@@ -287,3 +290,61 @@ def test_renderer_rejects_invalid_timing_params(kwargs):
     """超时必须为正数、最小间隔不得为负数。"""
     with pytest.raises(ValueError):
         PlaywrightSupplierRenderer(cookie="a=1", **kwargs)
+
+
+def test_amazon_renderer_uses_amazon_cookie_domain_and_selector(monkeypatch):
+    """Amazon 评论渲染器把 Cookie 注入 .amazon.com 并等待评论卡片选择器。"""
+    recorder = _install_fake(
+        monkeypatch, html="<html><body><div data-hook='review'></div></body></html>"
+    )
+    renderer = AmazonReviewPageRenderer(cookie="session-id=abc; x-main=xyz==")
+
+    html = renderer.render(
+        "https://www.amazon.com/product-reviews/B001",
+        wait_selector='[data-hook="review"]',
+    )
+
+    assert "data-hook" in html
+    assert recorder.cookies == [
+        {"name": "session-id", "value": "abc", "domain": ".amazon.com", "path": "/"},
+        {"name": "x-main", "value": "xyz==", "domain": ".amazon.com", "path": "/"},
+    ]
+    assert recorder.goto_calls[0]["url"] == "https://www.amazon.com/product-reviews/B001"
+    assert recorder.wait_calls == [
+        {"selector": '[data-hook="review"]', "timeout": 60000}
+    ]
+    assert recorder.closed == 1
+
+
+def test_amazon_renderer_without_cookie_fails_with_amazon_env_hint(monkeypatch):
+    """未配置 Amazon 评论 Cookie 时明确提示 AMAZON_REVIEW_COOKIE 且不启动浏览器。"""
+    recorder = _install_fake(monkeypatch)
+    renderer = AmazonReviewPageRenderer(cookie="")
+
+    with pytest.raises(SupplierRenderError) as excinfo:
+        renderer.render("https://www.amazon.com/product-reviews/B001")
+
+    assert "AMAZON_REVIEW_COOKIE" in str(excinfo.value)
+    assert recorder.launch_kwargs == []
+
+
+def test_renderer_passes_optional_browser_proxy_to_edge(monkeypatch):
+    """配置浏览器代理时通过 Playwright launch proxy 使用代理访问目标站点。"""
+    recorder = _install_fake(monkeypatch)
+    renderer = PlaywrightSupplierRenderer(
+        cookie="a=1", proxy_url="http://127.0.0.1:10808"
+    )
+
+    renderer.render("https://www.amazon.com/product-reviews/B001")
+
+    assert recorder.launch_kwargs[0]["proxy"] == {"server": "http://127.0.0.1:10808"}
+
+
+def test_renderer_without_proxy_does_not_set_launch_proxy(monkeypatch):
+    """未配置浏览器代理时 launch 不附加 proxy 参数。"""
+    recorder = _install_fake(monkeypatch)
+    renderer = PlaywrightSupplierRenderer(cookie="a=1")
+
+    renderer.render("https://www.amazon.com/product-reviews/B001")
+
+    assert "proxy" not in recorder.launch_kwargs[0]

@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     # Amazon 评论页代理 URL（如 http://user:pass@host:port）：默认空 = 关闭/直连；
     # 仅用于评论适配器，账号密码不参与 repr、日志与错误信息。
     amazon_review_proxy_url: str = Field(default="", repr=False)
+    # Amazon 评论页无头渲染登录 Cookie：默认空 = 关闭；配置后评论适配器优先走无头 Edge 渲染，
+    # 不参与 repr、日志与错误信息。
+    amazon_review_cookie: str = Field(default="", repr=False)
 
     # 1688 无头浏览器渲染（方案 A）：默认关闭，关闭时供应商适配器保持纯 HTTP。
     supplier_browser_render_enabled: bool = False

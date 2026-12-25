@@ -35,6 +35,7 @@ def test_settings_can_be_constructed_explicitly_without_env(monkeypatch) -> None
         "SUPPLIER_RENDER_TIMEOUT_SECONDS",
         "SUPPLIER_RENDER_MIN_INTERVAL_SECONDS",
         "AMAZON_REVIEW_PROXY_URL",
+        "AMAZON_REVIEW_COOKIE",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -70,8 +71,9 @@ def test_settings_can_be_constructed_explicitly_without_env(monkeypatch) -> None
     assert cfg.supplier_1688_cookie == ""
     assert cfg.supplier_render_timeout_seconds == 30.0
     assert cfg.supplier_render_min_interval_seconds == 60.0
-    # Amazon 评论代理默认关闭（空字符串）。
+    # Amazon 评论代理与评论渲染专用 Cookie 默认关闭（空字符串）。
     assert cfg.amazon_review_proxy_url == ""
+    assert cfg.amazon_review_cookie == ""
 
 
 def test_erp_write_is_disabled_by_default() -> None:
@@ -207,3 +209,20 @@ def test_supplier_render_settings_reject_invalid_values(
             database_url="sqlite:///:memory:",
             jwt_secret="unit-test-jwt-secret",
         )
+
+
+def test_amazon_review_cookie_can_be_overridden_and_hidden(monkeypatch) -> None:
+    """Amazon 评论渲染 Cookie 可由环境变量覆盖，且不出现在 repr。"""
+    monkeypatch.setenv(
+        "AMAZON_REVIEW_COOKIE", "session-id=secret-session; x-main=secret-main"
+    )
+
+    cfg = Settings(
+        _env_file=None,
+        database_url="sqlite:///:memory:",
+        jwt_secret="unit-test-jwt-secret",
+    )
+
+    assert cfg.amazon_review_cookie == "session-id=secret-session; x-main=secret-main"
+    assert "secret-session" not in repr(cfg)
+    assert "secret-main" not in repr(cfg)
