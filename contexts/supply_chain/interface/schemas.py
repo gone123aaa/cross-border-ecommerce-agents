@@ -31,8 +31,6 @@ from contexts.supply_chain.domain.models import (
     ReplenishmentDecision,
     Run,
     RunCheckpoint,
-    SupplierRecommendation,
-    SupplierScore,
 )
 
 
@@ -215,36 +213,6 @@ def _serialize_quote(quote: dict[str, Any]) -> dict[str, Any]:
         "leadTimeDays": quote.get("lead_time_days"),
         "qualityNote": quote.get("quality_note"),
         "moq": quote.get("moq"),
-    }
-
-
-def serialize_supplier(recommendation: SupplierRecommendation) -> dict[str, Any]:
-    """把领域供应商推荐结果转为 camelCase 字典。"""
-
-    def _score(item: SupplierScore) -> dict[str, Any]:
-        return {
-            "supplierId": item.supplier_id,
-            "quote": _serialize_quote(
-                {
-                    "supplier_id": item.quote.supplier_id,
-                    "compliance": item.quote.compliance,
-                    "unit_price": item.quote.unit_price,
-                    "lead_time_days": item.quote.lead_time_days,
-                    "quality_note": item.quote.quality_note,
-                    "moq": item.quote.moq,
-                }
-            ),
-            "priceScore": _number(item.price_score),
-            "leadTimeScore": _number(item.lead_time_score),
-            "qualityScore": _number(item.quality_score),
-            "moqScore": _number(item.moq_score),
-            "totalScore": _number(item.total_score),
-        }
-
-    return {
-        "recommended": recommendation.recommended.supplier_id,
-        "reason": recommendation.reason,
-        "ranked": [_score(item) for item in recommendation.ranked],
     }
 
 

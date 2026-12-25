@@ -14,7 +14,6 @@ from collections.abc import Callable, Iterator, Mapping
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
-from urllib.parse import quote
 
 import httpx
 
@@ -788,7 +787,3 @@ class ErpReadAdapter:
                 continue
             result.append(_purchase_order_from_row(row, preferred_sku=sku))
         return result
-
-    def build_purchase_order_path(self, po_no: str, action: str) -> str:
-        """构造采购单写操作路径（写适配器使用，路径中的 PO 号做 URL 编码）。"""
-        return f"/api/v1/purchase-orders/{quote(po_no, safe='')}/{action}"

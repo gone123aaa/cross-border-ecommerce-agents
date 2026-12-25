@@ -17,11 +17,6 @@ def get_trace_id() -> str:
     return _trace_id_var.get()
 
 
-def set_trace_id(trace_id: str) -> None:
-    """在当前上下文设置 traceId。"""
-    _trace_id_var.set(trace_id)
-
-
 class TraceIdMiddleware(BaseHTTPMiddleware):
     """为请求附加 traceId：优先复用请求头，否则生成 32 位十六进制值。"""
 

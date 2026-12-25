@@ -137,10 +137,6 @@ class OpenAICompatibleLLMAdapter:
         """当前预算剩余可用次数。"""
         return self._budget.remaining
 
-    def reset_budget(self) -> None:
-        """重置调用预算计数。"""
-        self._budget.reset()
-
     def close(self) -> None:
         """关闭底层 HTTP 客户端。"""
         self._client.close()
