@@ -148,9 +148,7 @@ const routes = [
           permission: PERMISSIONS.READ,
           roles: BUSINESS_ROLES
         }
-      }
-    ]
-  },
+      },
       {
         path: '/profit-recon',
         name: 'ProfitRecon',
@@ -169,6 +167,8 @@ const routes = [
           hidden: true
         }
       },
+    ]
+  },
   { path: '/:pathMatch(.*)*', redirect: '/home' }
 ]
 
