@@ -1,6 +1,6 @@
 <template>
   <div class="home-page">
-    <!-- 大屏主视觉：港口航拍视频铺底 + 深蓝遮罩，右侧为未来物流枢纽图片素材位 -->
+    <!-- 大屏主视觉：港口航拍视频铺底 + 深蓝遮罩 -->
     <section class="home-hero">
       <video
         class="hero-media"
@@ -26,14 +26,6 @@
           <div class="hero-meta">
             <el-tag type="primary" effect="dark" round>{{ store.roleLabel || store.role || '未知角色' }}</el-tag>
             <span class="hero-user">账号：{{ store.username || '-' }}</span>
-          </div>
-        </div>
-
-        <div class="hero-visual" aria-hidden="true">
-          <img class="hero-visual-img" :src="HOME_POSTER_URL" alt="" />
-          <div class="hero-visual-caption">
-            <span class="visual-tag">智能辅助</span>
-            <p>选品调研 · 补货决策 · 采购执行</p>
           </div>
         </div>
       </div>
@@ -373,42 +365,6 @@ onMounted(loadOverview)
   font-size: 13px;
   overflow-wrap: anywhere;
 }
-.hero-visual {
-  position: relative;
-  flex: none;
-  width: 230px;
-  height: 184px;
-  border-radius: 14px;
-  overflow: hidden;
-  border: 1px solid #ffffff38;
-  box-shadow: 0 12px 30px rgb(6 14 34 / 35%);
-}
-.hero-visual-img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.hero-visual-caption {
-  position: absolute;
-  inset: auto 0 0;
-  padding: 12px 14px;
-  background: linear-gradient(180deg, rgb(10 20 44 / 0%) 0%, rgb(10 20 44 / 86%) 100%);
-}
-.visual-tag {
-  display: inline-block;
-  padding: 1px 8px;
-  border-radius: 8px;
-  background: #ffffff2e;
-  font-size: 11px;
-  letter-spacing: 0.06em;
-}
-.hero-visual-caption p {
-  margin: 6px 0 0;
-  color: #e6efff;
-  font-size: 12px;
-  line-height: 1.5;
-}
 .home-section {
   display: flex;
   flex-direction: column;
@@ -655,17 +611,10 @@ onMounted(loadOverview)
   .overview-grid {
     grid-template-columns: minmax(0, 1fr);
   }
-  .hero-visual {
-    width: 190px;
-    height: 152px;
-  }
 }
 @media (max-width: 760px) {
   .hero-content {
     padding: 24px 20px;
-  }
-  .hero-visual {
-    display: none;
   }
   .shortcut-grid,
   .metric-grid {
@@ -676,7 +625,7 @@ onMounted(loadOverview)
     align-items: flex-start;
   }
 }
-/* 用户偏好减少动效时隐藏视频，仅保留渐变遮罩与右侧图片素材 */
+/* 用户偏好减少动效时隐藏视频，仅保留渐变遮罩 */
 @media (prefers-reduced-motion: reduce) {
   .hero-media {
     display: none;
