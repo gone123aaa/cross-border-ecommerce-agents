@@ -402,3 +402,15 @@ def test_fake_and_adapter_satisfy_profit_evidence_port() -> None:
     )
     assert isinstance(fake, ProfitEvidencePort)
     assert fake.fetch_return_evidence(["501"])[0].return_no == "R-1"
+
+
+def test_adapter_uses_configured_sales_orders_page_size() -> None:
+    """分页策略可配置：sales-orders 请求使用传入的 page_size。"""
+    adapter, calls, client = _make_adapter(_paged([]), page_size=2)
+    try:
+        adapter.fetch_sales_orders(["SKU-A"], date(2026, 1, 1), date(2026, 1, 31))
+    finally:
+        adapter.close()
+        client.close()
+    business = [c for c in calls if not c.url.path.endswith(TOKEN_PATH)]
+    assert business[0].url.params["limit"] == "2"

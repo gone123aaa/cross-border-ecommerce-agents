@@ -235,27 +235,38 @@ _PROFIT_DEFAULTS = {
     "profit_reconciliation_max_days": 92,
     "profit_max_skus": 20,
     "profit_max_orders": 5000,
+    "profit_page_size": 2,
 }
 
 
 def test_profit_query_settings_defaults(monkeypatch) -> None:
-    """验证利润查询默认边界，以及按每页 100 条推得的页数上限。"""
+    """验证利润查询默认边界，以及按每页条数推得的页数上限。"""
     for key in _PROFIT_DEFAULTS:
         monkeypatch.delenv(key.upper(), raising=False)
     cfg = Settings(_env_file=None, jwt_secret="unit-test-jwt-secret")
 
     assert cfg.model_dump(include=set(_PROFIT_DEFAULTS)) == _PROFIT_DEFAULTS
-    assert cfg.profit_max_pages == 50
+    assert cfg.profit_max_pages == 2500
 
 
 def test_profit_query_settings_can_be_overridden(monkeypatch) -> None:
-    """验证六项环境变量配置，以及不足一页时的页数上取整。"""
-    overrides = dict(zip(_PROFIT_DEFAULTS, (15.5, 7, 60, 45, 5, 301), strict=True))
+    """验证七项环境变量配置，以及不足一页时的页数上取整。"""
+    overrides = dict(zip(_PROFIT_DEFAULTS, (15.5, 7, 60, 45, 5, 301, 100), strict=True))
     for key, value in overrides.items():
         monkeypatch.setenv(key.upper(), str(value))
     cfg = Settings(_env_file=None, jwt_secret="unit-test-jwt-secret")
 
     assert cfg.model_dump(include=set(_PROFIT_DEFAULTS)) == overrides
+    assert cfg.profit_max_pages == 4
+
+
+def test_profit_page_size_controls_max_pages(monkeypatch) -> None:
+    """调整每页条数后，页数上限按新页大小向上取整。"""
+    for key in _PROFIT_DEFAULTS:
+        monkeypatch.delenv(key.upper(), raising=False)
+    cfg = Settings(
+        _env_file=None, jwt_secret="unit-test-jwt-secret", profit_max_orders=10, profit_page_size=3
+    )
     assert cfg.profit_max_pages == 4
 
 

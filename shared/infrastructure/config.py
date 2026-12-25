@@ -84,6 +84,8 @@ class Settings(BaseSettings):
     profit_reconciliation_max_days: int = Field(default=92, gt=0)
     profit_max_skus: int = Field(default=20, gt=0)
     profit_max_orders: int = Field(default=5000, gt=0)
+    # 利润 ERP 每页条数：真实 sales-orders 接口对较大 limit 返回 503，按探测结果默认 2。
+    profit_page_size: int = Field(default=2, ge=1, le=100)
 
     @model_validator(mode="after")
     def validate_profit_date_limits(self) -> Self:
@@ -101,8 +103,8 @@ class Settings(BaseSettings):
 
     @property
     def profit_max_pages(self) -> int:
-        """按 ERP 每页 100 条计算最大翻页数，最后一页不足 100 条时向上取整。"""
-        return (self.profit_max_orders + 99) // 100
+        """按配置的每页条数计算最大翻页数，最后一页不足一页时向上取整。"""
+        return (self.profit_max_orders + self.profit_page_size - 1) // self.profit_page_size
 
     @property
     def cors_origin_list(self) -> list[str]:

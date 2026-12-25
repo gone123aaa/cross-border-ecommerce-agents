@@ -104,6 +104,7 @@ class ProfitReconContainer:
                         cfg.erp_app_secret,
                         tls_verify=cfg.erp_tls_verify,
                         timeout_seconds=cfg.profit_query_timeout_seconds,
+                        page_size=cfg.profit_page_size,
                         max_pages=cfg.profit_max_pages,
                     )
                     stack.callback(erp.close)
