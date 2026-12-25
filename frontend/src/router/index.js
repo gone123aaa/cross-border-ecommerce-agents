@@ -7,7 +7,7 @@ import 'nprogress/nprogress.css'
 import { ElMessage } from 'element-plus'
 import { useUserStore } from '@/stores/user'
 import { getToken } from '@/utils/auth'
-import { BUSINESS_ROLES, PERMISSIONS, canAccessRoute } from '@/utils/permission'
+import { BUSINESS_ROLES, PERMISSIONS, PROFIT_ROLES, canAccessRoute } from '@/utils/permission'
 
 NProgress.configure({ showSpinner: false })
 
@@ -151,6 +151,24 @@ const routes = [
       }
     ]
   },
+      {
+        path: '/profit-recon',
+        name: 'ProfitRecon',
+        component: () => import('@/views/profit-recon/index.vue'),
+        meta: { title: '利润与对账分析', requiresAuth: true, permission: PERMISSIONS.READ, roles: PROFIT_ROLES }
+      },
+      {
+        path: '/profit-recon/analyses/:analysisId',
+        name: 'ProfitReconDetail',
+        component: () => import('@/views/profit-recon/index.vue'),
+        meta: {
+          title: '分析详情',
+          requiresAuth: true,
+          permission: PERMISSIONS.READ,
+          roles: PROFIT_ROLES,
+          hidden: true
+        }
+      },
   { path: '/:pathMatch(.*)*', redirect: '/home' }
 ]
 

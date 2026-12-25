@@ -118,7 +118,18 @@ export const NAV_MODULES = Object.freeze(
         }
       ]
     },
-    { key: 'profit', title: '利润与对账', planning: true, items: [] },
+    {
+      key: 'profit',
+      title: '利润与对账',
+      items: [
+        {
+          key: 'profit-analyses',
+          title: '利润分析',
+          routeName: 'ProfitRecon',
+          path: '/profit-recon'
+        }
+      ]
+    },
     { key: 'advertising', title: '广告与经营', planning: true, items: [] },
     { key: 'service', title: '客服退货与合规知识', planning: true, items: [] }
   ].map((mod) =>

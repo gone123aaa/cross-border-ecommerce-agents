@@ -1,0 +1,152 @@
+/**
+ * 利润与对账纯函数：枚举标签、金额展示、扣费状态与结果摘要格式化。
+ * 不依赖 Vue / Element Plus / ECharts，便于用 Node 内置测试运行器直接测试。
+ */
+import { EMPTY_TEXT, formatText } from './format.js'
+import { PERMISSIONS, hasPermission } from './permission.js'
+import { labelOf, tagTypeOf } from './supplyChain.js'
+
+/** 分析类型中文名映射。 */
+export const ANALYSIS_KIND_LABELS = Object.freeze({
+  profit_bridge: '利润桥',
+  reconciliation: '结算对账'
+})
+
+/** 分析类型标签色。 */
+export const ANALYSIS_KIND_TAG_TYPES = Object.freeze({
+  profit_bridge: 'primary',
+  reconciliation: 'success'
+})
+
+/** 扣费范围表状态中文名。 */
+export const DEDUCTION_STATUS_LABELS = Object.freeze({
+  deducted: '已扣',
+  not_deducted: '未扣',
+  unknown: '未知'
+})
+
+/** 扣费范围表状态标签色。 */
+export const DEDUCTION_STATUS_TAG_TYPES = Object.freeze({
+  deducted: 'success',
+  not_deducted: 'info',
+  unknown: 'warning'
+})
+
+/** 对账结果类型中文名。 */
+export const RECON_STATUS_LABELS = Object.freeze({
+  matched: '已对平',
+  difference: '差异',
+  unmatched_expected: '有预期无应收',
+  unmatched_actual: '有应收无预期',
+  refund: '退款单',
+  row_expansion: '一单多结算',
+  incomplete: '数据不完整'
+})
+
+/** 对账结果类型标签色。 */
+export const RECON_STATUS_TAG_TYPES = Object.freeze({
+  matched: 'success',
+  difference: 'danger',
+  unmatched_expected: 'warning',
+  unmatched_actual: 'warning',
+  refund: 'info',
+  row_expansion: 'danger',
+  incomplete: 'info'
+})
+
+/** 利润桥扣费表行展示（保留未知项，不伪装为已扣）。 */
+export function buildDeductionRows(deductions = []) {
+  if (!Array.isArray(deductions)) return []
+  return deductions.map((line) => ({
+    key: formatText(line.key),
+    label: formatText(line.label),
+    amount: line.amount ?? EMPTY_TEXT,
+    status: line.status,
+    statusLabel: labelOf(DEDUCTION_STATUS_LABELS, line.status, EMPTY_TEXT),
+    statusTag: tagTypeOf(DEDUCTION_STATUS_TAG_TYPES, line.status, 'info'),
+    reason: line.reason || ''
+  }))
+}
+
+/** 对账差异表行展示（保留未知项，不伪装为已扣）。 */
+export function buildReconRows(rows = []) {
+  if (!Array.isArray(rows)) return []
+  return rows.map((row) => ({
+    status: row.status,
+    statusLabel: labelOf(RECON_STATUS_LABELS, row.status, EMPTY_TEXT),
+    statusTag: tagTypeOf(RECON_STATUS_TAG_TYPES, row.status, 'info'),
+    orderSn: row.key?.orderSn ?? EMPTY_TEXT,
+    transactionType: row.key?.transactionType ?? EMPTY_TEXT,
+    currency: row.key?.currency ?? EMPTY_TEXT,
+    period: row.key?.period
+      ? `${row.key.period.start ?? ''} ~ ${row.key.period.end ?? ''}`
+      : EMPTY_TEXT,
+    expected: row.expected ?? EMPTY_TEXT,
+    actual: row.actual ?? EMPTY_TEXT,
+    difference: row.difference ?? EMPTY_TEXT,
+    unit: row.unit ?? EMPTY_TEXT,
+    orderIds: (row.orderRecordIds ?? []).join(', ') || EMPTY_TEXT,
+    receivableIds: (row.receivableRecordIds ?? []).join(', ') || EMPTY_TEXT,
+    feeRateVersion: row.feeRateVersion ?? EMPTY_TEXT,
+    hypothesis: row.hypothesis ?? EMPTY_TEXT,
+    nextEvidence: row.nextEvidence ?? EMPTY_TEXT,
+    evidenceComplete: Boolean(row.evidenceComplete),
+    evidenceSource: row.evidenceSource ?? EMPTY_TEXT,
+    confirmedCause: row.confirmedCause ?? EMPTY_TEXT,
+    resolutionDueOn: row.resolutionDueOn ?? EMPTY_TEXT
+  }))
+}
+
+/** 利润桥指标卡（订单额、净销售、贡献利润、贡献率、结算）。 */
+export function buildBridgeMetrics(result = {}) {
+  return [
+    { key: 'orderAmount', label: '订单额', value: result.orderAmount ?? EMPTY_TEXT, tagType: 'primary' },
+    { key: 'netSales', label: '净销售', value: result.netSales ?? EMPTY_TEXT, tagType: 'success' },
+    { key: 'contributionProfit', label: '贡献利润', value: result.contributionProfit ?? EMPTY_TEXT, tagType: 'success' },
+    { key: 'contributionRate', label: '贡献率', value: result.contributionRate ?? EMPTY_TEXT, tagType: 'warning' },
+    { key: 'settlement', label: '结算', value: result.settlement ?? EMPTY_TEXT, tagType: 'info' }
+  ]
+}
+
+/** 对账汇总指标卡。 */
+export function buildReconMetrics(summary = {}) {
+  return [
+    { key: 'total', label: '匹配结果总数', value: formatText(summary.total ?? 0), tagType: 'info' },
+    { key: 'matched', label: '已对平', value: formatText(summary.matched ?? 0), tagType: 'success' },
+    { key: 'difference', label: '差异', value: formatText(summary.difference ?? 0), tagType: 'danger' },
+    { key: 'unmatchedExpected', label: '有预期无应收', value: formatText(summary.unmatchedExpected ?? 0), tagType: 'warning' },
+    { key: 'unmatchedActual', label: '有应收无预期', value: formatText(summary.unmatchedActual ?? 0), tagType: 'warning' }
+  ]
+}
+
+/** 分析历史列表行。 */
+export function buildAnalysisRows(items = []) {
+  if (!Array.isArray(items)) return []
+  return items.map((item) => ({
+    id: formatText(item.id),
+    analysisType: item.analysisType,
+    analysisTypeLabel: labelOf(ANALYSIS_KIND_LABELS, item.analysisType, item.analysisType || EMPTY_TEXT),
+    caliberVersion: formatText(item.caliberVersion),
+    businessDate: item.businessDate ?? EMPTY_TEXT,
+    asOfDate: item.asOfDate ?? EMPTY_TEXT,
+    versionNo: item.versionNo ?? 1,
+    createdBy: formatText(item.createdBy),
+    createdAt: item.createdAt ?? EMPTY_TEXT,
+    parentId: item.parentId ?? null
+  }))
+}
+
+/** 判断当前角色能否运行利润桥或对账分析。 */
+export function canRunAnalysis(role) {
+  return hasPermission(role, PERMISSIONS.RUN)
+}
+
+/** 判断当前角色能否执行财务确认。 */
+export function canConfirmAnalysis(role) {
+  return hasPermission(role, PERMISSIONS.CONFIRM)
+}
+
+/** 判断当前角色能否执行月末回刷。 */
+export function canRefreshAnalysis(role) {
+  return hasPermission(role, PERMISSIONS.MANAGE_VERSIONS)
+}

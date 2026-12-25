@@ -9,6 +9,9 @@ export const ROLES = Object.freeze(['planner', 'buyer', 'viewer', 'finance'])
 /** 已上线的选品调研与供应链模块共用的角色白名单。 */
 export const BUSINESS_ROLES = Object.freeze(['planner', 'buyer', 'viewer'])
 
+/** 利润与对账模块可访问角色（含 finance 专属角色）。 */
+export const PROFIT_ROLES = Object.freeze(['planner', 'buyer', 'viewer', 'finance'])
+
 /** 操作权限常量（与后端 Permission 枚举值一致）。 */
 export const PERMISSIONS = Object.freeze({
   READ: 'read',

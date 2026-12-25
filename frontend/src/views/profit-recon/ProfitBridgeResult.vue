@@ -1,0 +1,203 @@
+<template>
+  <div class="bridge-result">
+    <div class="result-head">
+      <h3>利润桥结果</h3>
+      <el-tag :type="kindTag" size="small">{{ kindLabel }}</el-tag>
+      <span v-if="record.caliberVersion" class="caliber">口径 {{ record.caliberVersion }}</span>
+      <span class="dates">
+        业务日 {{ record.businessDate }} / 观察日 {{ record.asOfDate }} · 版本 {{ record.versionNo }}
+      </span>
+    </div>
+
+    <!-- 指标卡 -->
+    <div class="metrics">
+      <div v-for="m in metrics" :key="m.key" class="metric-card" :class="'tag-' + m.tagType">
+        <div class="metric-label">{{ m.label }}</div>
+        <div class="metric-value">{{ m.value }}</div>
+      </div>
+    </div>
+
+    <!-- 扣费范围表 -->
+    <h4>扣费范围表</h4>
+    <el-table :data="deductions" border size="small">
+      <el-table-column prop="label" label="项目" min-width="160" />
+      <el-table-column prop="amount" label="金额" min-width="120" />
+      <el-table-column prop="statusLabel" label="状态" min-width="80">
+        <template #default="{ row }">
+          <el-tag :type="row.statusTag" size="small">{{ row.statusLabel }}</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column prop="reason" label="说明" min-width="240" />
+    </el-table>
+
+    <!-- 汇率证据 -->
+    <h4 v-if="fxEvidence.length">汇率证据</h4>
+    <el-table v-if="fxEvidence.length" :data="fxEvidence" border size="small">
+      <el-table-column prop="recordId" label="订单 ID" min-width="100" />
+      <el-table-column prop="rate" label="汇率 (1 USD = CNY)" min-width="140" />
+      <el-table-column prop="fxDate" label="汇率日期" min-width="110" />
+      <el-table-column prop="source" label="来源" min-width="140" />
+    </el-table>
+
+    <!-- 问题列表 -->
+    <h4 v-if="issues.length">数据问题</h4>
+    <ul v-if="issues.length" class="issue-list">
+      <li v-for="(issue, idx) in issues" :key="idx">
+        <el-tag v-if="issue.code" size="small" type="warning">{{ issue.code }}</el-tag>
+        {{ issue.message }}
+        <span v-if="issue.recordId" class="record-id">（{{ issue.recordId }}）</span>
+      </li>
+    </ul>
+
+    <!-- 解释 -->
+    <div v-if="explanation" class="explanation">
+      <h4>证据化解释</h4>
+      <div class="explanation-mode">
+        <el-tag :type="explanation.mode === 'llm' ? 'primary' : 'info'" size="small">
+          {{ explanation.mode === 'llm' ? '模型生成' : '确定性解释' }}
+        </el-tag>
+        <span v-if="explanation.message" class="explanation-fallback">
+          {{ explanation.message }}
+        </span>
+        <span class="explanation-time">{{ explanation.generatedAt }}</span>
+      </div>
+      <div class="explanation-text">{{ explanation.text }}</div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { computed } from 'vue'
+import {
+  ANALYSIS_KIND_LABELS,
+  ANALYSIS_KIND_TAG_TYPES,
+  buildBridgeMetrics,
+  buildDeductionRows
+} from '@/utils/profitRecon'
+
+const props = defineProps({
+  record: { type: Object, required: true }
+})
+
+const kindLabel = computed(() => ANALYSIS_KIND_LABELS[props.record.analysisType] || props.record.analysisType)
+const kindTag = computed(() => ANALYSIS_KIND_TAG_TYPES[props.record.analysisType] || 'info')
+
+const metrics = computed(() => buildBridgeMetrics(props.record.result || {}))
+
+const deductions = computed(() => {
+  const rows = props.record.result?.deductions || []
+  return buildDeductionRows(rows)
+})
+
+const fxEvidence = computed(() => {
+  const items = props.record.result?.fxEvidence || []
+  return items.map((item) => ({
+    recordId: item.recordId ?? '—',
+    rate: item.rate ?? '—',
+    fxDate: item.fxDate ?? '—',
+    source: item.source ?? '—'
+  }))
+})
+
+const issues = computed(() => props.record.result?.issues || [])
+
+const explanation = computed(() => props.record.result?.explanation || null)
+</script>
+
+<style scoped>
+.bridge-result {
+  padding: 16px;
+}
+.result-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.result-head h3 {
+  margin: 0;
+  font-size: 17px;
+  color: #1f2430;
+}
+.caliber {
+  font-size: 12px;
+  color: #8b95a8;
+  margin-left: 8px;
+}
+.dates {
+  font-size: 12px;
+  color: #8b95a8;
+  margin-left: auto;
+}
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+  margin-bottom: 20px;
+}
+.metric-card {
+  padding: 12px;
+  border-radius: 6px;
+  border: 1px solid #e5e7eb;
+  background: #fafbfc;
+}
+.metric-card.tag-success { border-color: #67c23a; background: #f0f9eb; }
+.metric-card.tag-warning { border-color: #e6a23c; background: #fdf6ec; }
+.metric-card.tag-danger { border-color: #f56c6c; background: #fef0f0; }
+.metric-label {
+  font-size: 12px;
+  color: #7c879b;
+  margin-bottom: 4px;
+}
+.metric-value {
+  font-size: 18px;
+  font-weight: 600;
+  color: #1f2430;
+}
+h4 {
+  font-size: 14px;
+  color: #1f2430;
+  margin: 18px 0 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid #ebeef5;
+}
+.issue-list {
+  padding-left: 20px;
+  color: #f56c6c;
+  font-size: 13px;
+  line-height: 1.8;
+}
+.record-id {
+  color: #7c879b;
+  font-size: 12px;
+}
+.explanation {
+  margin-top: 20px;
+  padding: 14px;
+  background: #f5f7fa;
+  border-radius: 6px;
+}
+.explanation-mode {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.explanation-fallback {
+  font-size: 12px;
+  color: #e6a23c;
+}
+.explanation-time {
+  font-size: 12px;
+  color: #8b95a8;
+  margin-left: auto;
+}
+.explanation-text {
+  font-size: 13px;
+  line-height: 1.7;
+  color: #1f2430;
+  white-space: pre-wrap;
+}
+</style>
