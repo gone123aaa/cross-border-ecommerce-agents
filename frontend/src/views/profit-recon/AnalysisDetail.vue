@@ -16,11 +16,32 @@
           <el-descriptions-item label="创建时间" :span="2">{{ record.createdAt }}</el-descriptions-item>
         </el-descriptions>
 
+        <div v-if="versionRows.length > 1" class="version-chain">
+          <h4>口径版本链</h4>
+          <el-table :data="versionRows" border size="small" @row-click="onSelectVersion">
+            <el-table-column prop="versionLabel" label="版本" width="70" />
+            <el-table-column prop="id" label="快照 ID" min-width="180" show-overflow-tooltip />
+            <el-table-column prop="caliberVersion" label="口径" min-width="90" />
+            <el-table-column prop="businessDate" label="业务日" min-width="100" />
+            <el-table-column prop="asOfDate" label="观察日" min-width="100" />
+            <el-table-column prop="createdBy" label="创建人" min-width="80" />
+            <el-table-column prop="createdAt" label="创建时间" min-width="150" show-overflow-tooltip />
+            <el-table-column label="状态" width="80">
+              <template #default="{ row }">
+                <el-tag v-if="row.current" type="success" size="small">当前</el-tag>
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
+
         <div v-if="record.result?.refreshComparison" class="refresh-comparison">
           <h4>回刷对比</h4>
-          <el-descriptions :column="2" border size="small">
+          <el-descriptions :column="3" border size="small">
             <el-descriptions-item label="原版本">v{{ record.result.refreshComparison.previousVersion }}</el-descriptions-item>
             <el-descriptions-item label="新版本">v{{ record.result.refreshComparison.version }}</el-descriptions-item>
+            <el-descriptions-item label="口径">{{ record.result.refreshComparison.caliberVersion || record.caliberVersion }}</el-descriptions-item>
+            <el-descriptions-item label="业务日">{{ record.result.refreshComparison.businessDate || '—' }}</el-descriptions-item>
+            <el-descriptions-item label="观察日">{{ record.result.refreshComparison.asOfDate || '—' }}</el-descriptions-item>
           </el-descriptions>
           <div class="comparison-grid">
             <div v-for="(val, key) in record.result.refreshComparison.previous" :key="key" class="comparison-cell">
@@ -29,6 +50,23 @@
               <div class="comparison-new">{{ record.result.refreshComparison.current[key] ?? '—' }}</div>
             </div>
           </div>
+          <template v-if="refreshChangeRows.length">
+            <h4>结论变化</h4>
+            <el-table :data="refreshChangeRows" border size="small">
+              <el-table-column prop="label" label="指标" min-width="130" />
+              <el-table-column prop="previous" label="原值" min-width="110" align="right" />
+              <el-table-column prop="current" label="新值" min-width="110" align="right" />
+              <el-table-column prop="delta" label="变化" min-width="100" align="right" />
+            </el-table>
+          </template>
+          <template v-if="rowDiffRows.length">
+            <h4>对账行变化</h4>
+            <el-table :data="rowDiffRows" border size="small">
+              <el-table-column prop="type" label="类型" min-width="70" />
+              <el-table-column prop="orderSn" label="订单号" min-width="130" />
+              <el-table-column prop="detail" label="说明" min-width="320" show-overflow-tooltip />
+            </el-table>
+          </template>
         </div>
 
         <ProfitBridgeResult v-if="record.analysisType === 'profit_bridge'" :record="record" />
@@ -67,11 +105,20 @@
     </div>
   </el-drawer>
 
-  <el-dialog v-model="confirmDialog" title="财务确认" width="400px">
+  <el-dialog v-model="confirmDialog" title="财务确认" width="520px">
+    <div v-if="pendingAssumptions.length" class="confirm-assumptions">
+      <p class="confirm-hint">勾选要确认的待验证假设（不选则仅确认快照）：</p>
+      <el-checkbox-group v-model="selectedAssumptionKeys">
+        <div v-for="item in pendingAssumptions" :key="item.assumptionKey" class="confirm-assumption-item">
+          <el-checkbox :value="item.assumptionKey">{{ item.hypothesis }}</el-checkbox>
+          <div class="confirm-assumption-meta">下一步取证：{{ item.nextEvidence }}</div>
+        </div>
+      </el-checkbox-group>
+    </div>
     <el-input v-model="confirmNote" type="textarea" :rows="3" placeholder="确认备注（可选）" />
     <template #footer>
       <el-button @click="confirmDialog = false">取消</el-button>
-      <el-button type="primary" @click="submitConfirm">确认</el-button>
+      <el-button type="primary" :loading="confirming" @click="submitConfirm">确认</el-button>
     </template>
   </el-dialog>
 </template>
@@ -82,6 +129,10 @@ import { ElMessage } from 'element-plus'
 import {
   ANALYSIS_KIND_LABELS,
   ANALYSIS_KIND_TAG_TYPES,
+  buildAssumptionRows,
+  buildRefreshChangeRows,
+  buildRowDiffRows,
+  buildVersionChainRows,
   canConfirmAnalysis,
   canRefreshAnalysis,
   canRunAnalysis
@@ -112,12 +163,27 @@ const refreshing = ref(false)
 const explaining = ref(false)
 const confirmDialog = ref(false)
 const confirmNote = ref('')
+const selectedAssumptionKeys = ref([])
+const versionRecords = ref([])
+let loadSeq = 0
 
 const kindLabel = computed(() => ANALYSIS_KIND_LABELS[record.value?.analysisType] || '')
 const kindTag = computed(() => ANALYSIS_KIND_TAG_TYPES[record.value?.analysisType] || 'info')
 const canExplain = computed(() => canRunAnalysis(store.role))
 const canConfirm = computed(() => canConfirmAnalysis(store.role))
 const canRefresh = computed(() => canRefreshAnalysis(store.role))
+const versionRows = computed(
+  () => buildVersionChainRows(versionRecords.value, record.value?.id || '')
+)
+const refreshChangeRows = computed(() =>
+  buildRefreshChangeRows(record.value?.result?.refreshComparison || {})
+)
+const rowDiffRows = computed(() =>
+  buildRowDiffRows(record.value?.result?.refreshComparison || {})
+)
+const pendingAssumptions = computed(() =>
+  buildAssumptionRows(record.value?.result?.assumptions || []).filter((item) => item.confirmable)
+)
 
 watch(
   () => props.id,
@@ -126,11 +192,39 @@ watch(
 )
 
 function loadAnalysis(id) {
+  const seq = ++loadSeq
   loading.value = true
   fetchAnalysis(id)
-    .then((data) => { record.value = data })
+    .then((data) => {
+      if (seq !== loadSeq) return
+      record.value = data
+      loadVersionChain(data, seq)
+    })
     .catch((err) => { ElMessage.error(err?.message || '加载详情失败') })
-    .finally(() => { loading.value = false })
+    .finally(() => { if (seq === loadSeq) loading.value = false })
+}
+
+async function loadVersionChain(current, seq) {
+  const chain = [current]
+  const seen = new Set([current?.id])
+  let cursor = current
+  for (let depth = 0; depth < 20 && cursor?.parentId && !seen.has(cursor.parentId); depth += 1) {
+    try {
+      const parent = await fetchAnalysis(cursor.parentId)
+      if (!parent || seq !== loadSeq) break
+      chain.push(parent)
+      seen.add(parent.id)
+      cursor = parent
+    } catch {
+      break
+    }
+  }
+  if (seq === loadSeq) versionRecords.value = chain
+}
+
+function onSelectVersion(row) {
+  if (!row?.id || row.id === record.value?.id) return
+  loadAnalysis(row.id)
 }
 
 function onClose() {
@@ -152,12 +246,17 @@ function onExplain() {
 
 function onConfirm() {
   confirmNote.value = ''
+  selectedAssumptionKeys.value = []
   confirmDialog.value = true
 }
 
 function submitConfirm() {
   confirming.value = true
-  apiConfirm(record.value.id, { note: confirmNote.value })
+  const payload = { note: confirmNote.value }
+  if (selectedAssumptionKeys.value.length) {
+    payload.confirmedHypothesisKeys = [...selectedAssumptionKeys.value]
+  }
+  apiConfirm(record.value.id, payload)
     .then((data) => {
       record.value = data
       emit('updated', data)
@@ -192,8 +291,27 @@ h4 {
   padding-bottom: 4px;
   border-bottom: 1px solid #ebeef5;
 }
+.version-chain {
+  margin-top: 8px;
+}
 .refresh-comparison {
   margin-top: 16px;
+}
+.confirm-assumptions {
+  margin-bottom: 12px;
+}
+.confirm-hint {
+  font-size: 13px;
+  color: #606266;
+  margin: 0 0 8px;
+}
+.confirm-assumption-item {
+  margin-bottom: 8px;
+}
+.confirm-assumption-meta {
+  font-size: 12px;
+  color: #8b95a8;
+  padding-left: 24px;
 }
 .comparison-grid {
   display: grid;

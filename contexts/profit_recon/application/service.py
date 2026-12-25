@@ -15,6 +15,7 @@ from contexts.profit_recon.application.errors import (
     ProfitReconUnsupportedError,
     ProfitReconValidationError,
 )
+from contexts.profit_recon.domain.diff import build_refresh_changes
 from contexts.profit_recon.domain.evidence import (
     FEE_DISPUTE_NOTE,
     REFUND_COST_NOTE,
@@ -23,6 +24,13 @@ from contexts.profit_recon.domain.evidence import (
     RefundCostItem,
     build_fee_dispute_items,
     build_refund_cost_items,
+)
+from contexts.profit_recon.domain.explanation import (
+    MODEL_BOUNDARY,
+    AssumptionItem,
+    build_bridge_assumptions,
+    build_reconciliation_assumptions,
+    guard_explanation,
 )
 from contexts.profit_recon.domain.models import (
     AccountingPeriod,
@@ -66,9 +74,11 @@ REPORT_CALIBER_DIFFERENCE = (
 )
 SENSITIVITY_DISCLAIMER = "每次只改动单一因素，其余保持不变；退款变动不自动冲回商品成本。"
 EXPLANATION_SYSTEM_PROMPT = (
-    "你是跨境电商财务解释助手。只能依据给定的事实 JSON 解释利润桥或对账结果，"
-    "必须复述数字、区分已证实事实与待验证假设、不要编造未提供的原因，"
-    "不得修改任何金额或给出未经核实的定性结论。"
+    "你是跨境电商财务解释助手。只能依据给定的事实 JSON 与待验证假设清单解释"
+    "利润桥、对账或敏感性结果，"
+    "必须复述数字并引用订单号或记录 ID，区分已证实事实、待验证假设与下一步取证；"
+    "不得编造未提供的原因，不得出现「平台错误」「平台多收费」「已收款」「已到账」「已冲回成本」等"
+    "无证据结论，不得修改任何金额，不得发起争议、修改账务或改变退款。"
 )
 
 
@@ -216,6 +226,10 @@ class ProfitReconService:
         )
         payload["feeDisputeEvidence"] = self._build_bridge_fee_dispute(orders)
         payload["refundCostEvidence"] = self._build_refund_cost_evidence(start, end)
+        payload["assumptions"] = self._serialize_assumptions(
+            build_bridge_assumptions(result.issues)
+        )
+        payload["modelBoundary"] = dict(MODEL_BOUNDARY)
         return payload, result.caliber_version
 
     def _serialize_sku_summary(self, row: SkuProfitSummary) -> dict[str, Any]:
@@ -433,6 +447,77 @@ class ProfitReconService:
             "note": item.note,
         }
 
+    def _serialize_assumptions(self, items: Sequence[AssumptionItem]) -> list[dict[str, Any]]:
+        """序列化待验证假设与补证据清单（camelCase）。"""
+        return [
+            {
+                "assumptionKey": item.assumption_key,
+                "sourceType": item.source_type,
+                "status": item.status,
+                "hypothesis": item.hypothesis,
+                "nextEvidence": item.next_evidence,
+                "evidenceComplete": item.evidence_complete,
+                "confirmedCause": item.confirmed_cause,
+                "orderSn": item.order_sn,
+                "orderRecordIds": list(item.order_record_ids),
+                "receivableRecordIds": list(item.receivable_record_ids),
+                "expected": item.expected,
+                "actual": item.actual,
+                "difference": item.difference,
+            }
+            for item in items
+        ]
+
+    def _evidence_refs(self, record: AnalysisRecord) -> list[str]:
+        """提取解释可引用的记录定位键（订单号、订单/应收记录 ID 等）。"""
+        result = record.result
+        refs: list[str] = []
+        if record.analysis_type == AnalysisType.RECONCILIATION.value:
+            rows = result.get("rows") if isinstance(result.get("rows"), list) else []
+            for row in rows:
+                if not isinstance(row, Mapping) or row.get("status") == "matched":
+                    continue
+                key = row.get("key") if isinstance(row.get("key"), Mapping) else {}
+                order_sn = key.get("orderSn")
+                if order_sn:
+                    refs.append(f"orderSn:{order_sn}")
+                for record_id in row.get("orderRecordIds") or []:
+                    refs.append(f"order:{record_id}")
+                for record_id in row.get("receivableRecordIds") or []:
+                    refs.append(f"receivable:{record_id}")
+        elif record.analysis_type == AnalysisType.SENSITIVITY.value:
+            issues = result.get("issues") if isinstance(result.get("issues"), list) else []
+            for issue in issues:
+                if isinstance(issue, Mapping) and issue.get("recordId"):
+                    refs.append(f"issue:{issue.get('code')}:{issue.get('recordId')}")
+        else:
+            fx_evidence = (
+                result.get("fxEvidence") if isinstance(result.get("fxEvidence"), list) else []
+            )
+            for item in fx_evidence:
+                if isinstance(item, Mapping) and item.get("recordId"):
+                    refs.append(f"order:{item.get('recordId')}")
+            issues = result.get("issues") if isinstance(result.get("issues"), list) else []
+            for issue in issues:
+                if isinstance(issue, Mapping) and issue.get("recordId"):
+                    refs.append(f"issue:{issue.get('code')}:{issue.get('recordId')}")
+        unique: list[str] = []
+        for ref in refs:
+            if ref not in unique:
+                unique.append(ref)
+        return unique
+
+    def _assumption_keys(self, result: Mapping[str, Any]) -> list[str]:
+        """返回快照结果中的假设键列表（供解释与确认追溯）。"""
+        assumptions = (
+            result.get("assumptions") if isinstance(result.get("assumptions"), list) else []
+        )
+        keys: list[str] = []
+        for item in assumptions:
+            if isinstance(item, Mapping) and item.get("assumptionKey"):
+                keys.append(str(item["assumptionKey"]))
+        return keys
+
     def _serialize_bridge(
         self, result: ProfitBridgeResult, orders: Sequence[Any]
     ) -> dict[str, Any]:
@@ -531,6 +616,10 @@ class ProfitReconService:
         payload = self._serialize_reconciliation(result, period)
         payload["feeDisputeEvidence"] = self._build_reconciliation_fee_dispute(result)
         payload["refundCostEvidence"] = self._build_refund_cost_evidence(start, end)
+        payload["assumptions"] = self._serialize_assumptions(
+            build_reconciliation_assumptions(result.rows)
+        )
+        payload["modelBoundary"] = dict(MODEL_BOUNDARY)
         return payload, CALIBER_RECON
 
     def _serialize_reconciliation(
@@ -702,6 +791,8 @@ class ProfitReconService:
                 {"code": issue.code, "message": issue.message, "recordId": issue.record_id}
                 for issue in issues
             ],
+            "assumptions": self._serialize_assumptions(build_bridge_assumptions(issues)),
+            "modelBoundary": dict(MODEL_BOUNDARY),
         }
         return payload, CALIBER_SENSITIVITY
 
@@ -807,12 +898,17 @@ class ProfitReconService:
             )
         chain = self._repository.list_chain(original.id)
         version_no = next_snapshot_version([item.version_no for item in chain])
+        changes = build_refresh_changes(original.analysis_type, original.result, result)
         result["refreshComparison"] = {
             "previousAnalysisId": original.id,
             "previousVersion": original.version_no,
             "version": version_no,
             "previous": _summary(original.analysis_type, original.result),
             "current": _summary(original.analysis_type, result),
+            "caliberVersion": caliber,
+            "businessDate": end.isoformat(),
+            "asOfDate": end.isoformat(),
+            **changes,
         }
         return self._repository.save(
             AnalysisRecord(
@@ -830,15 +926,63 @@ class ProfitReconService:
             )
         )
 
-    def confirm_analysis(self, analysis_id: str, *, actor: str, note: str = "") -> AnalysisRecord:
-        """记录财务确认标记（不重算、不修改其他结果字段）。"""
+    def confirm_analysis(
+        self,
+        analysis_id: str,
+        *,
+        actor: str,
+        note: str = "",
+        confirmed_hypothesis_keys: Sequence[str] | None = None,
+    ) -> AnalysisRecord:
+        """记录财务确认标记；可按假设键确认待验证假设（不重算、不改账）。"""
         record = self.get_analysis(analysis_id)
         result = dict(record.result)
+        keys: list[str] = []
+        if confirmed_hypothesis_keys is not None:
+            if isinstance(confirmed_hypothesis_keys, (str, bytes)) or not isinstance(
+                confirmed_hypothesis_keys, Sequence
+            ):
+                raise ProfitReconValidationError("confirmedHypothesisKeys 必须为字符串列表")
+            for key in confirmed_hypothesis_keys:
+                if not isinstance(key, str) or not key.strip():
+                    raise ProfitReconValidationError("confirmedHypothesisKeys 不能包含空值")
+                if key not in keys:
+                    keys.append(key)
+        assumptions = (
+            result.get("assumptions") if isinstance(result.get("assumptions"), list) else []
+        )
+        by_key = {
+            str(item.get("assumptionKey")): item
+            for item in assumptions
+            if isinstance(item, dict) and item.get("assumptionKey")
+        }
+        missing = [key for key in keys if key not in by_key]
+        if missing:
+            raise ProfitReconValidationError("待确认假设不存在，请刷新快照后重试")
+        confirmed_at = self._clock().isoformat()
+        confirmed_items: list[dict[str, Any]] = []
+        for key in keys:
+            item = by_key[key]
+            if item.get("status") == "pending_confirmation":
+                item["status"] = "confirmed"
+            item["confirmedBy"] = actor
+            item["confirmedAt"] = confirmed_at
+            confirmed_items.append(
+                {
+                    "assumptionKey": key,
+                    "hypothesis": item.get("hypothesis", ""),
+                    "nextEvidence": item.get("nextEvidence", ""),
+                }
+            )
+        if keys:
+            result["assumptions"] = assumptions
         result["confirmation"] = {
             "status": "confirmed",
             "confirmedBy": actor,
-            "confirmedAt": self._clock().isoformat(),
+            "confirmedAt": confirmed_at,
             "note": note,
+            "confirmedHypothesisKeys": keys,
+            "confirmedHypotheses": confirmed_items,
         }
         updated = self._repository.update_result(analysis_id, result)
         if updated is None:
@@ -846,12 +990,20 @@ class ProfitReconService:
         return updated
 
     def explain_analysis(self, analysis_id: str, *, actor: str) -> AnalysisRecord:
-        """生成并保存证据化解释；LLM 不可用时降级为确定性解释。"""
+        """生成并保存证据化解释；模型无证据结论经守卫替换，不可用时降级确定性解释。"""
         record = self.get_analysis(analysis_id)
         deterministic = self._deterministic_explanation(record)
+        evidence_refs = self._evidence_refs(record)
+        assumption_keys = self._assumption_keys(record.result)
         explanation: dict[str, Any]
         if self._llm is None:
-            explanation = {"mode": "deterministic", "text": deterministic, "message": ""}
+            explanation = {
+                "mode": "deterministic",
+                "text": deterministic,
+                "message": "",
+                "guarded": False,
+                "replacedClaims": [],
+            }
         else:
             facts = {"analysisType": record.analysis_type, "result": record.result}
             try:
@@ -861,13 +1013,26 @@ class ProfitReconService:
                 )
                 if not isinstance(text, str) or not text.strip():
                     raise ValueError("LLM 返回空解释")
-                explanation = {"mode": "llm", "text": text.strip(), "message": ""}
+                guarded = guard_explanation(text.strip())
+                if not guarded.text.strip():
+                    raise ValueError("LLM 返回空解释")
+                explanation = {
+                    "mode": "llm",
+                    "text": guarded.text,
+                    "message": "",
+                    "guarded": guarded.guarded,
+                    "replacedClaims": list(guarded.replaced_claims),
+                }
             except Exception as exc:  # noqa: BLE001 - 外部解释失败统一降级
                 explanation = {
                     "mode": "deterministic",
                     "text": deterministic,
                     "message": f"LLM 解释不可用，已使用确定性解释（{type(exc).__name__}）",
+                    "guarded": False,
+                    "replacedClaims": [],
                 }
+        explanation["evidenceRefs"] = evidence_refs
+        explanation["assumptionKeys"] = assumption_keys
         explanation["generatedAt"] = self._clock().isoformat()
         explanation["requestedBy"] = actor
         result = dict(record.result)
@@ -930,7 +1095,36 @@ class ProfitReconService:
             )
         summary = result.get("summary") if isinstance(result.get("summary"), dict) else {}
         period = result.get("period") if isinstance(result.get("period"), dict) else {}
-        return (
+        rows = result.get("rows") if isinstance(result.get("rows"), list) else []
+        status_labels = {
+            "difference": "差异",
+            "unmatched_expected": "有预期无应收",
+            "unmatched_actual": "有应收无预期",
+            "refund": "退款分流",
+            "row_expansion": "一单多结算",
+            "incomplete": "数据不完整",
+        }
+        locators: list[str] = []
+        for row in rows:
+            if not isinstance(row, dict) or row.get("status") == "matched":
+                continue
+            key = row.get("key") if isinstance(row.get("key"), dict) else {}
+            order_sn = key.get("orderSn") or ",".join(row.get("orderRecordIds") or []) or "待补"
+            status_label = status_labels.get(str(row.get("status")), str(row.get("status")))
+            confirmed_cause = row.get("confirmedCause")
+            if confirmed_cause:
+                cause_text = f"已证实原因：{confirmed_cause}"
+            else:
+                hypothesis = row.get("hypothesis") or "待补"
+                cause_text = f"待验证假设：{hypothesis}"
+            locators.append(
+                f"{order_sn}[{status_label}] 预期 {row.get('expected') or '未知'} / "
+                f"实际 {row.get('actual') or '未知'} / 差额 {row.get('difference') or '未知'}；"
+                f"{cause_text}；下一步：{row.get('nextEvidence') or '待补'}"
+            )
+            if len(locators) >= 10:
+                break
+        base_text = (
             f"结算对账（口径 {record.caliber_version}，账期 {period.get('start')} 至 "
             f"{period.get('end')}）：共 {summary.get('total', 0)} 条结果，"
             f"一致 {summary.get('matched', 0)} 条、差异 {summary.get('difference', 0)} 条、"
@@ -941,3 +1135,9 @@ class ProfitReconService:
             f"绝对差额合计 {summary.get('totalAbsDifference', '0')}。"
             "差异原因均需按差异表逐条取证并由财务确认；对账相符不代表已收款或已到账。"
         )
+        if not locators:
+            return base_text
+        suffix = ""
+        if len(locators) >= 10 and len(rows) > 10:
+            suffix = f"（仅列前 10 条，完整共 {len(rows)} 条见差异表）"
+        return f"{base_text}差异定位{suffix}：{'；'.join(locators)}。"

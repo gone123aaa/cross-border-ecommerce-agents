@@ -166,3 +166,118 @@ test('buildSensitivityRows 格式化方向、基准差与责任动作', () => {
   assert.equal(rows[2].directionLabel, '不变')
   assert.deepEqual(buildSensitivityRows(null), [])
 })
+
+test('buildRefreshChangeRows 与 buildRowDiffRows 展示结论变化', async () => {
+  const { buildRefreshChangeRows, buildRowDiffRows } = await import(
+    '../src/utils/profitRecon.js'
+  )
+  const comparison = {
+    changes: [
+      { key: 'contributionProfit', label: '贡献利润', previous: '7.48', current: '9.48', delta: '2.00' },
+      { key: 'netSales', label: '净销售', previous: null, current: '20.56', delta: null }
+    ],
+    rowsAdded: [{ orderSn: 'SO-3', status: 'unmatched_expected', expected: '30.00', actual: null, difference: null }],
+    rowsRemoved: [{ orderSn: 'SO-2', status: 'matched', expected: '10.00', actual: '10.00', difference: '0.00' }],
+    rowsChanged: [
+      {
+        orderSn: 'SO-1',
+        previousStatus: 'difference',
+        currentStatus: 'matched',
+        previousDifference: '0.06',
+        currentDifference: '0.00'
+      }
+    ]
+  }
+  const changeRows = buildRefreshChangeRows(comparison)
+  assert.equal(changeRows.length, 2)
+  assert.equal(changeRows[0].label, '贡献利润')
+  assert.equal(changeRows[0].previous, '7.48')
+  assert.equal(changeRows[0].delta, '2.00')
+  assert.equal(changeRows[1].previous, '—')
+  assert.equal(changeRows[1].delta, '—')
+  const diffRows = buildRowDiffRows(comparison)
+  assert.deepEqual(diffRows.map((row) => row.type), ['新增', '移除', '变更'])
+  assert.ok(diffRows[0].detail.includes('有预期无应收'))
+  assert.ok(diffRows[2].detail.includes('差异→已对平'))
+  assert.deepEqual(buildRefreshChangeRows(null), [])
+  assert.deepEqual(buildRowDiffRows({}), [])
+})
+
+test('buildAssumptionRows 与 buildModelBoundaryItems 格式化假设与边界', async () => {
+  const { buildAssumptionRows, buildModelBoundaryItems } = await import(
+    '../src/utils/profitRecon.js'
+  )
+  const rows = buildAssumptionRows([
+    {
+      assumptionKey: 'reconciliation|difference|SO-1|USD|2026-01-01|2026-01-31|501|9001',
+      sourceType: 'reconciliation',
+      status: 'pending_confirmation',
+      hypothesis: '订单毛额与应收金额存在差异，原因待核实',
+      nextEvidence: '核对应收明细',
+      evidenceComplete: false,
+      orderSn: 'SO-1',
+      expected: '20.56',
+      actual: '20.50',
+      difference: '0.06'
+    },
+    {
+      assumptionKey: 'profit_bridge|missing_fx|501',
+      sourceType: 'profit_bridge',
+      status: 'confirmed',
+      hypothesis: '缺少有效单据汇率',
+      nextEvidence: '补齐单据历史汇率',
+      evidenceComplete: false,
+      confirmedCause: null
+    },
+    {
+      assumptionKey: 'profit_bridge|missing_cogs|502',
+      sourceType: 'profit_bridge',
+      status: 'confirmed_fact',
+      hypothesis: '缺少商品成本',
+      nextEvidence: '补齐成本',
+      evidenceComplete: true,
+      confirmedCause: '已由财务核实'
+    }
+  ])
+  assert.equal(rows[0].sourceLabel, '对账差异')
+  assert.equal(rows[0].statusLabel, '待确认')
+  assert.equal(rows[0].statusTag, 'warning')
+  assert.equal(rows[0].confirmable, true)
+  assert.equal(rows[0].evidenceCompleteLabel, '否')
+  assert.equal(rows[1].sourceLabel, '利润桥问题')
+  assert.equal(rows[1].statusLabel, '已确认')
+  assert.equal(rows[1].confirmable, false)
+  assert.equal(rows[2].statusLabel, '已证实事实')
+  assert.equal(rows[2].statusTag, 'success')
+  assert.equal(rows[2].evidenceCompleteLabel, '是')
+  assert.equal(rows[2].confirmedCause, '已由财务核实')
+
+  const items = buildModelBoundaryItems({
+    readOnly: true,
+    canInitiateDispute: false,
+    canModifyLedger: false,
+    canModifyRefund: false,
+    statement: '只读分析边界'
+  })
+  const byLabel = Object.fromEntries(items.map((item) => [item.label, item.value]))
+  assert.equal(byLabel['只读分析'], '是')
+  assert.equal(byLabel['发起争议'], '禁止')
+  assert.equal(byLabel['修改账务'], '禁止')
+  assert.equal(byLabel['改变退款'], '禁止')
+  assert.equal(byLabel['边界声明'], '只读分析边界')
+})
+
+test('buildVersionChainRows 按版本号排序并标记当前版本', async () => {
+  const { buildVersionChainRows } = await import('../src/utils/profitRecon.js')
+  const rows = buildVersionChainRows(
+    [
+      { id: 'v2', versionNo: 2, caliberVersion: 'real-v1', businessDate: '2026-01-31', asOfDate: '2026-01-31', createdBy: 'finance', createdAt: '2026-02-01' },
+      { id: 'v1', versionNo: 1, caliberVersion: 'real-v1', businessDate: '2026-01-31', asOfDate: '2026-01-31', createdBy: 'finance', createdAt: '2026-01-31' }
+    ],
+    'v2'
+  )
+  assert.deepEqual(rows.map((row) => row.versionLabel), ['v1', 'v2'])
+  assert.equal(rows[0].current, false)
+  assert.equal(rows[1].current, true)
+  assert.deepEqual(buildVersionChainRows(null, 'x'), [])
+})

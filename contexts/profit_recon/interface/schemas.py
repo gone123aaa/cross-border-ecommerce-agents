@@ -21,9 +21,12 @@ class EmptyAction(BaseModel):
 
 
 class ConfirmRequest(EmptyAction):
-    """财务确认只接受备注。"""
+    """财务确认接受备注与可选的待确认假设键列表。"""
 
     note: str = ""
+    confirmed_hypothesis_keys: list[str] | None = Field(
+        default=None, alias="confirmedHypothesisKeys"
+    )
 
 
 class AnalysisQuery(BaseModel):

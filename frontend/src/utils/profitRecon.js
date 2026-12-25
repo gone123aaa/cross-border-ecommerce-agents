@@ -295,3 +295,122 @@ export function buildSensitivityRows(rows = []) {
     note: row?.note || ''
   }))
 }
+
+/** 待验证假设状态中文名与标签色。 */
+export const ASSUMPTION_STATUS_LABELS = Object.freeze({
+  pending_confirmation: '待确认',
+  confirmed: '已确认',
+  confirmed_fact: '已证实事实'
+})
+
+export const ASSUMPTION_STATUS_TAG_TYPES = Object.freeze({
+  pending_confirmation: 'warning',
+  confirmed: 'success',
+  confirmed_fact: 'success'
+})
+
+/** 假设来源中文名。 */
+export const ASSUMPTION_SOURCE_LABELS = Object.freeze({
+  reconciliation: '对账差异',
+  profit_bridge: '利润桥问题'
+})
+
+/** FR-054 回刷指标变化行。 */
+export function buildRefreshChangeRows(comparison = {}) {
+  const changes = Array.isArray(comparison?.changes) ? comparison.changes : []
+  return changes.map((item) => ({
+    key: formatText(item?.key),
+    label: formatText(item?.label || item?.key),
+    previous: item?.previous ?? EMPTY_TEXT,
+    current: item?.current ?? EMPTY_TEXT,
+    delta: item?.delta ?? EMPTY_TEXT
+  }))
+}
+
+/** FR-054 回刷对账行增删改摘要行。 */
+export function buildRowDiffRows(comparison = {}) {
+  if (!comparison || typeof comparison !== 'object') return []
+  const rows = []
+  for (const item of comparison.rowsAdded || []) {
+    const statusLabel = labelOf(RECON_STATUS_LABELS, item?.status, EMPTY_TEXT)
+    rows.push({
+      type: '新增',
+      orderSn: formatText(item?.orderSn),
+      detail: `${statusLabel}，预期 ${item?.expected ?? EMPTY_TEXT}，实际 ${item?.actual ?? EMPTY_TEXT}，差额 ${item?.difference ?? EMPTY_TEXT}`
+    })
+  }
+  for (const item of comparison.rowsRemoved || []) {
+    const statusLabel = labelOf(RECON_STATUS_LABELS, item?.status, EMPTY_TEXT)
+    rows.push({
+      type: '移除',
+      orderSn: formatText(item?.orderSn),
+      detail: `${statusLabel}，预期 ${item?.expected ?? EMPTY_TEXT}，实际 ${item?.actual ?? EMPTY_TEXT}，差额 ${item?.difference ?? EMPTY_TEXT}`
+    })
+  }
+  for (const item of comparison.rowsChanged || []) {
+    const prevLabel = labelOf(RECON_STATUS_LABELS, item?.previousStatus, EMPTY_TEXT)
+    const curLabel = labelOf(RECON_STATUS_LABELS, item?.currentStatus, EMPTY_TEXT)
+    rows.push({
+      type: '变更',
+      orderSn: formatText(item?.orderSn),
+      detail: `${prevLabel}→${curLabel}，差额 ${item?.previousDifference ?? EMPTY_TEXT} → ${item?.currentDifference ?? EMPTY_TEXT}`
+    })
+  }
+  return rows
+}
+
+/** FR-056 待验证假设与补证据清单展示行。 */
+export function buildAssumptionRows(assumptions = []) {
+  if (!Array.isArray(assumptions)) return []
+  return assumptions.map((row) => {
+    const status = row?.status
+    return {
+      assumptionKey: formatText(row?.assumptionKey),
+      sourceType: row?.sourceType,
+      sourceLabel: labelOf(ASSUMPTION_SOURCE_LABELS, row?.sourceType, formatText(row?.sourceType)),
+      status,
+      statusLabel: labelOf(ASSUMPTION_STATUS_LABELS, status, formatText(status)),
+      statusTag: tagTypeOf(ASSUMPTION_STATUS_TAG_TYPES, status, 'info'),
+      confirmable: status === 'pending_confirmation',
+      hypothesis: row?.hypothesis || EMPTY_TEXT,
+      nextEvidence: row?.nextEvidence || EMPTY_TEXT,
+      evidenceComplete: Boolean(row?.evidenceComplete),
+      evidenceCompleteLabel: row?.evidenceComplete ? '是' : '否',
+      confirmedCause: row?.confirmedCause || EMPTY_TEXT,
+      orderSn: row?.orderSn ?? EMPTY_TEXT,
+      expected: row?.expected ?? EMPTY_TEXT,
+      actual: row?.actual ?? EMPTY_TEXT,
+      difference: row?.difference ?? EMPTY_TEXT
+    }
+  })
+}
+
+/** FR-056 模型边界声明展示项。 */
+export function buildModelBoundaryItems(boundary = {}) {
+  const allow = (value) => (value ? '允许' : '禁止')
+  return [
+    { key: 'readOnly', label: '只读分析', value: boundary?.readOnly ? '是' : '否' },
+    { key: 'canInitiateDispute', label: '发起争议', value: allow(boundary?.canInitiateDispute) },
+    { key: 'canModifyLedger', label: '修改账务', value: allow(boundary?.canModifyLedger) },
+    { key: 'canModifyRefund', label: '改变退款', value: allow(boundary?.canModifyRefund) },
+    { key: 'statement', label: '边界声明', value: boundary?.statement || EMPTY_TEXT }
+  ]
+}
+
+/** FR-054 口径版本链展示行（按版本号升序并标记当前版本）。 */
+export function buildVersionChainRows(records = [], currentId = '') {
+  if (!Array.isArray(records)) return []
+  return [...records]
+    .sort((a, b) => (Number(a?.versionNo) || 0) - (Number(b?.versionNo) || 0))
+    .map((row) => ({
+      id: formatText(row?.id),
+      versionNo: row?.versionNo ?? 0,
+      versionLabel: `v${row?.versionNo ?? EMPTY_TEXT}`,
+      caliberVersion: formatText(row?.caliberVersion),
+      businessDate: row?.businessDate ?? EMPTY_TEXT,
+      asOfDate: row?.asOfDate ?? EMPTY_TEXT,
+      createdBy: formatText(row?.createdBy),
+      createdAt: row?.createdAt ?? EMPTY_TEXT,
+      current: String(row?.id) === String(currentId)
+    }))
+}

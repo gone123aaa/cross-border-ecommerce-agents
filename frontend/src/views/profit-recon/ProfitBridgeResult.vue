@@ -99,19 +99,9 @@
     </ul>
 
     <!-- 解释 -->
-    <div v-if="explanation" class="explanation">
-      <h4>证据化解释</h4>
-      <div class="explanation-mode">
-        <el-tag :type="explanation.mode === 'llm' ? 'primary' : 'info'" size="small">
-          {{ explanation.mode === 'llm' ? '模型生成' : '确定性解释' }}
-        </el-tag>
-        <span v-if="explanation.message" class="explanation-fallback">
-          {{ explanation.message }}
-        </span>
-        <span class="explanation-time">{{ explanation.generatedAt }}</span>
-      </div>
-      <div class="explanation-text">{{ explanation.text }}</div>
-    </div>
+    <ExplanationBlock :explanation="explanation" />
+    <AssumptionsBlock :assumptions="assumptions" />
+    <ModelBoundaryNotice :boundary="boundary" />
   </div>
 </template>
 
@@ -128,6 +118,9 @@ import {
 } from '@/utils/profitRecon'
 import FeeDisputeBlock from './FeeDisputeBlock.vue'
 import RefundCostBlock from './RefundCostBlock.vue'
+import ExplanationBlock from './ExplanationBlock.vue'
+import AssumptionsBlock from './AssumptionsBlock.vue'
+import ModelBoundaryNotice from './ModelBoundaryNotice.vue'
 
 const props = defineProps({
   record: { type: Object, required: true }
@@ -164,6 +157,8 @@ const fxEvidence = computed(() => {
 const issues = computed(() => props.record.result?.issues || [])
 
 const explanation = computed(() => props.record.result?.explanation || null)
+const assumptions = computed(() => props.record.result?.assumptions || [])
+const boundary = computed(() => props.record.result?.modelBoundary || null)
 </script>
 
 <style scoped>

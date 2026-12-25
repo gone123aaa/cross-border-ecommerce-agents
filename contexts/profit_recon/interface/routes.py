@@ -159,7 +159,10 @@ def confirm_analysis(
     with container.service() as service:
         return _snapshot(
             service.confirm_analysis(
-                analysisId, actor=user.username, note=body.note if body else ""
+                analysisId,
+                actor=user.username,
+                note=body.note if body else "",
+                confirmed_hypothesis_keys=body.confirmed_hypothesis_keys if body else None,
             )
         )
 
