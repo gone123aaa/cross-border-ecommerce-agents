@@ -2,7 +2,7 @@
   <div class="app-layout">
     <aside class="app-sidebar">
       <div class="sidebar-brand">
-        <span class="brand-mark" aria-hidden="true">跨</span>
+        <img class="brand-mark" src="/favicon.svg" alt="" aria-hidden="true" />
         <span class="brand-text">跨境电商 Agent</span>
       </div>
       <el-menu
@@ -169,14 +169,12 @@ async function handleLogout() {
   white-space: nowrap;
 }
 .brand-mark {
-  display: grid;
-  place-items: center;
+  display: block;
   width: 30px;
   height: 30px;
   flex: none;
-  border-radius: 8px;
-  background: #2f6feb;
-  font-size: 15px;
+  border-radius: 7px;
+  box-shadow: 0 4px 12px rgb(0 0 0 / 28%);
 }
 .brand-text {
   overflow: hidden;

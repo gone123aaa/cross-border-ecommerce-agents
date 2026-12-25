@@ -1,13 +1,32 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
   <defs>
+    <!-- 深蓝科技渐变底 -->
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#0b1e3f"/>
-      <stop offset="1" stop-color="#123c6e"/>
+      <stop offset="0" stop-color="#0a1d40"/>
+      <stop offset="1" stop-color="#164a8a"/>
+    </linearGradient>
+    <!-- 左上柔光 -->
+    <radialGradient id="glow" cx="0.28" cy="0.18" r="0.9">
+      <stop offset="0" stop-color="#7dd3fc" stop-opacity="0.32"/>
+      <stop offset="1" stop-color="#7dd3fc" stop-opacity="0"/>
+    </radialGradient>
+    <!-- 上箭头：蓝青渐变（向右）；horizontal 线条包围盒无高度，必须用 userSpaceOnUse -->
+    <linearGradient id="cyan" gradientUnits="userSpaceOnUse" x1="14" y1="24" x2="52" y2="24">
+      <stop offset="0" stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#7dd3fc"/>
+    </linearGradient>
+    <!-- 下箭头：薄荷绿渐变（向左） -->
+    <linearGradient id="mint" gradientUnits="userSpaceOnUse" x1="50" y1="40" x2="12" y2="40">
+      <stop offset="0" stop-color="#34d399"/>
+      <stop offset="1" stop-color="#86efac"/>
     </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
-  <path d="M14 22h24a8 8 0 0 1 0 16H26" fill="none" stroke="#5ec8ff" stroke-width="6" stroke-linecap="round"/>
-  <path d="M50 42H26a8 8 0 0 1 0-16h4" fill="none" stroke="#7ef0c0" stroke-width="6" stroke-linecap="round"/>
-  <path d="M18 22l6-6v12z" fill="#5ec8ff"/>
-  <path d="M46 42l-6 6v-12z" fill="#7ef0c0"/>
+  <rect width="64" height="64" rx="15" fill="url(#bg)"/>
+  <rect width="64" height="64" rx="15" fill="url(#glow)"/>
+  <rect x="1" y="1" width="62" height="62" rx="14" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2"/>
+  <!-- 双向箭头：跨境流转 -->
+  <path d="M16 24h24" fill="none" stroke="url(#cyan)" stroke-width="5.5" stroke-linecap="round"/>
+  <path d="M39 16l11 8-11 8z" fill="url(#cyan)"/>
+  <path d="M48 40H24" fill="none" stroke="url(#mint)" stroke-width="5.5" stroke-linecap="round"/>
+  <path d="M25 32l-11 8 11 8z" fill="url(#mint)"/>
 </svg>

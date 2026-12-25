@@ -19,7 +19,7 @@
 
         <div class="brand-content">
           <div class="brand-head">
-            <span class="brand-mark" aria-hidden="true">跨</span>
+            <img class="brand-mark" src="/favicon.svg" alt="" aria-hidden="true" />
             <div>
               <h1>跨境电商 Agent 平台</h1>
               <p>Cross-border E-commerce Agent Platform</p>
@@ -233,16 +233,12 @@ async function handleSubmit() {
   gap: 12px;
 }
 .brand-mark {
-  display: grid;
-  place-items: center;
+  display: block;
   width: 42px;
   height: 42px;
   flex: none;
-  border-radius: 12px;
-  background: #ffffff1f;
-  border: 1px solid #ffffff38;
-  font-size: 20px;
-  font-weight: 600;
+  border-radius: 10px;
+  box-shadow: 0 10px 26px rgb(4 16 40 / 42%), 0 0 0 1px rgb(255 255 255 / 22%);
 }
 .brand-head h1 {
   margin: 0;

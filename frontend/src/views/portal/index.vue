@@ -7,7 +7,7 @@
     >
       <div class="nav-wrap">
         <router-link class="brand" to="/portal" aria-label="跨境电商 Agent 平台首页">
-          <span class="brand-mark" aria-hidden="true">跨</span>
+          <img class="brand-mark" src="/favicon.svg" alt="" aria-hidden="true" />
           <span class="brand-text">跨境电商 Agent 平台</span>
         </router-link>
         <nav class="main-nav" aria-label="主导航">
@@ -642,16 +642,11 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 .brand-mark {
-  display: grid;
-  place-items: center;
+  display: block;
   width: 40px;
   height: 40px;
-  border-radius: 12px;
-  background: linear-gradient(135deg, #38bdf8, #1f5bd8 62%, #0f2a5c);
-  color: #ffffff;
-  font-size: 19px;
-  font-weight: 800;
-  box-shadow: 0 10px 24px rgb(31 91 216 / 32%), inset 0 1px 0 rgb(255 255 255 / 35%);
+  border-radius: 9px;
+  box-shadow: 0 10px 24px rgb(31 91 216 / 32%);
 }
 .main-nav {
   display: flex;
