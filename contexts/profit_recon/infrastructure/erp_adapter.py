@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -208,14 +208,25 @@ def _text_or_none(value: Any) -> str | None:
     return text if text else None
 
 
+def _refund_view_text(value: Any) -> str | None:
+    """解析 refund_view 金额：真实接口为 {amount, currency} 对象，也兼容标量。"""
+    if isinstance(value, Mapping):
+        return _text_or_none(value.get("amount"))
+    return _text_or_none(value)
+
+
 def _map_sales_return(row: Mapping[str, Any]) -> SalesReturn | None:
     """把退货单行映射为领域证据模型；缺退货单号时跳过。"""
     return_no = str(row.get("return_no") or row.get("id") or "").strip()
     if not return_no:
         return None
-    order_ref = _text_or_none(row.get("order_sn")) or _text_or_none(row.get("order_id"))
     refund_view = row.get("refund_view")
     view = refund_view if isinstance(refund_view, Mapping) else {}
+    order_ref = (
+        _text_or_none(row.get("order_sn"))
+        or _text_or_none(view.get("order_sn"))
+        or _text_or_none(row.get("order_id"))
+    )
     return SalesReturn(
         return_no=return_no,
         order_ref=order_ref,
@@ -223,9 +234,9 @@ def _map_sales_return(row: Mapping[str, Any]) -> SalesReturn | None:
         refund_amount=_to_decimal(row.get("refund_amount")),
         currency=_text_or_none(row.get("currency")),
         state=_text_or_none(row.get("state")),
-        requested=_text_or_none(view.get("requested")),
-        authorized=_text_or_none(view.get("authorized")),
-        actual=_text_or_none(view.get("actual")),
+        requested=_refund_view_text(view.get("requested")),
+        authorized=_refund_view_text(view.get("authorized")),
+        actual=_refund_view_text(view.get("actual")),
         evidence_status=_text_or_none(view.get("evidence_status")),
     )
 
@@ -536,15 +547,20 @@ class ProfitReconErpAdapter:
         """读取退货单（退款金额/退货类型）。"""
         return self._list("/api/v1/sales-returns", filters)
 
-    def fetch_return_evidence(self, start: date, end: date) -> list[SalesReturn]:
-        """按日期区间读取退货单并映射为退款证据模型。"""
-        rows = self._list(
-            "/api/v1/sales-returns",
-            {"date_from": start.isoformat(), "date_to": end.isoformat()},
-        )
+    def fetch_return_evidence(self, order_ids: Sequence[str]) -> list[SalesReturn]:
+        """按订单 ID 逐个读取退货单并映射为退款证据模型（接口不支持日期过滤）。"""
         mapped: list[SalesReturn] = []
-        for row in rows:
-            item = _map_sales_return(row)
-            if item is not None:
+        seen_orders: set[str] = set()
+        seen_returns: set[str] = set()
+        for raw_id in order_ids:
+            order_id = str(raw_id).strip()
+            if not order_id or order_id in seen_orders:
+                continue
+            seen_orders.add(order_id)
+            for row in self._list("/api/v1/sales-returns", {"order_id": order_id}):
+                item = _map_sales_return(row)
+                if item is None or item.return_no in seen_returns:
+                    continue
+                seen_returns.add(item.return_no)
                 mapped.append(item)
         return mapped

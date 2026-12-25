@@ -105,7 +105,7 @@ class FakeProfitErpAdapter:
         self.calls.append(("fetch_sales_returns", (), dict(filters)))
         return list(self.sales_returns)
 
-    def fetch_return_evidence(self, start: date, end: date) -> list[SalesReturn]:
-        """返回预置退货退款证据。"""
-        self.calls.append(("fetch_return_evidence", (start, end), {}))
+    def fetch_return_evidence(self, order_ids) -> list[SalesReturn]:
+        """返回预置退货退款证据，并记录查询的订单 ID 列表。"""
+        self.calls.append(("fetch_return_evidence", (tuple(order_ids),), {}))
         return list(self.return_evidence)

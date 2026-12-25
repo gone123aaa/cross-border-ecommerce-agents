@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -133,12 +134,35 @@ def test_profit_bridge_multi_sku_rows_total_report_and_evidence(env) -> None:
         assert fee_block["items"][0]["status"] == "待核对"
 
         refund_block = result["refundCostEvidence"]
+        assert refund_block["status"] == "no_returns"
+        assert refund_block["autoReversedCost"] is False
+        assert refund_block["items"] == []
+        assert [call for call in erp.calls if call[0] == "fetch_return_evidence"] == []
+    finally:
+        session.close()
+
+
+def test_refund_evidence_queries_refund_flagged_order_ids(env) -> None:
+    """FR-052：仅对有退款标记的订单按 order_id 查退货证据并映射待补字段。"""
+    _engine, factory, settings = env
+    refund_order = replace(ORDER_A, economics=OrderEconomics(2056, 308, 500, 1248, 7000))
+    erp = FakeProfitErpAdapter(
+        orders=[refund_order], fx_by_order={"501": FX}, return_evidence=[RETURN_ROW]
+    )
+    service, session = _service(factory, settings, erp, id_factory=lambda: "p1-refund")
+    try:
+        record = service.run_profit_bridge(
+            skus=["SKU-A"], start=START, end=END, actor="finance"
+        )
+        refund_block = record.result["refundCostEvidence"]
         assert refund_block["status"] == "needs_evidence"
         assert refund_block["autoReversedCost"] is False
         assert refund_block["missingEvidenceCount"] == 1
         assert refund_block["items"][0]["returnNo"] == "R-1"
         assert refund_block["items"][0]["costReversal"] == "待补证据"
         assert refund_block["items"][0]["inspectionRecord"] == "待补"
+        return_calls = [call for call in erp.calls if call[0] == "fetch_return_evidence"]
+        assert return_calls == [("fetch_return_evidence", (("501",),), {})]
     finally:
         session.close()
 
@@ -147,7 +171,15 @@ def test_profit_bridge_lists_missing_economics_and_degrades_evidence(env) -> Non
     """缺经济明细保留范围说明；报表/退货接口异常降级但不阻断主结果。"""
     _engine, factory, settings = env
     missing = SalesOrder("m1", "SO-M1", "USD", date(2026, 1, 5), None, sku="SKU-A")
-    erp = FakeProfitErpAdapter(orders=[missing], fx_by_order={})
+    refunded = SalesOrder(
+        "r2",
+        "SO-R2",
+        "USD",
+        date(2026, 1, 5),
+        OrderEconomics(1000, 100, 300, 600, 7000),
+        sku="SKU-A",
+    )
+    erp = FakeProfitErpAdapter(orders=[missing, refunded], fx_by_order={})
     erp.fetch_sales_report = Mock(side_effect=RuntimeError("report down"))
     erp.fetch_return_evidence = Mock(side_effect=RuntimeError("returns down"))
     service, session = _service(factory, settings, erp, id_factory=lambda: "p1-2")

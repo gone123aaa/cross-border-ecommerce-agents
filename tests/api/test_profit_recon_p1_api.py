@@ -90,7 +90,7 @@ def test_bridge_response_includes_p1_blocks(p1_api, api: ApiHarness) -> None:
     assert result["reportPenetration"]["available"] is True
     assert result["reportPenetration"]["report"]["sourceCount"] == 2
     assert result["feeDisputeEvidence"]["status"] == "pending_verification"
-    assert result["refundCostEvidence"]["status"] == "needs_evidence"
+    assert result["refundCostEvidence"]["status"] == "no_returns"
     assert result["refundCostEvidence"]["autoReversedCost"] is False
     single = {**body, "skus": ["SKU-A"]}
     single_result = client.post(BASE, json=single, headers=api.login_headers("planner")).json()[

@@ -53,8 +53,8 @@ class ProfitEvidencePort(Protocol):
         """读取服务端销售/利润汇总。"""
         ...
 
-    def fetch_return_evidence(self, start: date, end: date) -> list[SalesReturn]:
-        """按日期区间读取规范化退货单证据。"""
+    def fetch_return_evidence(self, order_ids: Sequence[str]) -> list[SalesReturn]:
+        """按订单 ID 列表读取规范化退货单证据（真实接口不支持日期过滤）。"""
         ...
 
 

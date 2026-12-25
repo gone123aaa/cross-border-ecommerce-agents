@@ -225,7 +225,7 @@ class ProfitReconService:
             skus, start, end, result, orders
         )
         payload["feeDisputeEvidence"] = self._build_bridge_fee_dispute(orders)
-        payload["refundCostEvidence"] = self._build_refund_cost_evidence(start, end)
+        payload["refundCostEvidence"] = self._build_refund_cost_evidence(orders)
         payload["assumptions"] = self._serialize_assumptions(
             build_bridge_assumptions(result.issues)
         )
@@ -399,8 +399,8 @@ class ProfitReconService:
             "items": [self._serialize_fee_dispute_item(item) for item in items],
         }
 
-    def _build_refund_cost_evidence(self, start: date, end: date) -> dict[str, Any]:
-        """FR-052：退款成本回转证据；退货接口失败时降级为待补，不阻断主结果。"""
+    def _build_refund_cost_evidence(self, orders: Sequence[SalesOrder]) -> dict[str, Any]:
+        """FR-052：按有退款标记的订单读取退货证据；失败或缺失时降级，不阻断主结果。"""
         if not isinstance(self._erp, ProfitEvidencePort):
             return {
                 "status": "unavailable",
@@ -409,8 +409,24 @@ class ProfitReconService:
                 "items": [],
                 "missingEvidenceCount": 0,
             }
+        order_ids: list[str] = []
+        for order in orders:
+            if (
+                order.economics is not None
+                and order.economics.refund_minor > 0
+                and order.record_id not in order_ids
+            ):
+                order_ids.append(order.record_id)
+        if not order_ids:
+            return {
+                "status": "no_returns",
+                "autoReversedCost": False,
+                "message": REFUND_COST_NOTE,
+                "items": [],
+                "missingEvidenceCount": 0,
+            }
         try:
-            returns = self._erp.fetch_return_evidence(start, end)
+            returns = self._erp.fetch_return_evidence(order_ids)
         except Exception as exc:  # noqa: BLE001 - 退款证据失败降级，不阻断主结果
             return {
                 "status": "unavailable",
@@ -615,7 +631,7 @@ class ProfitReconService:
         result = reconcile_receivables(orders, receivables, period)
         payload = self._serialize_reconciliation(result, period)
         payload["feeDisputeEvidence"] = self._build_reconciliation_fee_dispute(result)
-        payload["refundCostEvidence"] = self._build_refund_cost_evidence(start, end)
+        payload["refundCostEvidence"] = self._build_refund_cost_evidence(orders)
         payload["assumptions"] = self._serialize_assumptions(
             build_reconciliation_assumptions(result.rows)
         )

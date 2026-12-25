@@ -331,20 +331,20 @@ def test_fake_adapter_records_calls_and_satisfies_port() -> None:
 
 
 def test_fetch_sales_orders_sets_sku_and_return_evidence_maps_refund_view() -> None:
-    """P1：订单映射携带查询 SKU；退货单读取日期参数并映射 refund_view。"""
+    """P1：订单映射携带查询 SKU；退货单按 order_id 过滤并映射嵌套 refund_view。"""
     return_row = {
         "return_no": "R-2026-01",
         "order_id": 501,
-        "order_sn": "SO-2026-0501",
         "reason": "damaged",
         "refund_amount": "15.00",
         "currency": "USD",
         "state": "completed",
         "refund_view": {
-            "requested": "15.00",
-            "authorized": "15.00",
-            "actual": 15,
+            "requested": {"amount": "15.00", "currency": "USD"},
+            "authorized": {"amount": "15.00", "currency": "USD"},
+            "actual": {"amount": 15, "currency": "USD"},
             "evidence_status": "matched",
+            "order_sn": "SO-2026-0501",
         },
     }
 
@@ -358,7 +358,7 @@ def test_fetch_sales_orders_sets_sku_and_return_evidence_maps_refund_view() -> N
     adapter, calls, client = _make_adapter(handler)
     try:
         orders = adapter.fetch_sales_orders(["SKU-A"], date(2026, 1, 1), date(2026, 1, 31))
-        returns = adapter.fetch_return_evidence(date(2026, 1, 1), date(2026, 1, 31))
+        returns = adapter.fetch_return_evidence(["501", "501"])
     finally:
         adapter.close()
         client.close()
@@ -381,8 +381,9 @@ def test_fetch_sales_orders_sets_sku_and_return_evidence_maps_refund_view() -> N
     return_calls = [
         c for c in calls if c.url.path.endswith("/sales-returns")
     ]
-    assert return_calls[0].url.params["date_from"] == "2026-01-01"
-    assert return_calls[0].url.params["date_to"] == "2026-01-31"
+    assert len(return_calls) == 1
+    assert return_calls[0].url.params["order_id"] == "501"
+    assert "date_from" not in return_calls[0].url.params
 
 
 def test_fake_and_adapter_satisfy_profit_evidence_port() -> None:
@@ -400,4 +401,4 @@ def test_fake_and_adapter_satisfy_profit_evidence_port() -> None:
         return_evidence=[SalesReturn(return_no="R-1", order_ref="SO-1")]
     )
     assert isinstance(fake, ProfitEvidencePort)
-    assert fake.fetch_return_evidence(date(2026, 1, 1), date(2026, 1, 31))[0].return_no == "R-1"
+    assert fake.fetch_return_evidence(["501"])[0].return_no == "R-1"
