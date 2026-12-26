@@ -77,6 +77,31 @@ export const RESEARCH_STEP_LABELS = Object.freeze({
 })
 
 /** 运行状态中文名与标签色。 */
+/** 选品调研数据源选项（发起表单）。 */
+export const RESEARCH_DATA_SOURCE_OPTIONS = Object.freeze([
+  Object.freeze({ value: 'auto', label: '自动（OKData 优先，失败回退现有抓取）' }),
+  Object.freeze({ value: 'okdata', label: '仅 OKData' }),
+  Object.freeze({ value: 'scraper', label: '现有抓取' })
+])
+
+/** 可选分析维度（利润 / 评分 / 报告始终执行）。 */
+export const RESEARCH_STEP_OPTIONS = Object.freeze([
+  Object.freeze({ value: 'market_overview', label: '市场概览' }),
+  Object.freeze({ value: 'trend', label: '趋势分析' }),
+  Object.freeze({ value: 'category', label: '类目穿透' }),
+  Object.freeze({ value: 'competitor', label: '竞品分析' }),
+  Object.freeze({ value: 'review', label: '评论分析' }),
+  Object.freeze({ value: 'keyword', label: '关键词研究' }),
+  Object.freeze({ value: 'supplier', label: '供应商寻源' })
+])
+
+/** 海外补充数据源选项（通过 OKData 获取）。 */
+export const OVERSEAS_SOURCE_OPTIONS = Object.freeze([
+  Object.freeze({ value: 'walmart', label: 'Walmart 商品搜索 / 畅销榜' }),
+  Object.freeze({ value: 'ebay', label: 'eBay 近 7 天已售' }),
+  Object.freeze({ value: 'tiktok_shop', label: 'TikTok Shop 热卖榜 / 搜索' })
+])
+
 export const RESEARCH_RUN_STATUS_LABELS = Object.freeze({
   running: '运行中',
   completed: '已完成',
@@ -325,10 +350,59 @@ export function validateResearchForm(form) {
     errors.language = `输出语言不超过 ${RESEARCH_LANGUAGE_MAX_LENGTH} 个字符`
   }
 
+  const dataSource = cleanText(source.dataSource)
+  if (
+    dataSource &&
+    !RESEARCH_DATA_SOURCE_OPTIONS.some((option) => option.value === dataSource)
+  ) {
+    errors.dataSource = '不支持的数据源'
+  }
+  let steps
+  if (Array.isArray(source.steps)) {
+    const allowed = new Set(RESEARCH_STEP_OPTIONS.map((option) => option.value))
+    const cleaned = []
+    for (const raw of source.steps) {
+      const value = cleanText(raw)
+      if (!allowed.has(value)) {
+        errors.steps = '包含不支持的分析维度'
+        continue
+      }
+      if (!cleaned.includes(value)) cleaned.push(value)
+    }
+    steps = cleaned
+  }
+  let overseasSources
+  if (Array.isArray(source.overseasSources) && source.overseasSources.length > 0) {
+    const allowed = new Set(OVERSEAS_SOURCE_OPTIONS.map((option) => option.value))
+    const cleaned = []
+    for (const raw of source.overseasSources) {
+      const value = cleanText(raw)
+      if (!allowed.has(value)) {
+        errors.overseasSources = '包含不支持的海外数据源'
+        continue
+      }
+      if (!cleaned.includes(value)) cleaned.push(value)
+    }
+    overseasSources = cleaned
+  }
+  if (
+    overseasSources &&
+    overseasSources.length > 0 &&
+    steps &&
+    !steps.includes('market_overview')
+  ) {
+    errors.overseasSources = '选择海外补充数据时需要同时勾选市场概览'
+  }
+
   const payload = { query }
   if (marketplace) payload.marketplace = marketplace
   if (language) payload.language = language
   if (source.forceRefresh === true) payload.forceRefresh = true
+  if (dataSource) payload.dataSource = dataSource
+  if (steps) payload.steps = steps
+  if (overseasSources && overseasSources.length > 0) {
+    payload.overseasSources = overseasSources
+  }
   return { valid: Object.keys(errors).length === 0, errors, payload }
 }
 
@@ -522,6 +596,8 @@ export function buildStepProgress(steps) {
       confidenceLabel: labelOf(CONFIDENCE_LABELS, confidence, EMPTY_TEXT),
       confidenceTagType: tagTypeOf(CONFIDENCE_TAG_TYPES, confidence),
       message: formatText(item.message, ''),
+      sourceName: cleanText(data.sourceName),
+      fetchedAt: cleanText(data.fetchedAt),
       llmCalls: toNonNegativeInt(item.llmCalls),
       isFallback: source === 'fallback',
       isMixed: source === 'mixed',
@@ -921,6 +997,49 @@ export function buildReviewPoints(data) {
     pain: normalizeReviewPointList(source.topPainPoints),
     suggestions: normalizeStringList(source.improvementSuggestions)
   }
+}
+
+/**
+ * 整理市场概览步骤中的海外补充数据块（Walmart / eBay / TikTok Shop）。
+ *
+ * @param {Record<string, unknown>|null|undefined} data 市场概览步骤 data（含 overseas）。
+ * @returns {Array<Record<string, unknown>>} 海外数据块列表。
+ */
+export function buildOverseasBlocks(data) {
+  const source = asObject(data)
+  const overseas = asObject(source.overseas)
+  const blocks = Array.isArray(overseas.blocks) ? overseas.blocks : []
+  return blocks
+    .filter((block) => block && typeof block === 'object' && !Array.isArray(block))
+    .map((block) => {
+      const items = Array.isArray(block.items) ? block.items : []
+      return {
+        key: formatText(block.key),
+        label: formatText(block.label),
+        source: typeof block.source === 'string' ? block.source : '',
+        sourceLabel: labelOf(DATA_SOURCE_LABELS, block.source, EMPTY_TEXT),
+        sourceTagType: tagTypeOf(DATA_SOURCE_TAG_TYPES, block.source),
+        sourceName: formatText(block.sourceName),
+        fetchedAt: formatText(block.fetchedAt, ''),
+        available: block.available !== false,
+        message: formatText(block.message, ''),
+        items: items
+          .filter((item) => item && typeof item === 'object')
+          .map((item) => ({
+            title: formatText(item.title),
+            url: formatText(item.url, ''),
+            hasUrl: typeof item.url === 'string' && item.url.length > 0,
+            price:
+              item.price === null || item.price === undefined
+                ? EMPTY_TEXT
+                : formatCurrency(item.price, formatText(item.currency, 'USD')),
+            rating: formatNumber(item.rating, { maximumFractionDigits: 1 }),
+            sold: formatInteger(item.sold),
+            reviews: formatInteger(item.reviews),
+            shop: formatText(item.shop)
+          }))
+      }
+    })
 }
 
 /**

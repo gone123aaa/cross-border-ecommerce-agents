@@ -292,3 +292,44 @@ def test_profit_query_settings_reject_inconsistent_days_and_infinite_timeout() -
             jwt_secret="unit-test-jwt-secret",
             profit_query_timeout_seconds=float("inf"),
         )
+
+
+def test_okdata_settings_defaults_and_key_not_in_repr(monkeypatch) -> None:
+    """OKData 配置默认关闭真实 OKData（scraper），Key 不出现在 repr。"""
+    for key in (
+        "OKDATA_API_KEY",
+        "OKDATA_BASE_URL",
+        "RESEARCH_DATA_SOURCE",
+        "RESEARCH_OKDATA_MAX_CALLS_PER_RUN",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    cfg = Settings(
+        _env_file=None, jwt_secret="unit-test-jwt-secret", okdata_api_key="okd_secret_value"
+    )
+    assert cfg.okdata_base_url == "https://api.okdata.online"
+    assert cfg.research_data_source == "scraper"
+    assert cfg.research_okdata_max_calls_per_run == 20
+    assert "okd_secret_value" not in repr(cfg)
+
+
+def test_okdata_settings_override_and_validation(monkeypatch) -> None:
+    for key in ("OKDATA_API_KEY", "RESEARCH_DATA_SOURCE", "RESEARCH_OKDATA_MAX_CALLS_PER_RUN"):
+        monkeypatch.delenv(key, raising=False)
+    cfg = Settings(
+        _env_file=None,
+        jwt_secret="unit-test-jwt-secret",
+        research_data_source="auto",
+        research_okdata_max_calls_per_run=5,
+        okdata_base_url="https://example.test",
+    )
+    assert cfg.research_data_source == "auto"
+    assert cfg.research_okdata_max_calls_per_run == 5
+    assert cfg.okdata_base_url == "https://example.test"
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            jwt_secret="unit-test-jwt-secret",
+            research_okdata_max_calls_per_run=0,
+        )
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, jwt_secret="unit-test-jwt-secret", research_data_source="bad")

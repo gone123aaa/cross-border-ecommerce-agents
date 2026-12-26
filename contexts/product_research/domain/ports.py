@@ -22,6 +22,7 @@ from contexts.product_research.domain.models import (
     CategoryTreeResult,
     KeywordSuggestionResult,
     Marketplace,
+    OverseasResult,
     ResearchCacheEntry,
     ResearchCacheStats,
     ResearchRunRecord,
@@ -274,4 +275,29 @@ class ResearchRunRepository(Protocol):
         self, *, page: int, page_size: int
     ) -> tuple[list[ResearchRunSummaryRecord], int]:
         """按创建时间倒序分页返回摘要列表与总数。"""
+        ...
+
+
+@runtime_checkable
+class OverseasPort(Protocol):
+    """海外补充数据端口：按所选海外数据源返回商品/榜单条目。"""
+
+    def fetch_overseas(
+        self,
+        keyword: str,
+        marketplace: Marketplace = DEFAULT_MARKETPLACE,
+        sources: Sequence[str] = (),
+        limit: int = 10,
+    ) -> OverseasResult:
+        """获取海外补充数据。
+
+        Args:
+            keyword: 调研关键词。
+            marketplace: 目标站点。
+            sources: 所选海外数据源键（walmart/ebay/tiktok_shop）。
+            limit: 每个数据块最多返回条目数。
+
+        Returns:
+            OverseasResult（按数据源分块，含来源、获取时间、置信度与降级说明）。
+        """
         ...

@@ -1,4 +1,4 @@
-"""平台控制台四条受保护路由：总览、路由判定、全局账本与账号只读。"""
+"""平台控制台四条受保护路由：总览、路由判定、策略修改与全局账本（均仅 planner）。"""
 
 from typing import Annotated
 
@@ -13,7 +13,6 @@ from contexts.platform_control.interface.schemas import (
     LedgerQuery,
     PolicyUpdateRequest,
     RouteRequest,
-    serialize_account,
     serialize_ledger_entry,
     serialize_module_policy,
     serialize_overview,
@@ -85,9 +84,3 @@ def list_ledger(
             }
         )
 
-
-@router.get("/users")
-def list_users(user: Admin, container: Container) -> dict:
-    """平台账号只读列表（用户名、角色、显示名，不返回密码哈希）。"""
-    with container.service() as service:
-        return ok({"items": [serialize_account(item) for item in service.list_accounts()]})

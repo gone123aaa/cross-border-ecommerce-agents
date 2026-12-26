@@ -1,4 +1,4 @@
-"""平台控制面 SQLAlchemy 仓储：策略读取、平台账本写入与历史账本只读合并、账号目录。"""
+"""平台控制面 SQLAlchemy 仓储：策略读取与更新、平台账本写入与历史账本只读合并。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from sqlalchemy.orm import Session
 
 from contexts.platform_control.domain.errors import PolicyUnavailableError
 from contexts.platform_control.domain.models import (
-    AccountSummary,
     AutonomyLevel,
     LedgerEntry,
     ModulePolicy,
@@ -27,7 +26,6 @@ from shared.infrastructure.db.models.platform_control import (
 from shared.infrastructure.db.models.supply_chain import (
     ActionLedgerModel,
     PolicyVersionModel,
-    UserModel,
 )
 
 
@@ -311,29 +309,3 @@ class SqlPlatformControlRepository:
             entries.append(entry)
         return entries
 
-
-class SqlAccountDirectory:
-    """基于 users 表的账号只读目录：只取公开列，不加载密码哈希。"""
-
-    def __init__(self, session: Session) -> None:
-        self._session = session
-
-    def list_accounts(self) -> list[AccountSummary]:
-        """按创建顺序列出全部账号摘要。"""
-        rows = self._session.execute(
-            select(
-                UserModel.username,
-                UserModel.role,
-                UserModel.display_name,
-                UserModel.created_at,
-            ).order_by(UserModel.id)
-        ).all()
-        return [
-            AccountSummary(
-                username=row.username,
-                role=row.role,
-                display_name=row.display_name,
-                created_at=_as_utc(row.created_at),
-            )
-            for row in rows
-        ]

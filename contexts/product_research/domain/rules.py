@@ -1155,6 +1155,27 @@ def _refresh_completion(state: PipelineState) -> None:
         state.status = RunStatus.COMPLETED
 
 
+def skip_step(state: PipelineState, step: PipelineStep, message: str = "") -> None:
+    """把未选择的待执行步骤标记为 skipped，并刷新 Pipeline 完成状态。
+
+    Args:
+        state: Pipeline 状态。
+        step: 待跳过步骤（必须处于 pending）。
+        message: 跳过说明。
+
+    Raises:
+        DomainError: Pipeline 已结束或步骤不处于 pending 状态。
+    """
+    if state.status is not RunStatus.RUNNING:
+        raise DomainError("Pipeline 已结束，不能跳过步骤")
+    target = state.get_step(step)
+    if target.status is not StepStatus.PENDING:
+        raise DomainError(f"步骤不在待执行状态: {step.value}")
+    target.status = StepStatus.SKIPPED
+    target.message = message or "未选择该分析维度"
+    _refresh_completion(state)
+
+
 def check_permission(role: Role, permission: Permission) -> bool:
     """检查角色是否拥有指定权限。
 
@@ -1202,6 +1223,7 @@ def build_research_cache_key(
     query: str,
     marketplace: Marketplace | str | None = None,
     language: str | None = None,
+    options: str = "",
 ) -> str:
     """按运行级缓存口径生成缓存键：执行路径/意图不可预知，故使用规范化输入参数。
 
@@ -1226,6 +1248,7 @@ def build_research_cache_key(
         "query": normalized_query,
         "marketplace": _normalize_cache_marketplace(marketplace),
         "language": (language or "").strip(),
+        "options": (options or "").strip(),
     }
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()

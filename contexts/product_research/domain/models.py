@@ -65,6 +65,18 @@ PIPELINE_ORDER: tuple[PipelineStep, ...] = (
 )
 
 
+# 用户可在发起调研时选择跳过的可选步骤（利润、评分与报告始终执行）。
+SELECTABLE_PIPELINE_STEPS: tuple[PipelineStep, ...] = (
+    PipelineStep.MARKET_OVERVIEW,
+    PipelineStep.TREND,
+    PipelineStep.CATEGORY,
+    PipelineStep.COMPETITOR,
+    PipelineStep.REVIEW,
+    PipelineStep.KEYWORD,
+    PipelineStep.SUPPLIER,
+)
+
+
 class Marketplace(StrEnum):
     """支持的目标站点，默认 US。"""
 
@@ -618,6 +630,8 @@ class KeywordSuggestionResult:
     confidence: Confidence
     available: bool = True
     message: str = ""
+    # 可选：关键词搜索量（来自 OKData amazon.keywords.volume.list），缺省为空。
+    volumes: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -648,3 +662,44 @@ class SupplierSearchResult:
     confidence: Confidence
     available: bool = True
     message: str = ""
+
+
+# 海外补充数据可选数据源键（与接口层 overseasSources 校验一致）。
+OVERSEAS_SOURCE_KEYS: tuple[str, ...] = ("walmart", "ebay", "tiktok_shop")
+
+
+@dataclass(frozen=True)
+class OverseasItem:
+    """海外补充数据的一个商品/条目（跨平台通用字段）。"""
+
+    title: str
+    url: str = ""
+    price: Decimal | None = None
+    currency: str = ""
+    rating: float | None = None
+    sold: int | None = None
+    reviews: int | None = None
+    shop: str = ""
+
+
+@dataclass(frozen=True)
+class OverseasBlock:
+    """一个海外数据块（如 Walmart 搜索、eBay 已售、TikTok Shop 热卖榜）。"""
+
+    key: str
+    label: str
+    source: DataSource
+    source_name: str
+    fetched_at: datetime
+    available: bool = True
+    message: str = ""
+    items: tuple[OverseasItem, ...] = ()
+
+
+@dataclass(frozen=True)
+class OverseasResult:
+    """海外补充数据结果：按数据源组织的块列表。"""
+
+    keyword: str
+    marketplace: Marketplace
+    blocks: tuple[OverseasBlock, ...] = ()

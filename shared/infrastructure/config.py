@@ -1,7 +1,7 @@
 """应用配置：通过环境变量或本地 .env 注入，敏感值不写入代码与日志。"""
 
 from functools import lru_cache
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -86,6 +86,14 @@ class Settings(BaseSettings):
     profit_max_orders: int = Field(default=5000, gt=0)
     # 利润 ERP 每页条数：真实 sales-orders 接口探测 limit=10 可用（更大 limit 曾 503），默认 10。
     profit_page_size: int = Field(default=10, ge=1, le=100)
+
+    # OKData 付费数据 API（选品调研可选数据源）：Key 仅从本地 .env 读取，不打印。
+    okdata_api_key: str = Field(default="", repr=False)
+    okdata_base_url: str = "https://api.okdata.online"
+    # scraper=保持现有抓取（默认）；okdata=优先/仅 OKData；auto=OKData 优先失败回退抓取。
+    research_data_source: Literal["scraper", "okdata", "auto"] = "scraper"
+    # 单次调研 OKData 调用次数硬上限，防止费用失控。
+    research_okdata_max_calls_per_run: int = Field(default=20, ge=1, le=100)
 
     @model_validator(mode="after")
     def validate_profit_date_limits(self) -> Self:

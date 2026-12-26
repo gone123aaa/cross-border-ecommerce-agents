@@ -1,6 +1,6 @@
 /**
  * 平台控制台接口封装（对应后端 /api/v1/platform，仅 planner 可用）。
- * 5 个接口：总览、路由判定、策略修改、全局动作账本、账号只读列表。
+ * 4 个接口：总览、路由判定、策略修改、全局动作账本。
  */
 import request from './request'
 
@@ -40,18 +40,6 @@ export function routePlatformControlPlane(payload, config = {}) {
 export function fetchPlatformLedger(params = {}, config = {}) {
   return request.get(`${BASE}/control-plane/ledger`, { ...config, params })
 }
-
-/**
- * 读取平台账号只读列表（用户名、角色、显示名）。
- *
- * @param {Record<string, unknown>} [config] 请求配置
- * @returns {Promise<{ items: Array<Record<string, unknown>> }>} 账号列表
- * @throws {Error} 请求失败时 reject
- */
-export function fetchPlatformUsers(config = {}) {
-  return request.get(`${BASE}/users`, config)
-}
-
 
 /**
  * 原地修改供应链计划模块生效策略（风险阈值与自治档），并同步供应链策略。

@@ -84,6 +84,9 @@ def create_run(
             language=body.language,
             created_by=user.username,
             force_refresh=body.force_refresh,
+            data_source=body.data_source,
+            steps=body.steps,
+            overseas_sources=body.overseas_sources,
         )
     return ok(serialize_run_detail(record))
 

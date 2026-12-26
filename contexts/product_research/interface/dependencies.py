@@ -35,6 +35,13 @@ from contexts.product_research.infrastructure.compliance_http import (
     ComplianceHttpClient,
     CrawlerPolicy,
 )
+from contexts.product_research.infrastructure.fallback_adapters import (
+    FallbackAmazonAdapter,
+    FallbackCategoryAdapter,
+    FallbackKeywordAdapter,
+    FallbackReviewAdapter,
+    FallbackSupplierAdapter,
+)
 from contexts.product_research.infrastructure.google_trends_adapter import (
     GoogleTrendsAdapter,
 )
@@ -42,6 +49,10 @@ from contexts.product_research.infrastructure.llm_adapter import (
     OpenAICompatibleLLMAdapter,
 )
 from contexts.product_research.infrastructure.memory_cache import MemoryResearchCache
+from contexts.product_research.infrastructure.okdata_adapter import (
+    OkDataHttpClient,
+    OkDataResearchAdapter,
+)
 from contexts.product_research.infrastructure.repositories import (
     SqlResearchRunRepository,
 )
@@ -76,6 +87,7 @@ class ProductResearchContainer:
         review: object | None = None,
         keyword: object | None = None,
         supplier: object | None = None,
+        okdata: object | None = None,
     ) -> None:
         """保存配置、会话工厂与可选的测试适配器覆盖项。
 
@@ -89,6 +101,7 @@ class ProductResearchContainer:
             review: 可选的评论端口实现（测试注入）；缺省懒加载真实适配器。
             keyword: 可选的关键词端口实现（测试注入）；缺省懒加载真实适配器。
             supplier: 可选的供应商端口实现（测试注入）；缺省懒加载真实适配器。
+            okdata: 可选的 OKData 适配器覆盖（测试注入）；缺省按配置懒创建。
         """
         self._settings = settings
         self._session_factory = session_factory
@@ -99,6 +112,9 @@ class ProductResearchContainer:
         self._review_override = review
         self._keyword_override = keyword
         self._supplier_override = supplier
+        self._okdata_override = okdata
+        self._okdata_client: OkDataHttpClient | None = None
+        self._okdata: object | None = None
         self._llm: object | None = None
         self._amazon: object | None = None
         self._trend: object | None = None
@@ -248,6 +264,68 @@ class ProductResearchContainer:
             self._supplier,
         )
 
+    def _resolve_okdata(self) -> object:
+        """懒创建 OKData 适配器（无 Key 时仍返回适配器，调用时按 fallback 降级）。"""
+        if self._okdata_override is not None:
+            return self._okdata_override
+        if self._okdata is None:
+            self._okdata_client = OkDataHttpClient(
+                self._settings.okdata_base_url,
+                self._settings.okdata_api_key,
+                timeout_seconds=self._settings.crawler_timeout_seconds * 3,
+                max_calls=self._settings.research_okdata_max_calls_per_run,
+            )
+            self._okdata = OkDataResearchAdapter(self._okdata_client)
+        return self._okdata
+
+    def _build_orchestrator(self, source: str) -> ProductResearchOrchestrator:
+        """按数据源选择组装编排器：scraper / okdata / auto。"""
+        llm, amazon, trend, category, review, keyword, supplier = (
+            self._resolve_adapters()
+        )
+        okdata = self._resolve_okdata()
+        if self._okdata_client is not None:
+            self._okdata_client.reset_run()
+        overseas = okdata
+        if source == "okdata":
+            return ProductResearchOrchestrator(
+                llm,  # type: ignore[arg-type]
+                okdata,  # type: ignore[arg-type]
+                trend,  # type: ignore[arg-type]
+                category=okdata,  # type: ignore[arg-type]
+                review=okdata,  # type: ignore[arg-type]
+                keyword=okdata,  # type: ignore[arg-type]
+                supplier=okdata,  # type: ignore[arg-type]
+                overseas=overseas,
+                max_llm_calls=self._settings.llm_max_calls_per_run,
+            )
+        if source == "auto" and (
+            self._okdata_override is not None
+            or bool(self._settings.okdata_api_key.strip())
+        ):
+            return ProductResearchOrchestrator(
+                llm,  # type: ignore[arg-type]
+                FallbackAmazonAdapter(okdata, amazon),  # type: ignore[arg-type]
+                trend,  # type: ignore[arg-type]
+                category=FallbackCategoryAdapter(okdata, category),  # type: ignore[arg-type]
+                review=FallbackReviewAdapter(okdata, review),  # type: ignore[arg-type]
+                keyword=FallbackKeywordAdapter(okdata, keyword),  # type: ignore[arg-type]
+                supplier=FallbackSupplierAdapter(okdata, supplier),  # type: ignore[arg-type]
+                overseas=overseas,
+                max_llm_calls=self._settings.llm_max_calls_per_run,
+            )
+        return ProductResearchOrchestrator(
+            llm,  # type: ignore[arg-type]
+            amazon,  # type: ignore[arg-type]
+            trend,  # type: ignore[arg-type]
+            category=category,  # type: ignore[arg-type]
+            review=review,  # type: ignore[arg-type]
+            keyword=keyword,  # type: ignore[arg-type]
+            supplier=supplier,  # type: ignore[arg-type]
+            overseas=overseas,
+            max_llm_calls=self._settings.llm_max_calls_per_run,
+        )
+
     def service(self, session: Session) -> ProductResearchService:
         """构造绑定给定数据库会话的选品调研应用服务。
 
@@ -257,23 +335,14 @@ class ProductResearchContainer:
         Returns:
             注入编排器与 SQL 仓储的应用服务。
         """
-        llm, amazon, trend, category, review, keyword, supplier = (
-            self._resolve_adapters()
-        )
-        orchestrator = ProductResearchOrchestrator(
-            llm,  # type: ignore[arg-type]
-            amazon,  # type: ignore[arg-type]
-            trend,  # type: ignore[arg-type]
-            category=category,  # type: ignore[arg-type]
-            review=review,  # type: ignore[arg-type]
-            keyword=keyword,  # type: ignore[arg-type]
-            supplier=supplier,  # type: ignore[arg-type]
-            max_llm_calls=self._settings.llm_max_calls_per_run,
-        )
+        default_source = self._settings.research_data_source
+        orchestrator = self._build_orchestrator(default_source)
         return ProductResearchService(
             orchestrator=orchestrator,
             repository=SqlResearchRunRepository(session),
             cache=self._cache,
+            orchestrator_factory=self._build_orchestrator,
+            default_data_source=default_source,
         )
 
 
@@ -288,6 +357,7 @@ def build_product_research_container(
     review: object | None = None,
     keyword: object | None = None,
     supplier: object | None = None,
+    okdata: object | None = None,
 ) -> ProductResearchContainer:
     """构造选品调研服务容器。
 
@@ -301,6 +371,7 @@ def build_product_research_container(
         review: 可选的评论端口实现（测试注入）。
         keyword: 可选的关键词端口实现（测试注入）。
         supplier: 可选的供应商端口实现（测试注入）。
+        okdata: 可选的 OKData 适配器覆盖（测试注入）。
 
     Returns:
         选品调研服务容器。
@@ -315,6 +386,7 @@ def build_product_research_container(
         review=review,
         keyword=keyword,
         supplier=supplier,
+        okdata=okdata,
     )
 
 

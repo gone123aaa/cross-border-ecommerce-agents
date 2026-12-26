@@ -1,4 +1,4 @@
-// 平台控制台纯函数测试：权限、模块/动作选项、路由表单、结果展示、矩阵、账本、账号与总览。
+// 平台控制台纯函数测试：权限、模块/动作选项、路由与策略表单、结果展示、矩阵、账本与总览。
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
@@ -9,7 +9,6 @@ import {
   PLATFORM_MODULE_STATUS_TAG_TYPES,
   PLATFORM_RISK_LABELS,
   actionOptionsFor,
-  buildAccountRows,
   buildAutonomyMatrixRows,
   buildLedgerQuery,
   buildLedgerRows,
@@ -303,24 +302,7 @@ test('buildLedgerRows 映射模块动作中文名、来源与标签色', () => {
   assert.deepEqual(buildLedgerRows(null, MODULES), [])
 })
 
-test('buildAccountRows 与 buildOverviewSummary 汇总展示数据', () => {
-  const accounts = buildAccountRows([
-    {
-      username: 'planner',
-      role: 'planner',
-      displayName: '计划员',
-      createdAt: '2026-12-26T08:00:00+00:00'
-    }
-  ])
-  assert.deepEqual(accounts, [
-    {
-      username: 'planner',
-      role: 'planner',
-      roleLabel: '计划员',
-      displayName: '计划员',
-      createdAt: '2026-12-26 16:00:00'
-    }
-  ])
+test('buildOverviewSummary 汇总展示数据', () => {
   const summary = buildOverviewSummary({
     modules: MODULES,
     ledgerStats: { total: 5, platform: 3, legacy: 2 },
@@ -351,7 +333,6 @@ test('buildAccountRows 与 buildOverviewSummary 汇总展示数据', () => {
     ]),
     [['supply_chain', '已上线', 'v1', '3', '3 个受控动作']]
   )
-  assert.deepEqual(buildAccountRows(null), [])
 })
 
 test('buildPolicyForm 与 validatePolicyForm 校验并生成策略修改载荷', () => {

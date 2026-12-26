@@ -1,4 +1,4 @@
-"""平台控制面应用服务测试：路由判定、全局账本合并分页、总览与账号只读。"""
+"""平台控制面应用服务测试：路由判定、策略修改、全局账本合并分页与总览。"""
 
 from __future__ import annotations
 
@@ -22,11 +22,8 @@ from contexts.platform_control.domain.models import (
     PolicyDecision,
     RiskLevel,
 )
-from contexts.platform_control.infrastructure.repositories import (
-    SqlAccountDirectory,
-    SqlPlatformControlRepository,
-)
-from shared.infrastructure.db.models.supply_chain import ActionLedgerModel, UserModel
+from contexts.platform_control.infrastructure.repositories import SqlPlatformControlRepository
+from shared.infrastructure.db.models.supply_chain import ActionLedgerModel
 from tests.api.api_support import prepare_session_factory
 
 
@@ -47,7 +44,6 @@ def _service(session: Session, **flags: object) -> PlatformConsoleService:
     params.update(flags)
     return PlatformConsoleService(
         repository=SqlPlatformControlRepository(session),
-        accounts=SqlAccountDirectory(session),
         **params,  # type: ignore[arg-type]
     )
 
@@ -239,12 +235,6 @@ def test_ledger_merges_platform_and_legacy_records_sorted_and_paginated(session_
 
 def test_overview_lists_modules_policies_stats_and_system_flags(session_factory):
     with session_factory() as session:
-        session.add(
-            UserModel(
-                username="planner", password_hash="h", role="planner", display_name="计划员"
-            )
-        )
-        session.commit()
         service = _service(session, erp_write_enabled=False, llm_configured=True)
         service.route_action(
             module="supply_chain", action="read", amount=Decimal("0")
@@ -268,7 +258,6 @@ def test_overview_lists_modules_policies_stats_and_system_flags(session_factory)
             "erp_write_enabled": False,
             "llm_configured": True,
         }
-        assert service.list_accounts()[0].username == "planner"
 
 
 def test_update_policy_validates_updates_overview_and_changes_route_decision(session_factory):

@@ -214,6 +214,7 @@ def make_api(tmp_path: Path) -> Iterator[Callable[..., ApiHarness]]:
         review: FakeReviewAdapter | None = None,
         keyword: FakeKeywordAdapter | None = None,
         supplier: FakeSupplierAdapter | None = None,
+        okdata: object | None = None,
         **settings_overrides: object,
     ) -> ApiHarness:
         case_dir = tmp_path / f"case-{next(counter)}"
@@ -227,6 +228,7 @@ def make_api(tmp_path: Path) -> Iterator[Callable[..., ApiHarness]]:
             review=review if review is not None else FakeReviewAdapter(),
             keyword=keyword if keyword is not None else FakeKeywordAdapter(),
             supplier=supplier if supplier is not None else FakeSupplierAdapter(),
+            okdata=okdata,
             **settings_overrides,
         )
         harnesses.append(harness)
@@ -1100,3 +1102,108 @@ def test_cache_stats_reflects_configured_ttl(
 
     assert resp.status_code == 200, resp.text
     assert resp.json()["data"]["ttlHours"] == 2.0
+
+
+def test_create_run_supports_data_source_and_step_selection(make_api) -> None:
+    """发起调研可选择数据源与步骤；未选步骤置 skipped，非法组合返回 400。"""
+    api = make_api(
+        llm=_fake_llm(_intent_json("full_pipeline"), VALID_REPORT),
+        okdata_api_key="",
+        research_data_source="scraper",
+    )
+    headers = api.login_headers("planner")
+    resp = api.client.post(
+        RUNS_URL,
+        headers=headers,
+        json={"query": "宠物饮水机", "dataSource": "scraper", "steps": ["market_overview"]},
+    )
+    assert resp.status_code == 200, resp.text
+    steps = {item["step"]: item["status"] for item in resp.json()["data"]["steps"]}
+    assert steps["market_overview"] == "completed"
+    for name in ("trend", "category", "competitor", "review", "keyword", "supplier"):
+        assert steps[name] == "skipped"
+    assert steps["profit"] == "completed" and steps["score"] == "completed"
+
+    invalid_payloads = [
+        {"query": "x", "dataSource": "bad"},
+        {"query": "x", "steps": ["profit"]},
+        {"query": "x", "overseasSources": ["bad"]},
+        {"query": "x", "steps": ["profit"], "overseasSources": ["walmart"]},
+        {"query": "x", "unknown": True},
+    ]
+    for payload in invalid_payloads:
+        bad = api.client.post(RUNS_URL, headers=headers, json=payload)
+        assert bad.status_code == 400, (payload, bad.text)
+
+
+class _FakeOkDataAdapter:
+    """API 测试用 OKData 适配器替身：只覆盖本用例需要的端口方法。"""
+
+    def __init__(self) -> None:
+        from contexts.product_research.domain.models import (
+            OverseasBlock,
+            OverseasItem,
+            OverseasResult,
+        )
+
+        self._OverseasBlock = OverseasBlock
+        self._OverseasItem = OverseasItem
+        self._OverseasResult = OverseasResult
+
+    def search_products(self, keyword, marketplace=Marketplace.US, limit=10):
+        return _search_result()
+
+    def fetch_overseas(self, keyword, marketplace=Marketplace.US, sources=(), limit=10):
+        return self._OverseasResult(
+            keyword=keyword,
+            marketplace=marketplace,
+            blocks=(
+                self._OverseasBlock(
+                    key="walmart_search",
+                    label="Walmart 商品搜索",
+                    source=DataSource.LIVE,
+                    source_name="Walmart via okdata（walmart.products.search）",
+                    fetched_at=NOW,
+                    available=True,
+                    items=(
+                        self._OverseasItem(
+                            title="Camp Coffee Kettle",
+                            url="https://walmart.example/1",
+                            price=Decimal("25.00"),
+                            currency="USD",
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+
+def test_create_run_okdata_overseas_and_source_attribution(make_api) -> None:
+    """dataSource=okdata + overseasSources 时，市场概览携带海外数据块与来源信息。"""
+    api = make_api(
+        llm=_fake_llm(_intent_json("full_pipeline"), VALID_REPORT),
+        okdata=_FakeOkDataAdapter(),
+        okdata_api_key="",
+        research_data_source="scraper",
+    )
+    resp = api.client.post(
+        RUNS_URL,
+        headers=api.login_headers("planner"),
+        json={
+            "query": "宠物饮水机",
+            "dataSource": "okdata",
+            "steps": ["market_overview"],
+            "overseasSources": ["walmart"],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    steps = {item["step"]: item for item in resp.json()["data"]["steps"]}
+    data = steps["market_overview"]["data"]
+    assert data["sourceName"].startswith("Amazon")
+    overseas = data["overseas"]
+    assert overseas["available"] is True
+    block = overseas["blocks"][0]
+    assert block["key"] == "walmart_search"
+    assert block["sourceName"] == "Walmart via okdata（walmart.products.search）"
+    assert block["items"][0]["title"] == "Camp Coffee Kettle"
+    assert steps["trend"]["status"] == "skipped"

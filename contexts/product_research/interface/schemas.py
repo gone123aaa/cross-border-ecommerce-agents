@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -33,6 +33,29 @@ class ResearchRunCreateRequest(BaseModel):
     language: str | None = Field(default=None, max_length=16)
     # 强制刷新跳过缓存并覆盖写入；仅 planner 可用，由路由层校验 manage_cache 权限。
     force_refresh: bool = Field(default=False, alias="forceRefresh")
+    # 数据源选择（缺省用服务端配置，默认 scraper 保持既有行为）。
+    data_source: Literal["auto", "okdata", "scraper"] | None = Field(
+        default=None, alias="dataSource"
+    )
+    # 可选分析维度子集；缺省执行全部核心步骤（利润/评分/报告始终执行）。
+    steps: (
+        list[
+            Literal[
+                "market_overview",
+                "trend",
+                "category",
+                "competitor",
+                "review",
+                "keyword",
+                "supplier",
+            ]
+        ]
+        | None
+    ) = None
+    # 海外补充数据源（仅在选择 market_overview 时生效）。
+    overseas_sources: list[Literal["walmart", "ebay", "tiktok_shop"]] | None = Field(
+        default=None, alias="overseasSources"
+    )
 
     @field_validator("query", mode="before")
     @classmethod

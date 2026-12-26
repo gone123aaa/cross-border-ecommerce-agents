@@ -1,4 +1,4 @@
-"""平台控制面基础设施测试：迁移种子、策略读取、平台账本与历史账本合并、账号只读目录。"""
+"""平台控制面基础设施测试：迁移种子、策略读取与更新、平台账本与历史账本合并。"""
 
 from __future__ import annotations
 
@@ -20,15 +20,12 @@ from contexts.platform_control.domain.models import (
     PolicyThresholds,
     RiskLevel,
 )
-from contexts.platform_control.infrastructure.repositories import (
-    SqlAccountDirectory,
-    SqlPlatformControlRepository,
-)
+from contexts.platform_control.infrastructure.repositories import SqlPlatformControlRepository
 from shared.infrastructure.db.models.platform_control import (
     PlatformModuleModel,
     PlatformPolicyModel,
 )
-from shared.infrastructure.db.models.supply_chain import ActionLedgerModel, UserModel
+from shared.infrastructure.db.models.supply_chain import ActionLedgerModel
 from tests.api.api_support import prepare_session_factory
 
 
@@ -236,30 +233,3 @@ def test_repository_reads_legacy_supply_chain_control_plane_ledger(session_facto
         assert repo.list_legacy_ledger(start_date=date(2026, 12, 26)) == []
         assert len(repo.list_legacy_ledger(start_date=date(2026, 12, 25))) == 1
 
-
-def test_account_directory_returns_summaries_without_password_hash(session_factory):
-    with session_factory() as session:
-        session.add_all(
-            [
-                UserModel(
-                    username="planner",
-                    password_hash="hash-should-not-leak",
-                    role="planner",
-                    display_name="计划员",
-                ),
-                UserModel(
-                    username="viewer",
-                    password_hash="hash-2",
-                    role="viewer",
-                    display_name="查看者",
-                ),
-            ]
-        )
-        session.commit()
-        accounts = SqlAccountDirectory(session).list_accounts()
-        assert [(a.username, a.role, a.display_name) for a in accounts] == [
-            ("planner", "planner", "计划员"),
-            ("viewer", "viewer", "查看者"),
-        ]
-        assert all(not hasattr(a, "password_hash") for a in accounts)
-        assert all("hash" not in repr(a) for a in accounts)

@@ -168,6 +168,10 @@
               <span class="step-calls">LLM 调用 {{ step.llmCalls }} 次</span>
             </div>
 
+            <p v-if="step.sourceName" class="step-source">
+              数据来源：{{ step.sourceName }}
+              <span v-if="step.fetchedAt"> · 获取时间 {{ step.fetchedAt }}</span>
+            </p>
             <p v-if="step.message" class="step-message">{{ step.message }}</p>
 
             <div v-if="step.items.length" class="metric-grid">
@@ -345,12 +349,7 @@
               class="p1-table"
             >
               <el-table-column prop="keyword" label="关键词" min-width="200" show-overflow-tooltip />
-              <el-table-column
-                prop="searchVolume"
-                label="月搜索量（估计）"
-                min-width="130"
-                align="right"
-              />
+              <el-table-column prop="searchVolume" label="月搜索量" min-width="130" align="right" />
               <el-table-column label="竞争度" min-width="100">
                 <template #default="{ row }">
                   <el-tag
@@ -454,6 +453,48 @@
       </template>
     </el-card>
 
+    <!-- 海外补充数据（OKData：Walmart / eBay / TikTok Shop） -->
+    <el-card v-if="overseasBlocks.length" shadow="never" class="detail-card overseas-card">
+      <template #header>
+        <strong>海外补充数据</strong>
+        <span class="muted">来源：OKData（Walmart / eBay / TikTok Shop）</span>
+      </template>
+      <div v-for="block in overseasBlocks" :key="block.key" class="overseas-block">
+        <div class="overseas-head">
+          <strong>{{ block.label }}</strong>
+          <el-tag :type="block.sourceTagType" effect="light" size="small" disable-transitions>
+            {{ block.sourceLabel }}
+          </el-tag>
+          <span v-if="block.sourceName" class="muted">{{ block.sourceName }}</span>
+          <span v-if="block.fetchedAt" class="muted">· 获取时间 {{ block.fetchedAt }}</span>
+        </div>
+        <p v-if="block.message" class="step-message">{{ block.message }}</p>
+        <el-table v-if="block.items.length" :data="block.items" size="small" class="p1-table">
+          <el-table-column prop="title" label="商品" min-width="200" show-overflow-tooltip />
+          <el-table-column prop="price" label="价格" min-width="100" align="right" />
+          <el-table-column prop="rating" label="评分" min-width="80" align="right" />
+          <el-table-column prop="reviews" label="评价数" min-width="90" align="right" />
+          <el-table-column prop="sold" label="销量" min-width="90" align="right" />
+          <el-table-column prop="shop" label="店铺" min-width="120" show-overflow-tooltip />
+          <el-table-column label="链接" min-width="160" show-overflow-tooltip>
+            <template #default="{ row }">
+              <el-link
+                v-if="row.hasUrl"
+                :href="row.url"
+                target="_blank"
+                rel="noopener noreferrer"
+                type="primary"
+              >
+                {{ row.url }}
+              </el-link>
+              <span v-else class="muted">—</span>
+            </template>
+          </el-table-column>
+        </el-table>
+        <el-empty v-else description="该数据源暂无可用数据" :image-size="48" />
+      </div>
+    </el-card>
+
     <!-- 报告 / 问答回答：保留换行的文本展示 -->
     <el-card shadow="never" class="detail-card">
       <template #header>
@@ -481,6 +522,7 @@ import {
   buildCompetitorPriceOption,
   buildCompetitorRows,
   buildKeywordRows,
+  buildOverseasBlocks,
   buildResearchIntentParamRows,
   buildResearchResultText,
   buildResearchRunMetaItems,
@@ -596,6 +638,8 @@ const keywordData = computed(() => findStepData(props.run?.steps, 'keyword'))
 const keywordRows = computed(() => buildKeywordRows(keywordData.value))
 const supplierData = computed(() => findStepData(props.run?.steps, 'supplier'))
 const supplierRows = computed(() => buildSupplierRows(supplierData.value))
+const marketOverviewData = computed(() => findStepData(props.run?.steps, 'market_overview'))
+const overseasBlocks = computed(() => buildOverseasBlocks(marketOverviewData.value))
 
 const resultText = computed(() => buildResearchResultText(props.run))
 </script>
@@ -719,6 +763,21 @@ const resultText = computed(() => buildResearchResultText(props.run))
 }
 .degraded-alert {
   margin-bottom: 14px;
+}
+.step-source {
+  margin: 6px 0 0;
+  color: #4b5563;
+  font-size: 12px;
+}
+.overseas-block {
+  margin-bottom: 16px;
+}
+.overseas-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
 }
 .step-list {
   display: flex;

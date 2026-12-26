@@ -47,7 +47,6 @@ FROZEN_ROUTES = {
     ("get", "/api/v1/platform/console/overview"),
     ("post", "/api/v1/platform/control-plane/route"),
     ("get", "/api/v1/platform/control-plane/ledger"),
-    ("get", "/api/v1/platform/users"),
     ("put", "/api/v1/platform/control-plane/policy"),
 }
 
@@ -120,6 +119,9 @@ def test_write_request_schemas_use_camel_case_fields(api: ApiHarness) -> None:
         "marketplace",
         "language",
         "forceRefresh",
+        "dataSource",
+        "steps",
+        "overseasSources",
     }
     assert set(research_schema["required"]) == {"query"}
     platform_route_schema = schemas["RouteRequest"]

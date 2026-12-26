@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from contexts.product_research.application.dto import (
     ExecutionPath,
     ResearchResult,
@@ -64,6 +66,7 @@ class ProductResearchOrchestrator:
         review: ReviewPort,
         keyword: KeywordPort,
         supplier: SupplierPort,
+        overseas: object | None = None,
         max_llm_calls: int = DEFAULT_LLM_MAX_CALLS_PER_RUN,
     ) -> None:
         """初始化编排器。
@@ -85,6 +88,7 @@ class ProductResearchOrchestrator:
         self._review = review
         self._keyword = keyword
         self._supplier = supplier
+        self._overseas = overseas
         self._max_llm_calls = max_llm_calls
 
     def run(
@@ -94,6 +98,8 @@ class ProductResearchOrchestrator:
         marketplace: str | Marketplace | None = None,
         language: str | None = None,
         max_llm_calls: int | None = None,
+        selected_steps: Sequence[PipelineStep] | None = None,
+        overseas_sources: Sequence[str] = (),
     ) -> ResearchResult:
         """执行一次选品调研请求。
 
@@ -139,7 +145,13 @@ class ProductResearchOrchestrator:
 
         if path is ExecutionPath.PIPELINE:
             return self._run_pipeline(
-                intent_result, used_calls, limit, language, messages
+                intent_result,
+                used_calls,
+                limit,
+                language,
+                messages,
+                selected_steps=selected_steps,
+                overseas_sources=tuple(overseas_sources),
             )
         if path is ExecutionPath.SINGLE_STEP:
             return self._run_single_step(
@@ -177,6 +189,9 @@ class ProductResearchOrchestrator:
         limit: int,
         language: str | None,
         messages: list[str],
+        *,
+        selected_steps: Sequence[PipelineStep] | None = None,
+        overseas_sources: tuple[str, ...] = (),
     ) -> ResearchResult:
         """执行九步 Pipeline 并调用报告生成。"""
         pipeline_result = Pipeline(
@@ -186,8 +201,16 @@ class ProductResearchOrchestrator:
             review=self._review,
             keyword=self._keyword,
             supplier=self._supplier,
+            overseas=self._overseas,
             max_llm_calls=limit,
-        ).run(intent_result, initial_llm_calls=used_calls)
+        ).run(
+            intent_result,
+            initial_llm_calls=used_calls,
+            selected_steps=(
+                frozenset(selected_steps) if selected_steps is not None else None
+            ),
+            overseas_sources=overseas_sources,
+        )
         report_result = generate_report(
             self._llm,
             intent_result,

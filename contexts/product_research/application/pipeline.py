@@ -25,6 +25,7 @@ from contexts.product_research.application.steps import (
 )
 from contexts.product_research.domain.models import (
     DEFAULT_LLM_MAX_CALLS_PER_RUN,
+    SELECTABLE_PIPELINE_STEPS,
     Confidence,
     DataSource,
     DomainError,
@@ -50,6 +51,7 @@ from contexts.product_research.domain.rules import (
     complete_step,
     create_pipeline_state,
     fail_step,
+    skip_step,
     start_step,
     stop_pipeline,
     trend_stop_reason,
@@ -68,6 +70,7 @@ class Pipeline:
         review: ReviewPort,
         keyword: KeywordPort,
         supplier: SupplierPort,
+        overseas: object | None = None,
         max_llm_calls: int = DEFAULT_LLM_MAX_CALLS_PER_RUN,
     ) -> None:
         """初始化 Pipeline。
@@ -87,10 +90,16 @@ class Pipeline:
         self._review = review
         self._keyword = keyword
         self._supplier = supplier
+        self._overseas = overseas
         self._max_llm_calls = max_llm_calls
 
     def run(
-        self, intent_result: IntentResult, *, initial_llm_calls: int = 0
+        self,
+        intent_result: IntentResult,
+        *,
+        initial_llm_calls: int = 0,
+        selected_steps: frozenset[PipelineStep] | None = None,
+        overseas_sources: tuple[str, ...] = (),
     ) -> PipelineResult:
         """按固定九步顺序执行 Pipeline。
 
@@ -110,9 +119,18 @@ class Pipeline:
             step = state.next_pending_step()
             if step is None:
                 break
+            if (
+                selected_steps is not None
+                and step in SELECTABLE_PIPELINE_STEPS
+                and step not in selected_steps
+            ):
+                skip_step(state, step, "未选择该分析维度")
+                continue
             start_step(state, step)
             try:
-                output = self._execute_step(step, intent_result, outputs)
+                output = self._execute_step(
+                    step, intent_result, outputs, overseas_sources=overseas_sources
+                )
             except LLMBudgetExceededError as exc:
                 message = f"LLM 调用预算已用尽：{exc}"
                 outputs[step] = failed_step_output(step, message)
@@ -156,6 +174,8 @@ class Pipeline:
         step: PipelineStep,
         intent_result: IntentResult,
         outputs: dict[PipelineStep, StepOutput],
+        *,
+        overseas_sources: tuple[str, ...] = (),
     ) -> StepOutput:
         """分发并执行单个步骤（委托模块级 execute_step）。"""
         return execute_step(
@@ -168,6 +188,8 @@ class Pipeline:
             step,
             intent_result,
             outputs,
+            overseas=self._overseas,
+            overseas_sources=overseas_sources,
         )
 
 
@@ -199,6 +221,9 @@ def execute_step(
     step: PipelineStep,
     intent_result: IntentResult,
     outputs: dict[PipelineStep, StepOutput],
+    *,
+    overseas: object | None = None,
+    overseas_sources: tuple[str, ...] = (),
 ) -> StepOutput:
     """按步骤类型分发并执行单个分析步骤，供 Pipeline 与单工具编排复用。
 
@@ -222,6 +247,13 @@ def execute_step(
         Exception: 步骤执行或数据源调用异常，由调用方降级处理。
     """
     if step is PipelineStep.MARKET_OVERVIEW:
+        if overseas is not None and overseas_sources:
+            return run_market_overview_step(
+                amazon,
+                intent_result,
+                overseas=overseas,
+                overseas_sources=overseas_sources,
+            )
         return run_market_overview_step(amazon, intent_result)
     if step is PipelineStep.TREND:
         return run_trend_step(trend, intent_result)

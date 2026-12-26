@@ -87,6 +87,7 @@ class ApiHarness:
         review: Any | None = None,
         keyword: Any | None = None,
         supplier: Any | None = None,
+        okdata: Any | None = None,
         **settings_overrides: object,
     ) -> None:
         self.settings = make_settings(tmp_path, **settings_overrides)
@@ -115,6 +116,7 @@ class ApiHarness:
                 review=review if review is not None else FakeReviewAdapter(),
                 keyword=keyword if keyword is not None else FakeKeywordAdapter(),
                 supplier=supplier if supplier is not None else FakeSupplierAdapter(),
+                okdata=okdata,
             )
         )
         self.app = create_app(

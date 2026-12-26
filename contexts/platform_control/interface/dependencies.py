@@ -13,7 +13,6 @@ from contexts.platform_control.application.service import PlatformConsoleService
 from contexts.platform_control.domain.errors import PlatformControlError
 from contexts.platform_control.domain.rules import is_platform_admin
 from contexts.platform_control.infrastructure.repositories import (
-    SqlAccountDirectory,
     SqlPlatformControlRepository,
 )
 from shared.common.exception.base import BadRequestError, ForbiddenError
@@ -46,7 +45,6 @@ class PlatformControlContainer:
             with self.session_factory() as session:
                 yield PlatformConsoleService(
                     repository=SqlPlatformControlRepository(session),
-                    accounts=SqlAccountDirectory(session),
                     erp_write_enabled=cfg.erp_write_enabled,
                     llm_configured=llm_configured,
                 )

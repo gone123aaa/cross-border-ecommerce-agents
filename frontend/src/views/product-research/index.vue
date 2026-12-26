@@ -72,6 +72,46 @@
           </el-form-item>
         </div>
 
+        <div class="form-row">
+          <el-form-item label="数据源" :error="errors.dataSource" class="form-col">
+            <el-select v-model="form.dataSource" class="full-width">
+              <el-option
+                v-for="option in RESEARCH_DATA_SOURCE_OPTIONS"
+                :key="option.value"
+                :label="option.label"
+                :value="option.value"
+              />
+            </el-select>
+          </el-form-item>
+        </div>
+
+        <el-form-item label="分析维度（未勾选的步骤将跳过，利润 / 评分 / 报告始终执行）" :error="errors.steps">
+          <el-checkbox-group v-model="form.steps">
+            <el-checkbox
+              v-for="option in RESEARCH_STEP_OPTIONS"
+              :key="option.value"
+              :value="option.value"
+            >
+              {{ option.label }}
+            </el-checkbox>
+          </el-checkbox-group>
+        </el-form-item>
+
+        <el-form-item
+          label="海外补充数据（通过 OKData 获取，按需勾选；需要市场概览）"
+          :error="errors.overseasSources"
+        >
+          <el-checkbox-group v-model="form.overseasSources">
+            <el-checkbox
+              v-for="option in OVERSEAS_SOURCE_OPTIONS"
+              :key="option.value"
+              :value="option.value"
+            >
+              {{ option.label }}
+            </el-checkbox>
+          </el-checkbox-group>
+        </el-form-item>
+
         <el-form-item v-if="canManageCacheFlag" label="缓存控制">
           <el-checkbox v-model="form.forceRefresh">
             强制刷新（跳过 6 小时缓存并覆盖写入，仅计划员可用）
@@ -166,8 +206,11 @@ import ResearchRunResult from '@/components/ResearchRunResult.vue'
 import { useUserStore } from '@/stores/user'
 import {
   MARKETPLACE_OPTIONS,
+  OVERSEAS_SOURCE_OPTIONS,
+  RESEARCH_DATA_SOURCE_OPTIONS,
   RESEARCH_LANGUAGE_MAX_LENGTH,
   RESEARCH_QUERY_MAX_LENGTH,
+  RESEARCH_STEP_OPTIONS,
   buildRunDetailPath,
   canManageCache,
   canRunResearch,
@@ -179,7 +222,15 @@ const router = useRouter()
 const store = useUserStore()
 
 // 表单状态：marketplace 与 language 留空表示不传，由后端默认处理；forceRefresh 仅计划员可选
-const form = reactive({ query: '', marketplace: '', language: '', forceRefresh: false })
+const form = reactive({
+  query: '',
+  marketplace: '',
+  language: '',
+  forceRefresh: false,
+  dataSource: 'auto',
+  steps: RESEARCH_STEP_OPTIONS.map((option) => option.value),
+  overseasSources: []
+})
 const errors = ref({})
 const submitting = ref(false)
 const submitError = ref('')
@@ -282,6 +333,9 @@ function handleReset() {
   form.marketplace = ''
   form.language = ''
   form.forceRefresh = false
+  form.dataSource = 'auto'
+  form.steps = RESEARCH_STEP_OPTIONS.map((option) => option.value)
+  form.overseasSources = []
   errors.value = {}
   submitError.value = ''
   lastPayload = null

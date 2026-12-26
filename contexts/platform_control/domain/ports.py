@@ -1,4 +1,4 @@
-"""平台控制面端口：策略/账本仓储与账号只读目录。"""
+"""平台控制面端口：策略与账本仓储协议。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ from datetime import date
 from typing import Protocol, runtime_checkable
 
 from contexts.platform_control.domain.models import (
-    AccountSummary,
     AutonomyLevel,
     LedgerEntry,
     ModulePolicy,
@@ -62,11 +61,3 @@ class PlatformControlRepository(Protocol):
         """只读查询供应链既有控制面账本并映射为平台账本条目。"""
         ...
 
-
-@runtime_checkable
-class AccountDirectory(Protocol):
-    """账号只读目录（不暴露密码哈希）。"""
-
-    def list_accounts(self) -> list[AccountSummary]:
-        """列出全部账号摘要。"""
-        ...

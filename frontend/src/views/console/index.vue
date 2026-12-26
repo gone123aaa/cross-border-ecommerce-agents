@@ -5,7 +5,7 @@
         <h1>平台控制台</h1>
         <p>
           平台级全局控制：查看各模块注册状态与生效策略，对所有已注册模块执行路由判定并写入平台动作账本，
-          同时只读查看平台账号与角色。仅平台管理员（planner）可访问。
+          仅平台管理员（planner）可访问。
         </p>
       </div>
       <div class="header-actions">
@@ -513,34 +513,6 @@
           />
         </el-card>
       </el-tab-pane>
-
-      <el-tab-pane label="账号与角色" name="accounts">
-        <el-card shadow="never">
-          <template #header>
-            <div class="card-header">
-              <strong>平台账号</strong>
-              <span class="muted">只读列表：用户名、角色与显示名（不返回密码哈希）</span>
-            </div>
-          </template>
-          <div v-if="accountsError" class="inline-error" role="alert">
-            <span>账号加载失败：{{ accountsError }}</span>
-            <el-button size="small" @click="loadAccounts">重新加载</el-button>
-          </div>
-          <el-table
-            v-else
-            v-loading="accountsLoading"
-            :data="accountRows"
-            row-key="username"
-            size="small"
-            stripe
-          >
-            <el-table-column prop="username" label="用户名" min-width="140" />
-            <el-table-column prop="roleLabel" label="角色" min-width="120" />
-            <el-table-column prop="displayName" label="显示名" min-width="140" />
-            <el-table-column prop="createdAt" label="创建时间" min-width="160" />
-          </el-table>
-        </el-card>
-      </el-tab-pane>
     </el-tabs>
   </div>
 </template>
@@ -548,7 +520,7 @@
 <script setup>
 /**
  * 平台控制台：平台级全局控制页面（仅 planner 可进入）。
- * 四个页签：总览 / 策略与路由 / 动作账本 / 账号与角色（只读）。
+ * 三个页签：总览 / 策略与路由 / 动作账本。
  * 仅调用平台控制台接口，不修改策略与业务状态，不调用真实 ERP/LLM。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
@@ -556,13 +528,11 @@ import { ElMessage } from 'element-plus'
 import {
   fetchConsoleOverview,
   fetchPlatformLedger,
-  fetchPlatformUsers,
   routePlatformControlPlane,
   updatePlatformPolicy
 } from '@/api/platformConsole'
 import {
   actionOptionsFor,
-  buildAccountRows,
   buildAutonomyMatrixRows,
   buildLedgerQuery,
   buildLedgerRows,
@@ -641,11 +611,6 @@ const ledgerActionOptions = computed(() => {
   return sourceModules.flatMap((item) => actionOptionsFor([item], item.key))
 })
 
-const accounts = ref([])
-const accountsLoading = ref(false)
-const accountsError = ref('')
-const accountRows = computed(() => buildAccountRows(accounts.value))
-
 /** 默认动作：按当前模块动作目录取第一个动作。 */
 function syncDefaultAction() {
   const options = actionOptionsFor(modules.value, form.module)
@@ -702,22 +667,6 @@ async function loadLedger() {
   }
 }
 
-/**
- * 加载账号只读列表。
- * @returns {Promise<void>}
- */
-async function loadAccounts() {
-  accountsLoading.value = true
-  accountsError.value = ''
-  try {
-    const data = await fetchPlatformUsers({ silent: true })
-    accounts.value = Array.isArray(data?.items) ? data.items : []
-  } catch (error) {
-    accountsError.value = error?.message || '加载失败'
-  } finally {
-    accountsLoading.value = false
-  }
-}
 
 /**
  * 刷新当前页签与总览数据。
@@ -726,7 +675,6 @@ async function loadAccounts() {
 async function refreshCurrent() {
   await loadOverview()
   if (activeTab.value === 'ledger') await loadLedger()
-  if (activeTab.value === 'accounts') await loadAccounts()
 }
 
 /**
@@ -736,7 +684,6 @@ async function refreshCurrent() {
  */
 async function handleTabChange(tab) {
   if (tab === 'ledger') await loadLedger()
-  if (tab === 'accounts') await loadAccounts()
 }
 
 /** 清空表单校验错误。 */
@@ -867,7 +814,6 @@ async function handleLedgerPageChange(page) {
 onMounted(async () => {
   await loadOverview()
   if (activeTab.value === 'ledger') await loadLedger()
-  if (activeTab.value === 'accounts') await loadAccounts()
 })
 </script>
 

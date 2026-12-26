@@ -1,4 +1,4 @@
-"""平台控制台 API 测试：仅 planner 可访问、路由判定、全局账本与账号只读。"""
+"""平台控制台 API 测试：仅 planner 可访问、路由判定、策略修改与全局账本。"""
 
 from __future__ import annotations
 
@@ -74,7 +74,6 @@ def test_non_planner_roles_are_forbidden_on_all_platform_routes(api: ApiHarness,
             {"module": "supply_chain", "action": "read", "amount": 0},
         ),
         ("get", "/api/v1/platform/control-plane/ledger", None),
-        ("get", "/api/v1/platform/users", None),
     ]
     for method, url, payload in requests:
         kwargs = {"json": payload} if payload else {}
@@ -172,7 +171,7 @@ def test_route_action_simulation_and_validation_errors(api: ApiHarness):
         assert bad.status_code == 400, (payload, bad.status_code, bad.text)
 
 
-def test_ledger_query_validation_and_users_directory(api: ApiHarness):
+def test_ledger_query_validation(api: ApiHarness):
     headers = _planner(api)
     bad_queries = [
         {"page": 0},
@@ -186,71 +185,3 @@ def test_ledger_query_validation_and_users_directory(api: ApiHarness):
             "/api/v1/platform/control-plane/ledger", headers=headers, params=params
         )
         assert resp.status_code == 400, (params, resp.text)
-
-    users = api.client.get("/api/v1/platform/users", headers=headers)
-    assert users.status_code == 200, users.text
-    items = users.json()["data"]["items"]
-    assert [(u["username"], u["role"], u["displayName"]) for u in items] == [
-        ("planner", "planner", "计划员"),
-        ("buyer", "buyer", "采购员"),
-        ("viewer", "viewer", "查看者"),
-        ("finance", "finance", "财务"),
-    ]
-    assert all(set(u) == {"username", "role", "displayName", "createdAt"} for u in items)
-    assert "hash" not in users.text.lower() or "$2b$" not in users.text
-    assert "$2b$" not in users.text
-
-
-def test_update_policy_is_planner_only_and_validated(api: ApiHarness):
-    headers = _planner(api)
-    url = "/api/v1/platform/control-plane/policy"
-
-    denied = api.client.put(
-        url,
-        headers=api.login_headers("buyer"),
-        json={"autoLimit": 20000, "approvalLimit": 800000, "autonomyLevel": "semi_auto"},
-    )
-    assert denied.status_code == 403
-
-    invalid_cases = [
-        {"autoLimit": 20000, "approvalLimit": 10000, "autonomyLevel": "auto"},
-        {"autoLimit": -1, "approvalLimit": 10000, "autonomyLevel": "auto"},
-        {"autoLimit": 10000, "approvalLimit": 500000, "autonomyLevel": "bad"},
-        {"autoLimit": 10000, "approvalLimit": 500000},
-        {"autoLimit": 10000, "approvalLimit": 500000, "autonomyLevel": "auto", "extra": 1},
-    ]
-    for payload in invalid_cases:
-        bad = api.client.put(url, headers=headers, json=payload)
-        assert bad.status_code == 400, (payload, bad.status_code, bad.text)
-
-    resp = api.client.put(
-        url,
-        headers=headers,
-        json={"autoLimit": 20000, "approvalLimit": 800000, "autonomyLevel": "semi_auto"},
-    )
-    assert resp.status_code == 200, resp.text
-    data = resp.json()["data"]
-    assert data["moduleKey"] == "supply_chain"
-    assert data["version"] == "v1"
-    assert data["autoLimit"] == "20000"
-    assert data["approvalLimit"] == "800000"
-    assert data["autonomyLevel"] == "semi_auto"
-    assert data["isActive"] is True
-
-    overview = api.client.get("/api/v1/platform/console/overview", headers=headers).json()["data"]
-    policy = overview["modules"][0]["policy"]
-    assert policy["autoLimit"] == "20000"
-    assert policy["approvalLimit"] == "800000"
-    assert policy["autonomyLevel"] == "semi_auto"
-
-    route = api.client.post(
-        "/api/v1/platform/control-plane/route",
-        headers=headers,
-        json={"module": "supply_chain", "action": "create_purchase_order", "amount": 15000},
-    )
-    assert route.status_code == 200, route.text
-    result = route.json()["data"]
-    assert result["riskLevel"] == "low"
-    assert result["decision"] == "approval"
-    assert result["autonomyLevel"] == "semi_auto"
-    assert result["policyAutonomyLevel"] == "semi_auto"

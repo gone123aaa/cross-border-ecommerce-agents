@@ -1,4 +1,4 @@
-"""平台控制台应用服务：模块总览、路由判定、全局账本合并分页与账号只读列表。"""
+"""平台控制台应用服务：模块总览、路由判定、策略修改与全局账本合并分页。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from typing import Any
 
 from contexts.platform_control.domain.errors import PolicyUnavailableError
 from contexts.platform_control.domain.models import (
-    AccountSummary,
     ActionKind,
     AutonomyLevel,
     LedgerEntry,
@@ -17,7 +16,7 @@ from contexts.platform_control.domain.models import (
     PolicyThresholds,
     RouteResult,
 )
-from contexts.platform_control.domain.ports import AccountDirectory, PlatformControlRepository
+from contexts.platform_control.domain.ports import PlatformControlRepository
 from contexts.platform_control.domain.registry import list_modules, require_action
 from contexts.platform_control.domain.rules import classify_risk, evaluate_action
 
@@ -41,14 +40,12 @@ class PlatformConsoleService:
         self,
         *,
         repository: PlatformControlRepository,
-        accounts: AccountDirectory,
         erp_write_enabled: bool,
         llm_configured: bool,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
-        """注入仓储、账号目录与只读系统开关（不持有任何敏感凭据）。"""
+        """注入仓储与只读系统开关（不持有任何敏感凭据）。"""
         self._repository = repository
-        self._accounts = accounts
         self._erp_write_enabled = bool(erp_write_enabled)
         self._llm_configured = bool(llm_configured)
         self._clock: Callable[[], datetime] = clock or (lambda: datetime.now(UTC))
@@ -265,9 +262,6 @@ class PlatformConsoleService:
             "page_size": page_size,
         }
 
-    def list_accounts(self) -> list[AccountSummary]:
-        """账号只读列表（不返回密码哈希）。"""
-        return self._accounts.list_accounts()
 
     @staticmethod
     def _policy_dict(policy: ModulePolicy) -> dict[str, Any]:

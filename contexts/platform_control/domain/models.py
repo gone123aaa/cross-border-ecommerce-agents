@@ -193,16 +193,6 @@ class RouteResult:
     ledger_object_id: str
 
 
-@dataclass(frozen=True)
-class AccountSummary:
-    """平台账号只读摘要（不含密码哈希）。"""
-
-    username: str
-    role: str
-    display_name: str
-    created_at: datetime | None = None
-
-
 def require_module(module: ModuleRegistration | None, module_key: str) -> ModuleRegistration:
     """断言模块存在，否则抛出 UnknownModuleError。"""
     if module is None:

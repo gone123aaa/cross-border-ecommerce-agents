@@ -10,7 +10,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from contexts.platform_control.application.service import MAX_PAGE_SIZE
 from contexts.platform_control.domain.models import (
-    AccountSummary,
     AutonomyLevel,
     LedgerEntry,
     ModulePolicy,
@@ -220,12 +219,3 @@ def serialize_overview(overview: dict[str, Any]) -> dict[str, Any]:
         },
     }
 
-
-def serialize_account(account: AccountSummary) -> dict[str, Any]:
-    """账号摘要 camelCase 序列化（不含密码哈希）。"""
-    return {
-        "username": account.username,
-        "role": account.role,
-        "displayName": account.display_name,
-        "createdAt": _iso(account.created_at),
-    }

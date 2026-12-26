@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable, Sequence
 from uuid import uuid4
 
 from contexts.product_research.application.dto import (
@@ -16,8 +18,12 @@ from contexts.product_research.application.orchestrator import (
     ProductResearchOrchestrator,
 )
 from contexts.product_research.domain.models import (
+    OVERSEAS_SOURCE_KEYS,
     PIPELINE_ORDER,
+    SELECTABLE_PIPELINE_STEPS,
+    DomainError,
     Marketplace,
+    PipelineStep,
     ResearchCacheStats,
     ResearchRunRecord,
     ResearchRunSummaryRecord,
@@ -40,6 +46,8 @@ class ProductResearchService:
         repository: ResearchRunRepository,
         *,
         cache: ResearchCachePort | None = None,
+        orchestrator_factory: Callable[[str], ProductResearchOrchestrator] | None = None,
+        default_data_source: str = "scraper",
     ) -> None:
         """初始化应用服务。
 
@@ -51,6 +59,8 @@ class ProductResearchService:
         self._orchestrator = orchestrator
         self._repository = repository
         self._cache = cache
+        self._orchestrator_factory = orchestrator_factory
+        self._default_data_source = default_data_source
 
     def create_run(
         self,
@@ -60,6 +70,9 @@ class ProductResearchService:
         language: str | None = None,
         created_by: str,
         force_refresh: bool = False,
+        data_source: str | None = None,
+        steps: Sequence[str] | None = None,
+        overseas_sources: Sequence[str] | None = None,
     ) -> ResearchRunRecord:
         """同步执行一次调研运行并保存结果（命中缓存时新建历史记录并标记 cached）。
 
@@ -77,8 +90,30 @@ class ProductResearchService:
             DomainError: 输入为空或站点不受支持。
             ValueError: 持久化违反完整性约束。
         """
+        source = (data_source or self._default_data_source or "scraper").strip()
+        if source not in ("auto", "okdata", "scraper"):
+            raise DomainError(f"不支持的数据源：{source}")
+        selected_steps = self._normalize_steps(steps)
+        selected_overseas = self._normalize_overseas(overseas_sources)
+        if selected_overseas and selected_steps is not None:
+            if PipelineStep.MARKET_OVERVIEW not in selected_steps:
+                raise DomainError("选择海外补充数据时需要同时选择市场概览")
+        options = json.dumps(
+            {
+                "dataSource": source,
+                "steps": (
+                    [step.value for step in selected_steps]
+                    if selected_steps is not None
+                    else None
+                ),
+                "overseasSources": list(selected_overseas),
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
         cache_key = (
-            build_research_cache_key(query, marketplace, language)
+            build_research_cache_key(query, marketplace, language, options=options)
             if self._cache is not None
             else None
         )
@@ -88,9 +123,20 @@ class ProductResearchService:
                 cached_record = _record_from_cache(entry.record, created_by=created_by)
                 return self._repository.save(cached_record)
 
-        result = self._orchestrator.run(
-            query, marketplace=marketplace, language=language
+        orchestrator = (
+            self._orchestrator_factory(source)
+            if self._orchestrator_factory is not None
+            else self._orchestrator
         )
+        run_kwargs: dict[str, object] = {
+            "marketplace": marketplace,
+            "language": language,
+        }
+        if selected_steps is not None:
+            run_kwargs["selected_steps"] = selected_steps
+        if selected_overseas:
+            run_kwargs["overseas_sources"] = selected_overseas
+        result = orchestrator.run(query, **run_kwargs)
         state = result.state
         record = ResearchRunRecord(
             run_id=str(uuid4()),
@@ -110,6 +156,35 @@ class ProductResearchService:
         if self._cache is not None and cache_key is not None:
             self._cache.set(cache_key, saved)
         return saved
+
+    @staticmethod
+    def _normalize_steps(steps: Sequence[str] | None) -> tuple[PipelineStep, ...] | None:
+        """校验用户选择的步骤；None 表示全部核心步骤。"""
+        if steps is None:
+            return None
+        allowed = {step.value: step for step in SELECTABLE_PIPELINE_STEPS}
+        selected: list[PipelineStep] = []
+        for raw in steps:
+            key = str(raw).strip()
+            if key not in allowed:
+                raise DomainError(f"不支持的分析维度：{key}")
+            if allowed[key] not in selected:
+                selected.append(allowed[key])
+        return tuple(selected)
+
+    @staticmethod
+    def _normalize_overseas(sources: Sequence[str] | None) -> tuple[str, ...]:
+        """校验海外补充数据源列表。"""
+        if not sources:
+            return ()
+        selected: list[str] = []
+        for raw in sources:
+            key = str(raw).strip()
+            if key not in OVERSEAS_SOURCE_KEYS:
+                raise DomainError(f"不支持的海外数据源：{key}")
+            if key not in selected:
+                selected.append(key)
+        return tuple(selected)
 
     def clear_cache(self) -> int:
         """清空运行级结果缓存并返回清除条数；未启用缓存时返回 0。"""

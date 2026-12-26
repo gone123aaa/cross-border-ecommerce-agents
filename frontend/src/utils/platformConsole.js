@@ -1,6 +1,6 @@
 /**
  * 平台控制台纯函数：权限判断、模块/动作选项、路由判定表单、结果与矩阵展示、
- * 全局账本查询与行格式化、账号列表与总览汇总。
+ * 全局账本查询与行格式化与总览汇总。
  * 不依赖 Vue / Element Plus，便于用 Node 内置测试运行器直接测试。
  */
 import {
@@ -11,7 +11,6 @@ import {
   formatNumber,
   formatText
 } from './format.js'
-import { ROLE_LABELS } from './permission.js'
 import {
   AUTONOMY_LEVEL_LABELS,
   POLICY_DECISION_LABELS,
@@ -501,25 +500,6 @@ export function buildLedgerRows(items, modules) {
         createdAt: formatDateTime(item.createdAt)
       }
     })
-}
-
-/**
- * 格式化账号只读列表行。
- *
- * @param {Array<Record<string, unknown>>|null|undefined} items 账号列表。
- * @returns {Array<{ username: string, role: string, roleLabel: string, displayName: string, createdAt: string }>} 展示行。
- */
-export function buildAccountRows(items) {
-  if (!Array.isArray(items)) return []
-  return items
-    .filter((item) => item && typeof item === 'object' && !Array.isArray(item))
-    .map((item) => ({
-      username: formatText(item.username),
-      role: formatText(item.role),
-      roleLabel: labelOf(ROLE_LABELS, item.role, EMPTY_TEXT),
-      displayName: formatText(item.displayName),
-      createdAt: formatDateTime(item.createdAt)
-    }))
 }
 
 /**

@@ -464,7 +464,11 @@ def _empty_market_stats() -> dict[str, Any]:
 
 
 def run_market_overview_step(
-    amazon: AmazonProductPort, intent_result: IntentResult
+    amazon: AmazonProductPort,
+    intent_result: IntentResult,
+    *,
+    overseas: Any = None,
+    overseas_sources: tuple[str, ...] = (),
 ) -> StepOutput:
     """执行市场概览步骤（确定性统计）。
 
@@ -484,7 +488,63 @@ def run_market_overview_step(
     search = amazon.search_products(
         intent_result.keyword, intent_result.marketplace, limit
     )
-    return _build_market_overview_output(search)
+    overseas_payload: dict[str, Any] | None = None
+    if overseas is not None and overseas_sources:
+        try:
+            overseas_result = overseas.fetch_overseas(
+                intent_result.keyword,
+                intent_result.marketplace,
+                list(overseas_sources),
+                limit=10,
+            )
+            overseas_payload = _serialize_overseas_result(overseas_result)
+        except Exception as exc:  # noqa: BLE001 - 海外补充失败不阻断主步骤
+            overseas_payload = {
+                "available": False,
+                "message": f"海外补充数据不可用：{exc.__class__.__name__}",
+                "blocks": [],
+            }
+    output = _build_market_overview_output(search)
+    if overseas_payload is not None:
+        output.data["overseas"] = overseas_payload
+    return output
+
+
+def _serialize_overseas_result(result: Any) -> dict[str, Any]:
+    """把 OverseasResult 序列化为步骤 data 中的 overseas 结构。"""
+    blocks: list[dict[str, Any]] = []
+    for block in result.blocks:
+        blocks.append(
+            {
+                "key": block.key,
+                "label": block.label,
+                "source": block.source.value,
+                "source_name": block.source_name,
+                "fetched_at": block.fetched_at.isoformat(),
+                "available": block.available,
+                "message": block.message,
+                "items": [
+                    {
+                        "title": item.title,
+                        "url": item.url,
+                        "price": float(item.price) if item.price is not None else None,
+                        "currency": item.currency,
+                        "rating": item.rating,
+                        "sold": item.sold,
+                        "reviews": item.reviews,
+                        "shop": item.shop,
+                    }
+                    for item in block.items
+                ],
+            }
+        )
+    return {
+        "available": any(block.available for block in result.blocks),
+        "keyword": result.keyword,
+        "marketplace": result.marketplace.value,
+        "message": "",
+        "blocks": blocks,
+    }
 
 
 def _build_market_overview_output(search: AmazonSearchResult) -> StepOutput:
@@ -986,17 +1046,20 @@ def _dedupe_keywords(candidates: list[str], limit: int) -> list[str]:
     return result
 
 
-def _keyword_item(keyword: str) -> dict[str, Any]:
-    """按词数启发式计算单个关键词的搜索量、竞争度、建议 CPC 与长尾标记。"""
+def _keyword_item(keyword: str, volume: int | None = None) -> dict[str, Any]:
+    """计算单个关键词的搜索量（优先真实搜索量）、竞争度、建议 CPC 与长尾标记。"""
     competition = keyword_competition(keyword)
-    return {
+    item: dict[str, Any] = {
         "keyword": keyword,
-        "search_volume": estimate_keyword_search_volume(keyword),
+        "search_volume": volume if volume is not None else estimate_keyword_search_volume(keyword),
         "competition": competition.value,
         # 步骤 data 会以 json.dumps 落库，金额统一转 float 保持 JSON 原生类型
         "suggested_cpc": float(estimate_keyword_cpc(keyword)),
         "is_long_tail": is_long_tail_keyword(keyword),
     }
+    if volume is not None:
+        item["search_volume_source"] = "okdata"
+    return item
 
 
 def _preset_keywords(keyword: str) -> list[str]:
@@ -1036,7 +1099,8 @@ def _build_keyword_output(
             else f"{base}；{_KEYWORD_HEURISTIC_NOTE}"
         )
 
-    items = [_keyword_item(item) for item in keywords]
+    volume_map = dict(suggestion_result.volumes)
+    items = [_keyword_item(item, volume_map.get(item)) for item in keywords]
     core_keywords = [item["keyword"] for item in items if not item["is_long_tail"]]
     long_tail_keywords = [item["keyword"] for item in items if item["is_long_tail"]]
     low_competition_keywords = [
@@ -1058,6 +1122,7 @@ def _build_keyword_output(
         "fetched_at": suggestion_result.fetched_at.isoformat(),
         "available": True,
         "message": message,
+        "keyword_volumes": {kw: vol for kw, vol in suggestion_result.volumes},
     }
     return StepOutput(
         step=PipelineStep.KEYWORD,
