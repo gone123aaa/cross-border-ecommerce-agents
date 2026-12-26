@@ -19,10 +19,10 @@
 
         <div class="brand-content">
           <div class="brand-head">
-            <img class="brand-mark" src="/favicon.svg" alt="" aria-hidden="true" />
+            <img class="brand-mark" src="/favicon.svg?v=2" alt="" aria-hidden="true" />
             <div>
-              <h1>跨境电商 Agent 平台</h1>
-              <p>Cross-border E-commerce Agent Platform</p>
+              <h1>寰策 CrossMind</h1>
+              <p>CrossMind · Cross-border E-commerce Agent Platform</p>
             </div>
           </div>
 

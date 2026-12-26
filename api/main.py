@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from api.handlers import register_exception_handlers
 from api.routes import register_routes
+from contexts.platform_control.interface.dependencies import PlatformControlContainer
 from contexts.profit_recon.interface.dependencies import ProfitReconContainer
 from shared.infrastructure.config import Settings, get_settings
 from shared.infrastructure.db.session import create_db_engine, create_session_factory
@@ -22,6 +23,7 @@ def create_app(
     supply_chain: Any | None = None,
     product_research: Any | None = None,
     profit_recon: ProfitReconContainer | None = None,
+    platform_control: PlatformControlContainer | None = None,
 ) -> FastAPI:
     """创建 FastAPI 应用；导入本函数不读取本地配置、不连 ERP、不建库。
 
@@ -31,6 +33,7 @@ def create_app(
         supply_chain: 可选的供应链服务容器（测试注入）；缺省由供应链依赖懒加载。
         product_research: 可选的选品调研服务容器（测试注入）；缺省由依赖懒加载。
         profit_recon: 可选利润容器；默认只保存配置与会话工厂，不发起请求。
+        platform_control: 可选平台控制台容器；默认只保存配置与会话工厂。
 
     Returns:
         组装完成的 FastAPI 应用实例。
@@ -54,6 +57,7 @@ def create_app(
     app.state.supply_chain = supply_chain
     app.state.product_research = product_research
     app.state.profit_recon = profit_recon or ProfitReconContainer(cfg, factory)
+    app.state.platform_control = platform_control or PlatformControlContainer(cfg, factory)
     app.state.auth_service = AuthService(
         session_factory=factory,
         secret=cfg.jwt_secret,

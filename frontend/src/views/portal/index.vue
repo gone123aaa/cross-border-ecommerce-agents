@@ -6,9 +6,9 @@
       :class="{ 'is-transparent': !scrolled, 'is-frosted': scrolled }"
     >
       <div class="nav-wrap">
-        <router-link class="brand" to="/portal" aria-label="跨境电商 Agent 平台首页">
-          <img class="brand-mark" src="/favicon.svg" alt="" aria-hidden="true" />
-          <span class="brand-text">跨境电商 Agent 平台</span>
+        <router-link class="brand" to="/portal" aria-label="寰策 CrossMind 平台首页">
+          <img class="brand-mark" src="/favicon.svg?v=2" alt="" aria-hidden="true" />
+          <span class="brand-text">寰策 CrossMind</span>
         </router-link>
         <nav class="main-nav" aria-label="主导航">
           <button type="button" class="nav-link" @click="scrollTo('capabilities')">
@@ -295,52 +295,17 @@
         </div>
       </section>
 
-      <!-- 关于与 CTA -->
+      <!-- 关于平台 -->
       <section id="about" ref="aboutRef" class="section about-section" aria-labelledby="about-title">
         <div class="section-wrap about-layout">
           <div class="about-copy">
             <span class="section-eyebrow">关于平台</span>
             <h2 id="about-title">辅助而不是替代，让每个关键决策更清晰</h2>
             <p>
-              跨境电商 Agent 平台先以「选品调研」与「供应链计划」两个垂直切片落地，
-              后续将按同一套分层架构与权限体系扩展利润与对账、广告与经营、客服退货与合规知识模块。
+              寰策 CrossMind 已落地「选品调研」「供应链计划」「利润与对账」三个垂直切片，
+              后续将按同一套分层架构与权限体系扩展广告与经营、客服退货与合规知识模块。
             </p>
-            <div class="about-actions">
-              <el-button type="primary" size="large" round @click="goPrimary">
-                {{ loggedIn ? '进入工作台' : '登录体验' }}
-              </el-button>
-              <router-link class="about-link" :to="loggedIn ? '/home' : '/login'">
-                演示账号由管理员统一分配
-                <el-icon aria-hidden="true"><TopRight /></el-icon>
-              </router-link>
-            </div>
           </div>
-          <aside class="about-panel" aria-label="平台角色说明">
-            <h3>按角色提供差异化工作台</h3>
-            <ul>
-              <li>
-                <span class="role-dot is-planner" aria-hidden="true"></span>
-                <div>
-                  <strong>计划员 · planner</strong>
-                  <p>发起调研与补货运行、审批采购单、管理缓存与策略版本。</p>
-                </div>
-              </li>
-              <li>
-                <span class="role-dot is-buyer" aria-hidden="true"></span>
-                <div>
-                  <strong>采购员 · buyer</strong>
-                  <p>发起调研、运行补货决策与生成采购草稿，不可审批或回滚策略。</p>
-                </div>
-              </li>
-              <li>
-                <span class="role-dot is-viewer" aria-hidden="true"></span>
-                <div>
-                  <strong>查看者 · viewer</strong>
-                  <p>只读查看调研结果、看板、草稿、审批与运行历史。</p>
-                </div>
-              </li>
-            </ul>
-          </aside>
         </div>
       </section>
     </main>
@@ -348,7 +313,7 @@
     <footer class="portal-footer">
       <div class="section-wrap footer-inner">
         <div>
-          <strong>跨境电商 Agent 平台</strong>
+          <strong>寰策 CrossMind</strong>
           <p>智能辅助 · 数据可追溯 · 决策可解释</p>
         </div>
         <nav class="footer-nav" aria-label="页脚导航">
@@ -364,12 +329,11 @@
 <script setup>
 /**
  * 平台公开宣传页（落地页，参考 mbz-main 的 portal 页面结构与视觉节奏）：
- * 固定顶栏（滚动变毛玻璃）+ 多视频轮播 Hero（港口/航线/数字地球）+ 六大模块卡片 +
- * 视觉画廊 + 选品/供应链图文 Story + 九步流程 + 平台亮点 + 关于与 CTA + 页脚。
+ * 固定顶栏（滚动变毛玻璃）+ 多视频轮播 Hero（港口/航线/夜港）+ 六大模块卡片 +
+ * 视觉画廊 + 选品/供应链图文 Story + 九步流程 + 平台亮点 + 关于平台 + 页脚。
  * 无需登录即可访问；登录入口与工作台入口按登录态区分，不涉及业务数据请求。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
 import {
   ChatDotRound,
   Connection,
@@ -391,8 +355,6 @@ import {
   PORTAL_MARKETPLACE_TAGS,
   PORTAL_MODULES
 } from '@/utils/portal'
-
-const router = useRouter()
 
 // 复用现有视频/封面与已有授权视频抽帧图，不新增外部素材
 const STORY_RESEARCH_IMAGE = '/media/portal/world-map-digital.jpg'
@@ -467,15 +429,6 @@ function scrollTo(key) {
   if (target && typeof target.scrollIntoView === 'function') {
     target.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
-}
-
-/**
- * 主 CTA 跳转：已登录进入工作台，未登录进入登录页。
- *
- * @returns {void}
- */
-function goPrimary() {
-  router.push(primaryActionPath.value)
 }
 
 /**
@@ -1435,88 +1388,22 @@ onBeforeUnmount(() => {
   line-height: 1.8;
 }
 
-/* 关于与角色 */
+/* 关于平台 */
 .about-section {
   background: #ffffff;
 }
 .about-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
-  gap: 48px;
-  align-items: start;
+  display: block;
+}
+.about-copy {
+  text-align: center;
 }
 .about-copy > p {
-  margin: 0 0 22px;
+  max-width: 760px;
+  margin: 0 auto;
   color: var(--portal-muted);
   font-size: 14px;
   line-height: 1.9;
-}
-.about-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  align-items: center;
-}
-.about-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--portal-muted);
-  font-size: 13px;
-  text-decoration: none;
-}
-.about-link:hover {
-  color: var(--portal-primary);
-}
-.about-panel {
-  padding: 26px;
-  border: 1px solid var(--portal-border);
-  border-radius: var(--portal-radius);
-  background: #fafbfe;
-}
-.about-panel h3 {
-  margin: 0 0 16px;
-  font-size: 16px;
-}
-.about-panel ul {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.about-panel li {
-  display: flex;
-  gap: 12px;
-  align-items: flex-start;
-}
-.role-dot {
-  flex: none;
-  width: 10px;
-  height: 10px;
-  margin-top: 6px;
-  border-radius: 50%;
-}
-.role-dot.is-planner {
-  background: #1f5bd8;
-}
-.role-dot.is-buyer {
-  background: #22a06b;
-}
-.role-dot.is-viewer {
-  background: #8a94a6;
-}
-.about-panel strong {
-  display: block;
-  margin-bottom: 4px;
-  font-size: 14px;
-}
-.about-panel p {
-  margin: 0;
-  color: var(--portal-muted);
-  font-size: 12px;
-  line-height: 1.7;
 }
 
 /* 页脚 */
@@ -1572,8 +1459,7 @@ onBeforeUnmount(() => {
   .hero-panel {
     display: none;
   }
-  .story-layout,
-  .about-layout {
+  .story-layout {
     grid-template-columns: minmax(0, 1fr);
     gap: 32px;
   }

@@ -70,26 +70,26 @@ export const PORTAL_MODULES = Object.freeze(
   )
 )
 
-/** Hero 多视频轮播配置（复用现有已有授权视频，封面使用抽帧图片）。 */
+/** Hero 多视频轮播配置（Mixkit 免费商用实拍素材，封面为对应视频首帧缩略图）。 */
 export const PORTAL_HERO_SLIDES = Object.freeze(
   [
     {
-      key: 'port',
-      name: '全球港口 · 集装箱航线',
-      video: '/media/home/home-video-port-aerial.mp4',
-      poster: '/media/portal/port-containers-1.jpg'
+      key: 'port-dusk',
+      name: '釜山港 · 黄昏集装箱码头',
+      video: '/media/portal/hero-port-dusk.mp4',
+      poster: '/media/portal/hero-port-dusk.jpg'
     },
     {
-      key: 'routes',
-      name: '全球贸易航线网络',
-      video: '/media/login/video-2-world-map-routes.mp4',
-      poster: '/media/portal/world-map-routes.jpg'
+      key: 'ship-aerial',
+      name: '远洋货轮 · 海上航线',
+      video: '/media/portal/hero-ship-aerial.mp4',
+      poster: '/media/portal/hero-ship-aerial.jpg'
     },
     {
-      key: 'globe',
-      name: '全息数字地球',
-      video: '/media/login/video-4-holo-globe.mp4',
-      poster: '/media/portal/holo-globe.jpg'
+      key: 'port-night',
+      name: '香港港口 · 夜间装卸',
+      video: '/media/portal/hero-port-night.mp4',
+      poster: '/media/portal/hero-port-night.jpg'
     }
   ].map((item) => Object.freeze(item))
 )

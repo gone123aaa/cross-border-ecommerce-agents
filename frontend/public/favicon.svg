@@ -1,32 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
   <defs>
-    <!-- 深蓝科技渐变底 -->
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#0a1d40"/>
-      <stop offset="1" stop-color="#164a8a"/>
+      <stop offset="0" stop-color="#5b4bff"/>
+      <stop offset="0.5" stop-color="#2f6bff"/>
+      <stop offset="1" stop-color="#00c2d1"/>
     </linearGradient>
-    <!-- 左上柔光 -->
-    <radialGradient id="glow" cx="0.28" cy="0.18" r="0.9">
-      <stop offset="0" stop-color="#7dd3fc" stop-opacity="0.32"/>
-      <stop offset="1" stop-color="#7dd3fc" stop-opacity="0"/>
+    <radialGradient id="glow" cx="0.2" cy="0.1" r="0.9">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.32"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
     </radialGradient>
-    <!-- 上箭头：蓝青渐变（向右）；horizontal 线条包围盒无高度，必须用 userSpaceOnUse -->
-    <linearGradient id="cyan" gradientUnits="userSpaceOnUse" x1="14" y1="24" x2="52" y2="24">
-      <stop offset="0" stop-color="#38bdf8"/>
-      <stop offset="1" stop-color="#7dd3fc"/>
-    </linearGradient>
-    <!-- 下箭头：薄荷绿渐变（向左） -->
-    <linearGradient id="mint" gradientUnits="userSpaceOnUse" x1="50" y1="40" x2="12" y2="40">
-      <stop offset="0" stop-color="#34d399"/>
-      <stop offset="1" stop-color="#86efac"/>
-    </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="15" fill="url(#bg)"/>
-  <rect width="64" height="64" rx="15" fill="url(#glow)"/>
-  <rect x="1" y="1" width="62" height="62" rx="14" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2"/>
-  <!-- 双向箭头：跨境流转 -->
-  <path d="M16 24h24" fill="none" stroke="url(#cyan)" stroke-width="5.5" stroke-linecap="round"/>
-  <path d="M39 16l11 8-11 8z" fill="url(#cyan)"/>
-  <path d="M48 40H24" fill="none" stroke="url(#mint)" stroke-width="5.5" stroke-linecap="round"/>
-  <path d="M25 32l-11 8 11 8z" fill="url(#mint)"/>
+  <rect width="64" height="64" rx="16" fill="url(#bg)"/>
+  <rect width="64" height="64" rx="16" fill="url(#glow)"/>
+  <path d="M28 12C29.6 23 33 26.4 44 28C33 29.6 29.6 33 28 44C26.4 33 23 29.6 12 28C23 26.4 26.4 23 28 12Z" fill="#ffffff"/>
+  <path d="M46 36C46.9 41.2 48.8 43.1 54 44C48.8 44.9 46.9 46.8 46 52C45.1 46.8 43.2 44.9 38 44C43.2 43.1 45.1 41.2 46 36Z" fill="#ffffff" fill-opacity="0.9"/>
 </svg>

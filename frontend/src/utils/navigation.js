@@ -42,7 +42,15 @@ export const NAV_MODULES = Object.freeze(
     {
       key: 'general',
       title: '平台通用',
-      items: [{ key: 'home', title: '首页', routeName: 'Home', path: '/home' }]
+      items: [
+        { key: 'home', title: '首页', routeName: 'Home', path: '/home' },
+        {
+          key: 'platform-console',
+          title: '控制台',
+          routeName: 'PlatformConsole',
+          path: '/console'
+        }
+      ]
     },
     {
       key: 'product-research',
@@ -74,12 +82,6 @@ export const NAV_MODULES = Object.freeze(
       key: 'supply-chain',
       title: '供应链计划',
       items: [
-        {
-          key: 'supply-chain-control-panel',
-          title: '控制面板',
-          routeName: 'ControlPanel',
-          path: '/control-panel'
-        },
         {
           key: 'supply-chain-dashboard',
           title: '供应链计划看板',

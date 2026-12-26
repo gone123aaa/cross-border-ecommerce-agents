@@ -44,6 +44,11 @@ FROZEN_ROUTES = {
     ("post", "/api/v1/profit-recon/analyses/{analysisId}/explain"),
     ("post", "/api/v1/profit-recon/analyses/{analysisId}/confirm"),
     ("post", "/api/v1/profit-recon/analyses/{analysisId}/refresh"),
+    ("get", "/api/v1/platform/console/overview"),
+    ("post", "/api/v1/platform/control-plane/route"),
+    ("get", "/api/v1/platform/control-plane/ledger"),
+    ("get", "/api/v1/platform/users"),
+    ("put", "/api/v1/platform/control-plane/policy"),
 }
 
 _HTTP_METHODS = {"get", "post", "put", "patch", "delete"}
@@ -117,6 +122,19 @@ def test_write_request_schemas_use_camel_case_fields(api: ApiHarness) -> None:
         "forceRefresh",
     }
     assert set(research_schema["required"]) == {"query"}
+    platform_route_schema = schemas["RouteRequest"]
+    assert set(platform_route_schema["properties"]) == {
+        "module",
+        "action",
+        "amount",
+        "agent",
+        "target",
+        "autonomyLevel",
+    }
+    assert set(platform_route_schema["required"]) == {"module", "action", "amount"}
+    policy_schema = schemas["PolicyUpdateRequest"]
+    assert set(policy_schema["properties"]) == {"autoLimit", "approvalLimit", "autonomyLevel"}
+    assert set(policy_schema["required"]) == {"autoLimit", "approvalLimit", "autonomyLevel"}
     control_schema = schemas["ControlPlaneRouteRequest"]
     assert set(control_schema["properties"]) == {
         "module",
@@ -139,3 +157,5 @@ def test_supply_chain_operations_tagged(api: ApiHarness) -> None:
             assert operation.get("tags") == ["product-research"], f"{method} {path}"
         elif path.startswith("/api/v1/auth"):
             assert operation.get("tags") == ["auth"], f"{method} {path}"
+        elif path.startswith("/api/v1/platform"):
+            assert operation.get("tags") == ["平台控制台"], f"{method} {path}"

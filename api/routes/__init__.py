@@ -4,6 +4,7 @@ from fastapi import FastAPI
 
 from api.routes.auth import router as auth_router
 from api.routes.health import router as health_router
+from contexts.platform_control.interface.routes import router as platform_control_router
 from contexts.product_research.interface.routes import router as product_research_router
 from contexts.profit_recon.interface.routes import router as profit_recon_router
 from contexts.supply_chain.interface.routes import router as supply_chain_router
@@ -20,3 +21,4 @@ def register_routes(app: FastAPI) -> None:
     app.include_router(supply_chain_router)
     app.include_router(product_research_router)
     app.include_router(profit_recon_router)
+    app.include_router(platform_control_router)

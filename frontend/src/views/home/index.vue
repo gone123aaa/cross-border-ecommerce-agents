@@ -21,7 +21,7 @@
           <span class="hero-eyebrow">首页 · 智能辅助工作台</span>
           <h1>欢迎回来，{{ store.displayName || store.username || '用户' }}</h1>
           <p>
-            跨境电商 Agent 平台：覆盖选品调研与供应链计划，辅助你完成从市场洞察、补货决策到采购执行的全链路闭环。
+            寰策 CrossMind：覆盖选品调研与供应链计划，辅助你完成从市场洞察、补货决策到采购执行的全链路闭环。
           </p>
           <div class="hero-meta">
             <el-tag type="primary" effect="dark" round>{{ store.roleLabel || store.role || '未知角色' }}</el-tag>

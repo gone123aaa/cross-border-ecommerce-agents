@@ -11,7 +11,7 @@ const ROUTE_RECORDS = {
   ProductResearch: { meta: { permission: 'read', roles: BUSINESS_ROLES } },
   ProductResearchHistory: { meta: { permission: 'read', roles: BUSINESS_ROLES } },
   ProductResearchRunDetail: { meta: { permission: 'read', roles: BUSINESS_ROLES } },
-  ControlPanel: { meta: { permission: 'read', roles: BUSINESS_ROLES } },
+  PlatformConsole: { meta: { roles: ['planner'] } },
   Dashboard: { meta: { permission: 'read', roles: BUSINESS_ROLES } },
   Decision: { meta: { permission: 'read', roles: BUSINESS_ROLES } },
   Drafts: { meta: { permission: 'read', roles: BUSINESS_ROLES } },
@@ -77,16 +77,24 @@ test('NAV_MODULES 固定六个一级模块并保持需求顺序', () => {
     ['调研发起', '历史记录', '结果详情']
   )
   assert.deepEqual(
+    NAV_MODULES[0].items.map((item) => item.routeName),
+    ['Home', 'PlatformConsole']
+  )
+  assert.deepEqual(
+    NAV_MODULES[0].items.map((item) => item.path),
+    ['/home', '/console']
+  )
+  assert.deepEqual(
     NAV_MODULES[2].items.map((item) => item.routeName),
-    ['ControlPanel', 'Dashboard', 'Decision', 'Drafts', 'Approvals', 'Orders', 'Runs']
+    ['Dashboard', 'Decision', 'Drafts', 'Approvals', 'Orders', 'Runs']
   )
   assert.deepEqual(
     NAV_MODULES[2].items.map((item) => item.path),
-    ['/control-panel', '/dashboard', '/decision', '/drafts', '/approvals', '/orders', '/runs']
+    ['/dashboard', '/decision', '/drafts', '/approvals', '/orders', '/runs']
   )
 })
 
-test('buildMenuModules 按角色与路由权限构建四个启用模块和两个规划中模块', () => {
+test('buildMenuModules 按角色与路由权限构建启用模块：控制台仅 planner 可见', () => {
   for (const role of ['planner', 'buyer', 'viewer']) {
     const menu = buildMenuModules(NAV_MODULES, role, resolveRoute)
     assert.deepEqual(
@@ -95,7 +103,7 @@ test('buildMenuModules 按角色与路由权限构建四个启用模块和两个
     )
     assert.deepEqual(
       menu.slice(0, 4).map((mod) => mod.items.length),
-      [1, 3, 7, 1]
+      role === 'planner' ? [2, 3, 6, 1] : [1, 3, 6, 1]
     )
     for (const mod of menu.slice(0, 3)) {
       assert.equal(mod.planning, false)
@@ -107,7 +115,7 @@ test('buildMenuModules 按角色与路由权限构建四个启用模块和两个
     }
     assert.deepEqual(
       menu[0].items.map((item) => item.index),
-      ['/home']
+      role === 'planner' ? ['/home', '/console'] : ['/home']
     )
     assert.deepEqual(
       menu[1].items.map((item) => item.index),
@@ -115,7 +123,7 @@ test('buildMenuModules 按角色与路由权限构建四个启用模块和两个
     )
     assert.deepEqual(
       menu[2].items.map((item) => item.index),
-      ['/control-panel', '/dashboard', '/decision', '/drafts', '/approvals', '/orders', '/runs']
+      ['/dashboard', '/decision', '/drafts', '/approvals', '/orders', '/runs']
     )
     assert.deepEqual(menu[3].items.map((item) => item.index), ['/profit-recon'])
     assert.deepEqual(menu[1].items[2].activePrefixes, ['/product-research/runs/'])

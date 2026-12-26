@@ -76,15 +76,15 @@ test('PORTAL_HIGHLIGHTS 提供三项冻结亮点且 key 唯一', () => {
   assert.ok(Object.isFrozen(PORTAL_HIGHLIGHTS))
 })
 
-test('PORTAL_HERO_SLIDES 提供三段视频与对应封面，首段为港口航拍', () => {
+test('PORTAL_HERO_SLIDES 提供三段实拍视频与对应封面，首段为港口黄昏航拍', () => {
   assert.ok(Object.isFrozen(PORTAL_HERO_SLIDES))
   assert.equal(PORTAL_HERO_SLIDES.length, 3)
   assert.equal(new Set(PORTAL_HERO_SLIDES.map((item) => item.key)).size, 3)
-  assert.equal(PORTAL_HERO_SLIDES[0].video, '/media/home/home-video-port-aerial.mp4')
+  assert.equal(PORTAL_HERO_SLIDES[0].video, '/media/portal/hero-port-dusk.mp4')
   for (const slide of PORTAL_HERO_SLIDES) {
     assert.ok(Object.isFrozen(slide))
-    assert.ok(slide.video.startsWith('/media/'), slide.key)
-    assert.ok(slide.poster.startsWith('/media/'), slide.key)
+    assert.ok(slide.video.startsWith('/media/portal/'), slide.key)
+    assert.ok(slide.poster.startsWith('/media/portal/'), slide.key)
     assert.ok(slide.name.trim().length > 0)
   }
 })

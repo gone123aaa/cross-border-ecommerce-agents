@@ -2,8 +2,8 @@
   <div class="app-layout">
     <aside class="app-sidebar">
       <div class="sidebar-brand">
-        <img class="brand-mark" src="/favicon.svg" alt="" aria-hidden="true" />
-        <span class="brand-text">跨境电商 Agent</span>
+        <img class="brand-mark" src="/favicon.svg?v=2" alt="" aria-hidden="true" />
+        <span class="brand-text">寰策</span>
       </div>
       <el-menu
         :default-active="activeMenu"
@@ -28,13 +28,13 @@
           </el-menu-item>
         </el-sub-menu>
       </el-menu>
-      <div class="sidebar-foot">智能辅助 Agent 平台</div>
+      <div class="sidebar-foot">跨境智能体平台</div>
     </aside>
 
     <div class="app-main">
       <header class="app-topbar">
         <div class="topbar-title">
-          <span class="topbar-eyebrow">跨境电商 · 智能辅助平台</span>
+          <span class="topbar-eyebrow">寰策 CrossMind · 跨境智能体平台</span>
           <strong>{{ route.meta?.title || '首页' }}</strong>
         </div>
         <div class="topbar-account">

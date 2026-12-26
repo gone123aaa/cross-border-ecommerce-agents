@@ -34,7 +34,12 @@ forbidden_modules = ["contexts", "api"]
 name = "四层依赖方向"
 type = "layers"
 layers = ["interface", "application | infrastructure", "domain"]
-containers = ["contexts.supply_chain", "contexts.product_research", "contexts.profit_recon"]
+containers = [
+    "contexts.supply_chain",
+    "contexts.product_research",
+    "contexts.profit_recon",
+    "contexts.platform_control",
+]
 
 [[tool.importlinter.contracts]]
 name = "api 不直接依赖 infrastructure 与 domain"
@@ -47,5 +52,7 @@ forbidden_modules = [
     "contexts.product_research.domain",
     "contexts.profit_recon.infrastructure",
     "contexts.profit_recon.domain",
+    "contexts.platform_control.infrastructure",
+    "contexts.platform_control.domain",
 ]
 allow_indirect_imports = true

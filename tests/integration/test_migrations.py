@@ -28,6 +28,9 @@ EXPECTED_TABLES = {
     "research_runs",
     "research_results",
     "profit_analyses",
+    "platform_modules",
+    "platform_policy_versions",
+    "platform_action_ledger",
 }
 
 
@@ -222,7 +225,7 @@ def test_profit_migration_preserves_existing_tables_and_supports_snapshot_versio
         } == {("analysis_type", "business_date"), ("created_by",)}
         with engine.connect() as conn:
             assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-                "0003_profit_recon"
+                "0004_platform_control"
             )
             assert conn.execute(text("SELECT is_active FROM policy_versions")).scalar_one() == 0
 
@@ -267,9 +270,16 @@ def test_profit_migration_preserves_existing_tables_and_supports_snapshot_versio
             assert refresh.result_json == '{"profit":"90.00"}'
 
         command.downgrade(cfg, "0002_research_tables")
-        assert set(inspect(engine).get_table_names()) == EXPECTED_TABLES - {"profit_analyses"} | {
-            "alembic_version"
-        }
+        assert set(inspect(engine).get_table_names()) == (
+            EXPECTED_TABLES
+            - {
+                "profit_analyses",
+                "platform_modules",
+                "platform_policy_versions",
+                "platform_action_ledger",
+            }
+            | {"alembic_version"}
+        )
         with engine.connect() as conn:
             assert conn.execute(text("SELECT is_active FROM policy_versions")).scalar_one() == 0
     finally:

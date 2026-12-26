@@ -11,7 +11,7 @@ import { BUSINESS_ROLES, PERMISSIONS, PROFIT_ROLES, canAccessRoute } from '@/uti
 
 NProgress.configure({ showSpinner: false })
 
-const APP_TITLE = '跨境电商 Agent 平台'
+const APP_TITLE = '寰策 CrossMind'
 
 const routes = [
   {
@@ -73,15 +73,18 @@ const routes = [
         }
       },
       {
-        path: '/control-panel',
-        name: 'ControlPanel',
-        component: () => import('@/views/control-panel/index.vue'),
+        path: '/console',
+        name: 'PlatformConsole',
+        component: () => import('@/views/console/index.vue'),
         meta: {
-          title: '控制面板',
+          title: '平台控制台',
           requiresAuth: true,
-          permission: PERMISSIONS.READ,
-          roles: BUSINESS_ROLES
+          roles: ['planner']
         }
+      },
+      {
+        path: '/control-panel',
+        redirect: '/console'
       },
       {
         path: '/dashboard',
