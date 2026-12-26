@@ -192,6 +192,7 @@ class ProfitReconService:
         fx_by_order = {
             order.record_id: self._erp.fetch_order_fx(order.record_id, order.order_sn)
             for order in orders
+            if order.economics is not None
         }
         return orders_by_sku, orders, fx_by_order
 

@@ -264,3 +264,24 @@ def test_real_bridge_subtracts_refund_once_and_keeps_deduction_line() -> None:
     assert lines["refund"].amount == Decimal("5.00")
     assert lines["refund"].status is DeductionStatus.DEDUCTED
     assert "不重复" in lines["refund"].reason
+
+
+def test_real_bridge_allows_negative_settlement_from_full_refund_fee() -> None:
+    """真实数据恒等式结算额可为负：gross - fee - refund 可为负，不应阻断整批利润桥。"""
+    full_refund = SalesOrder(
+        "o2",
+        "SO-2",
+        "USD",
+        date(2026, 1, 5),
+        OrderEconomics(4998, 29, 4998, -29, 0),
+    )
+    result = calculate_sku_profit([full_refund], {"o2": FX})
+    assert result.order_amount == Decimal("49.98")
+    assert result.net_sales == Decimal("0")
+    assert result.contribution_profit == Decimal("-0.29")
+    assert result.contribution_rate is None
+    assert result.settlement == Decimal("-0.29")
+    assert "nonpositive_net_sales" in {issue.code for issue in result.issues}
+    negative_gross = replace(ORDER, economics=OrderEconomics(-1, 0, 0, 0, 0))
+    with pytest.raises(ProfitDomainError):
+        calculate_sku_profit([negative_gross], {"o1": FX})

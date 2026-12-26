@@ -185,13 +185,19 @@ def calculate_sku_profit(
                 ProfitIssue("missing_economics", "缺少经济明细，停止完整口径计算", order.record_id)
             )
             continue
-        values = (econ.gross_minor, econ.fee_minor, econ.refund_minor, econ.settlement_minor)
-        if any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in values) or (
-            econ.cogs_cny_minor is not None
-            and (
-                isinstance(econ.cogs_cny_minor, bool)
-                or not isinstance(econ.cogs_cny_minor, int)
-                or econ.cogs_cny_minor < 0
+        values = (econ.gross_minor, econ.fee_minor, econ.refund_minor)
+        # 结算额允许为负（ERP 恒等式 settlement = gross - fee - refund，全额退款加费用时可为负）。
+        if (
+            any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in values)
+            or isinstance(econ.settlement_minor, bool)
+            or not isinstance(econ.settlement_minor, int)
+            or (
+                econ.cogs_cny_minor is not None
+                and (
+                    isinstance(econ.cogs_cny_minor, bool)
+                    or not isinstance(econ.cogs_cny_minor, int)
+                    or econ.cogs_cny_minor < 0
+                )
             )
         ):
             raise ProfitDomainError(f"invalid economics for {order.record_id}")

@@ -323,3 +323,24 @@ def test_sensitivity_invalid_adjustments_rejected_before_fetch(env) -> None:
         session2.close()
     finally:
         session.close()
+
+
+def test_bridge_skips_fx_lookup_for_orders_missing_economics(env) -> None:
+    """缺经济明细的订单不查询历史汇率，保留缺失问题，避免无效调用。"""
+    _engine, factory, settings = env
+    missing = SalesOrder("m1", "SO-M1", "USD", date(2026, 1, 5), None, sku="SKU-A")
+    erp = FakeProfitErpAdapter(
+        orders=[missing, ORDER_A],
+        fx_by_order={"501": FX},
+    )
+    service, session = _service(factory, settings, erp, id_factory=lambda: "p1-skip-fx")
+    try:
+        record = service.run_profit_bridge(
+            skus=["SKU-A"], start=START, end=END, actor="finance"
+        )
+        fx_calls = [call for call in erp.calls if call[0] == "fetch_order_fx"]
+        assert fx_calls == [("fetch_order_fx", ("501", "SO-1"), {})]
+        assert "missing_economics" in {issue["code"] for issue in record.result["issues"]}
+        assert "m1" in record.result["reportPenetration"]["missingEconomicsRecordIds"]
+    finally:
+        session.close()
