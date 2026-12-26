@@ -37,6 +37,7 @@ from contexts.profit_recon.domain.models import (
     AnalysisPage,
     AnalysisRecord,
     AnalysisType,
+    HistoricalFx,
     ProfitBridgeResult,
     ReconciliationResult,
     ReconciliationStatus,
@@ -166,10 +167,25 @@ class ProfitReconService:
             )
         )
 
+    @staticmethod
+    def _economics_fx(order: SalesOrder) -> HistoricalFx | None:
+        """从订单 economics 读取有效保存汇率；缺失或非正返回 None。"""
+        econ = order.economics
+        rate = econ.fx_cny_per_usd if econ is not None else None
+        if not isinstance(rate, Decimal) or not rate.is_finite() or rate <= 0:
+            return None
+        return HistoricalFx(
+            rate=rate,
+            fx_date=order.order_date,
+            source="sales-orders.economics",
+            base_currency="USD",
+            quote_currency="CNY",
+        )
+
     def _fetch_bridge_sources(
         self, skus: list[str], start: date, end: date
     ) -> tuple[list[tuple[str, list[SalesOrder]]], list[SalesOrder], dict[str, Any]]:
-        """按 SKU 分别取订单并合并去重，再按唯一订单读取历史汇率。"""
+        """按 SKU 取订单并去重；优先用 economics.fx_cny_per_usd，缺失时才查历史汇率。"""
         orders_by_sku: list[tuple[str, list[SalesOrder]]] = []
         unique: dict[str, SalesOrder] = {}
         for sku in skus:
@@ -189,11 +205,14 @@ class ProfitReconService:
                 f"订单数 {len(orders)} 超过单次上限 {self._settings.profit_max_orders}，"
                 "请缩小日期范围或按 SKU 分批"
             )
-        fx_by_order = {
-            order.record_id: self._erp.fetch_order_fx(order.record_id, order.order_sn)
-            for order in orders
-            if order.economics is not None
-        }
+        fx_by_order: dict[str, HistoricalFx | None] = {}
+        for order in orders:
+            if order.economics is None:
+                continue
+            fx = self._economics_fx(order)
+            if fx is None:
+                fx = self._erp.fetch_order_fx(order.record_id, order.order_sn)
+            fx_by_order[order.record_id] = fx
         return orders_by_sku, orders, fx_by_order
 
     def _compute_bridge(

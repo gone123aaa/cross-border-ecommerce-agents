@@ -112,13 +112,18 @@ class ClassroomProfitInput:
 
 @dataclass(frozen=True)
 class OrderEconomics:
-    """真实订单的直接经济快照，折扣已包含在毛额中。"""
+    """真实订单的直接经济快照，折扣已包含在毛额中。
+
+    fx_cny_per_usd 为订单保存的汇率（1 USD = rate CNY）；有效时优先使用，
+    不再逐单查询 exchange-rates/history，无效或缺失时由应用层回退历史汇率查询。
+    """
 
     gross_minor: int
     fee_minor: int
     refund_minor: int
     settlement_minor: int
     cogs_cny_minor: int | None
+    fx_cny_per_usd: Decimal | None = None
 
 
 @dataclass(frozen=True)

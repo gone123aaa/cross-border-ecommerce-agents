@@ -162,6 +162,7 @@ def test_fetch_sales_orders_maps_economics_and_uses_filters() -> None:
     assert all(c.url.params["view"] == "full" for c in business)
     assert [o.record_id for o in orders] == ["501", "502"]
     assert orders[0].economics.gross_minor == 2056 and orders[0].economics.cogs_cny_minor == 7000
+    assert orders[0].economics.fx_cny_per_usd == Decimal("7")
     assert orders[1].economics is None
 
 

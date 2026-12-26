@@ -84,8 +84,8 @@ class Settings(BaseSettings):
     profit_reconciliation_max_days: int = Field(default=92, gt=0)
     profit_max_skus: int = Field(default=20, gt=0)
     profit_max_orders: int = Field(default=5000, gt=0)
-    # 利润 ERP 每页条数：真实 sales-orders 接口对较大 limit 返回 503，按探测结果默认 2。
-    profit_page_size: int = Field(default=2, ge=1, le=100)
+    # 利润 ERP 每页条数：真实 sales-orders 接口探测 limit=10 可用（更大 limit 曾 503），默认 10。
+    profit_page_size: int = Field(default=10, ge=1, le=100)
 
     @model_validator(mode="after")
     def validate_profit_date_limits(self) -> Self:

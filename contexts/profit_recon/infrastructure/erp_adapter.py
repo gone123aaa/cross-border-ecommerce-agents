@@ -101,12 +101,14 @@ def _map_economics(raw: Any) -> OrderEconomics | None:
         return None
     cogs_raw = raw.get("cogs_cny_cents")
     cogs = None if cogs_raw is None else _to_minor(cogs_raw)
+    fx_rate = _to_decimal(raw.get("fx_cny_per_usd"))
     return OrderEconomics(
         gross_minor=int(gross),  # type: ignore[arg-type]
         fee_minor=int(fee),  # type: ignore[arg-type]
         refund_minor=int(refund),  # type: ignore[arg-type]
         settlement_minor=int(settlement),  # type: ignore[arg-type]
         cogs_cny_minor=cogs,
+        fx_cny_per_usd=fx_rate,
     )
 
 

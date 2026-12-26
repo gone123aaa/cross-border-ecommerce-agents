@@ -289,3 +289,83 @@ def test_list_analyses_filters_and_returns_page(env) -> None:
             service.list_analyses(analysis_type="unknown")
     finally:
         session.close()
+
+
+def test_profit_bridge_prefers_economics_fx_and_skips_history_queries(env) -> None:
+    """economics.fx_cny_per_usd 有效时直接使用，不再逐单调用历史汇率接口。"""
+    _engine, factory, settings = env
+    order = SalesOrder(
+        "501",
+        "SO-1",
+        "USD",
+        date(2026, 1, 5),
+        OrderEconomics(2056, 308, 0, 1748, 7000, Decimal("7")),
+    )
+    erp = FakeProfitErpAdapter(orders=[order], fx_by_order={})
+    service, session = _service(factory, settings, erp)
+    try:
+        record = service.run_profit_bridge(
+            skus=["SKU-A"], start=START, end=END, actor="finance"
+        )
+        assert record.result["netSales"] == "20.56"
+        assert record.result["contributionProfit"] == "7.48"
+        call_names = [call[0] for call in erp.calls]
+        assert "fetch_order_fx" not in call_names
+        evidence = record.result["fxEvidence"]
+        assert evidence == [
+            {
+                "recordId": "501",
+                "rate": "7",
+                "fxDate": "2026-01-05",
+                "source": "sales-orders.economics",
+                "baseCurrency": "USD",
+                "quoteCurrency": "CNY",
+            }
+        ]
+    finally:
+        session.close()
+
+
+def test_profit_bridge_falls_back_to_history_when_economics_fx_missing_or_invalid(env) -> None:
+    """economics 无有效汇率（缺失/非正）时回退逐单历史汇率查询。"""
+    _engine, factory, settings = env
+    for bad_fx in (None, Decimal("0"), Decimal("-1")):
+        order = SalesOrder(
+            "501",
+            "SO-1",
+            "USD",
+            date(2026, 1, 5),
+            OrderEconomics(2056, 308, 0, 1748, 7000, bad_fx),
+        )
+        erp = FakeProfitErpAdapter(orders=[order], fx_by_order={"501": FX})
+        service, session = _service(factory, settings, erp)
+        try:
+            record = service.run_profit_bridge(
+                skus=["SKU-A"], start=START, end=END, actor="finance"
+            )
+            assert record.result["contributionProfit"] == "7.48"
+            assert "fetch_order_fx" in [call[0] for call in erp.calls]
+            assert record.result["fxEvidence"][0]["source"] == "order_economics"
+        finally:
+            session.close()
+
+
+def test_sensitivity_uses_economics_fx_without_history_queries(env) -> None:
+    _engine, factory, settings = env
+    order = SalesOrder(
+        "501",
+        "SO-1",
+        "USD",
+        date(2026, 1, 5),
+        OrderEconomics(2056, 308, 0, 1748, 7000, Decimal("7")),
+    )
+    erp = FakeProfitErpAdapter(orders=[order], fx_by_order={})
+    service, session = _service(factory, settings, erp)
+    try:
+        record = service.run_sensitivity(
+            skus=["SKU-A"], start=START, end=END, actor="finance", adjustments=None
+        )
+        assert record.result["baseline"]["contributionProfit"] == "7.48"
+        assert "fetch_order_fx" not in [call[0] for call in erp.calls]
+    finally:
+        session.close()

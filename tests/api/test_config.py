@@ -235,7 +235,7 @@ _PROFIT_DEFAULTS = {
     "profit_reconciliation_max_days": 92,
     "profit_max_skus": 20,
     "profit_max_orders": 5000,
-    "profit_page_size": 2,
+    "profit_page_size": 10,
 }
 
 
@@ -246,7 +246,7 @@ def test_profit_query_settings_defaults(monkeypatch) -> None:
     cfg = Settings(_env_file=None, jwt_secret="unit-test-jwt-secret")
 
     assert cfg.model_dump(include=set(_PROFIT_DEFAULTS)) == _PROFIT_DEFAULTS
-    assert cfg.profit_max_pages == 2500
+    assert cfg.profit_max_pages == 500
 
 
 def test_profit_query_settings_can_be_overridden(monkeypatch) -> None:
