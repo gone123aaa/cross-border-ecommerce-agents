@@ -33,13 +33,13 @@ class FallbackAmazonAdapter:
             return result
         return self._secondary.search_products(keyword, marketplace, limit)  # type: ignore[attr-defined]
 
-    def get_product_detail(
+    def fetch_product_detail(
         self, asin: str, marketplace: Marketplace = DEFAULT_MARKETPLACE
     ) -> AmazonProductDetail:
-        result = self._primary.get_product_detail(asin, marketplace)  # type: ignore[attr-defined]
+        result = self._primary.fetch_product_detail(asin, marketplace)  # type: ignore[attr-defined]
         if result.available and result.title:
             return result
-        return self._secondary.get_product_detail(asin, marketplace)  # type: ignore[attr-defined]
+        return self._secondary.fetch_product_detail(asin, marketplace)  # type: ignore[attr-defined]
 
 
 class FallbackCategoryAdapter:

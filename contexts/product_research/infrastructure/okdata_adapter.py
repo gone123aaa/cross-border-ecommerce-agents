@@ -341,7 +341,7 @@ class OkDataResearchAdapter:
             available=True,
         )
 
-    def get_product_detail(
+    def fetch_product_detail(
         self, asin: str, marketplace: Marketplace = DEFAULT_MARKETPLACE
     ) -> AmazonProductDetail:
         """通过 amazon.products.get 获取 Amazon 商品详情。"""

@@ -15,6 +15,13 @@ from contexts.product_research.domain.models import (
     Marketplace,
     SupplierPlatform,
 )
+from contexts.product_research.domain.ports import (
+    AmazonProductPort,
+    CategoryPort,
+    KeywordPort,
+    ReviewPort,
+    SupplierPort,
+)
 from contexts.product_research.infrastructure.fallback_adapters import (
     FallbackAmazonAdapter,
 )
@@ -153,7 +160,7 @@ def test_amazon_search_and_detail_mapping_and_fallback():
     assert requests[0].url.params["country"] == "US"
     assert requests[0].url.params["view"] == "compact"
 
-    detail = adapter.get_product_detail("B0ABC12345", Marketplace.UK)
+    detail = adapter.fetch_product_detail("B0ABC12345", Marketplace.UK)
     assert detail.available is True and detail.bsr == 123
     assert detail.bullet_count == 2 and detail.has_video is True and detail.has_a_plus is True
     assert requests[1].url.params["country"] == "GB"
@@ -395,3 +402,12 @@ def test_fallback_wrappers_use_primary_when_available_else_secondary():
     secondary2 = Secondary()
     FallbackAmazonAdapter(primary2, secondary2).search_products("x")
     assert primary2.calls == 1 and secondary2.calls == 0
+
+
+def test_okdata_and_fallback_adapters_satisfy_ports():
+    """适配器与回退包装器必须满足端口方法名（防止方法名漂移导致按条降级）。"""
+    adapter, _ = _make_adapter(lambda _r: httpx.Response(200, json=_page([])))
+    for port in (AmazonProductPort, CategoryPort, ReviewPort, KeywordPort, SupplierPort):
+        assert isinstance(adapter, port), port.__name__
+    wrapper = FallbackAmazonAdapter(adapter, adapter)
+    assert isinstance(wrapper, AmazonProductPort)
