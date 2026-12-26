@@ -4,7 +4,7 @@
       <div>
         <h1>平台控制台</h1>
         <p>
-          平台级全局控制：查看各模块注册状态与生效策略，对所有已注册模块执行路由判定并写入平台动作账本，
+          平台级全局控制：查看系统状态与生效策略，对已注册模块执行路由判定并写入平台动作账本，
           仅平台管理员（planner）可访问。
         </p>
       </div>
@@ -77,34 +77,6 @@
               <el-empty v-else description="暂无动作记录" :image-size="60" />
             </el-card>
           </section>
-
-          <el-card shadow="never" class="module-card">
-            <template #header>
-              <div class="card-header">
-                <strong>模块注册与策略</strong>
-                <span class="muted">后续模块上线后在此登记并自动接入控制台</span>
-              </div>
-            </template>
-            <el-table v-loading="loading" :data="overviewSummary.moduleRows" size="small" stripe>
-              <el-table-column prop="name" label="模块" min-width="140" />
-              <el-table-column label="状态" min-width="90">
-                <template #default="{ row }">
-                  <el-tag
-                    :type="row.statusTagType"
-                    effect="light"
-                    size="small"
-                    disable-transitions
-                  >
-                    {{ row.statusLabel }}
-                  </el-tag>
-                </template>
-              </el-table-column>
-              <el-table-column prop="description" label="说明" min-width="220" />
-              <el-table-column prop="policyVersion" label="生效策略" min-width="90" />
-              <el-table-column prop="autonomyLabel" label="自治档" min-width="90" />
-              <el-table-column prop="actionSummary" label="受控动作" min-width="130" />
-            </el-table>
-          </el-card>
         </template>
       </el-tab-pane>
 
@@ -276,25 +248,21 @@
             @submit.prevent="handleSavePolicy"
           >
             <div class="policy-grid">
-              <el-form-item
-                label="自动执行上限（CNY，金额低于此值为低风险）"
-                :error="policyErrors.autoLimit"
-              >
+              <el-form-item label="自动执行上限（CNY）" :error="policyErrors.autoLimit">
                 <el-input
                   v-model="policyForm.autoLimit"
                   aria-label="自动执行上限"
                   placeholder="例如 10000"
                 />
+                <p class="field-hint">金额低于此值为低风险</p>
               </el-form-item>
-              <el-form-item
-                label="多级审批上限（CNY，超过此值为高风险）"
-                :error="policyErrors.approvalLimit"
-              >
+              <el-form-item label="多级审批上限（CNY）" :error="policyErrors.approvalLimit">
                 <el-input
                   v-model="policyForm.approvalLimit"
                   aria-label="多级审批上限"
                   placeholder="例如 500000"
                 />
+                <p class="field-hint">超过此值为高风险</p>
               </el-form-item>
               <el-form-item label="默认自治档" :error="policyErrors.autonomyLevel">
                 <el-select
@@ -897,9 +865,6 @@ onMounted(async () => {
   justify-content: space-between;
   font-size: 13px;
 }
-.module-card {
-  width: 100%;
-}
 .form-row {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -909,6 +874,12 @@ onMounted(async () => {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
+}
+.field-hint {
+  margin: 6px 0 0;
+  color: #8a94a3;
+  font-size: 12px;
+  line-height: 1.5;
 }
 .form-actions {
   display: flex;

@@ -503,10 +503,10 @@ export function buildLedgerRows(items, modules) {
 }
 
 /**
- * 汇总平台总览：模块状态卡、系统开关与账本统计。
+ * 汇总平台总览：系统开关与账本统计。
  *
  * @param {Record<string, unknown>|null|undefined} overview 总览响应。
- * @returns {{ stats: Array<Record<string, string>>, flags: Array<Record<string, string>>, moduleRows: Array<Record<string, unknown>> }} 汇总结果。
+ * @returns {{ stats: Array<Record<string, string>>, flags: Array<Record<string, string>> }} 汇总结果。
  */
 export function buildOverviewSummary(overview) {
   const source = overview && typeof overview === 'object' && !Array.isArray(overview) ? overview : {}
@@ -514,7 +514,6 @@ export function buildOverviewSummary(overview) {
     source.ledgerStats && typeof source.ledgerStats === 'object' ? source.ledgerStats : {}
   const flagsSource =
     source.systemFlags && typeof source.systemFlags === 'object' ? source.systemFlags : {}
-  const modules = normalizeModules(source.modules)
   return {
     stats: [
       { key: 'total', label: '账本总记录', value: formatInteger(statsSource.total) },
@@ -534,29 +533,6 @@ export function buildOverviewSummary(overview) {
         valueLabel: flagsSource.llmConfigured === true ? '已配置' : '未配置',
         tagType: flagsSource.llmConfigured === true ? 'success' : 'info'
       }
-    ],
-    moduleRows: modules.map((module) => {
-      const policy = module.policy && typeof module.policy === 'object' ? module.policy : null
-      const actionCount = Array.isArray(module.actions) ? module.actions.length : 0
-      return {
-        key: module.key,
-        name: formatText(module.name, module.key),
-        description: formatText(module.description, ''),
-        status: typeof module.status === 'string' ? module.status : '',
-        statusLabel: labelOf(PLATFORM_MODULE_STATUS_LABELS, module.status, EMPTY_TEXT),
-        statusTagType: tagTypeOf(PLATFORM_MODULE_STATUS_TAG_TYPES, module.status),
-        policyVersion: policy ? formatText(policy.version) : EMPTY_TEXT,
-        autonomyLabel: policy
-          ? labelOf(AUTONOMY_LEVEL_LABELS, policy.autonomyLevel, EMPTY_TEXT)
-          : EMPTY_TEXT,
-        actionCount: formatInteger(actionCount),
-        actionSummary:
-          actionCount > 0
-            ? `${actionCount} 个受控动作`
-            : module.status === 'online'
-              ? '暂无受控写操作'
-              : EMPTY_TEXT
-      }
-    })
+    ]
   }
 }

@@ -232,8 +232,8 @@ def test_intent_invalid_json_degrades_to_qna() -> None:
     assert "意图识别" in result.message
 
 
-def test_qna_answers_directly_with_detected_language() -> None:
-    """qna 意图直接调用通用问答，回复语言跟随用户输入语言。"""
+def test_qna_answers_directly_with_default_chinese_language() -> None:
+    """qna 意图直接调用通用问答，未指定语言时默认中文。"""
     llm = FakeLLMAdapter([_intent_json("qna", "如何选品"), "  回答正文  "])
     orchestrator, _, _ = _orchestrator(llm)
 

@@ -165,6 +165,28 @@ class IdempotencyConflictError(DomainError):
         super().__init__(f"idempotency conflict: {key}")
 
 
+class DataSourceError(RuntimeError):
+    """下游数据源（如 ERP）读取或响应异常；批量场景可按数据项隔离。"""
+
+
+@dataclass(frozen=True)
+class ReplenishmentReferenceItem:
+    """ERP 补货参考清单中的待补货 SKU 条目（建议补货量必须为正）。"""
+
+    sku: str
+    suggested_qty: Decimal
+    daily_sales: Decimal | None = None
+    urgency: str = ""
+    status_text: str = ""
+    suggested_purchase_date: date | None = None
+
+    def __post_init__(self) -> None:
+        if not self.sku.strip():
+            raise ValueError("sku is required")
+        if self.suggested_qty <= 0:
+            raise ValueError("suggested_qty must be positive")
+
+
 @dataclass(frozen=True)
 class InventorySnapshot:
     """库存快照：净缺口只使用可售的 on_hand_available 与 fba_available。"""

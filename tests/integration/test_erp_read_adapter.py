@@ -410,6 +410,56 @@ def test_rule_missing_product_raises():
         adapter.get_rule("TEE-RD-S")
 
 
+def test_list_replenishment_items_filters_positive_dedups_and_honors_limit():
+    """补货参考清单：仅取 suggested_qty > 0 的条目，解析销量/紧急度/状态并去重、limit 截断。"""
+    rows = [
+        {
+            "sku": "SKU-A",
+            "suggested_qty": 5,
+            "daily_sales": "2.5",
+            "urgency": "高",
+            "status_text": "待处理",
+            "suggested_purchase_date": "2026-01-31",
+        },
+        {"sku": "SKU-ZERO", "suggested_qty": 0, "status_text": "待处理"},
+        {"sku": "SKU-STR", "suggested_qty": "3", "status_text": "待处理"},
+        {"sku": "  ", "suggested_qty": 2, "status_text": "待处理"},
+        {"sku": "SKU-A", "suggested_qty": 4, "status_text": "待处理"},
+        {"sku": "SKU-BAD", "suggested_qty": "abc", "status_text": "待处理"},
+        {"sku": "SKU-C", "suggested_qty": 1, "daily_sales": "bad", "status_text": "待处理"},
+    ]
+    routes = {"/api/v1/replenishment": _paginated(rows)}
+    handler, calls, _token_calls = _make_server(routes)
+    adapter = _adapter(handler, page_size=2)
+
+    items = adapter.list_replenishment_items()
+    assert [item.sku for item in items] == ["SKU-A", "SKU-STR", "SKU-C"]
+    assert items[0].suggested_qty == Decimal("5")
+    assert items[0].daily_sales == Decimal("2.5")
+    assert items[0].urgency == "高"
+    assert items[0].status_text == "待处理"
+    assert items[0].suggested_purchase_date == date(2026, 1, 31)
+    assert items[1].daily_sales is None
+    assert items[1].suggested_purchase_date is None
+    assert items[2].daily_sales is None
+    replenishment_calls = [
+        call for call in calls if call["path"] == "/api/v1/replenishment"
+    ]
+    assert len(replenishment_calls) == 4
+    assert all("sku" not in call["params"] for call in replenishment_calls)
+
+    handler2, calls2, _token_calls2 = _make_server(routes)
+    adapter2 = _adapter(handler2, page_size=2)
+    assert [item.sku for item in adapter2.list_replenishment_items(limit=2)] == [
+        "SKU-A",
+        "SKU-STR",
+    ]
+    replenishment_calls2 = [
+        call for call in calls2 if call["path"] == "/api/v1/replenishment"
+    ]
+    assert len(replenishment_calls2) == 2
+
+
 def test_suppliers_selects_latest_enabled_quote_and_compliance():
     """报价取每个供应商最新 enabled 版本；供应商停用标记为非 ok 合规状态。"""
     quotes = [

@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from contexts.supply_chain.application.services import SupplyChainService
 from contexts.supply_chain.domain.models import (
+    DataSourceError,
     IdempotencyConflictError,
     IllegalTransitionError,
     Permission,
@@ -22,7 +23,7 @@ from contexts.supply_chain.domain.models import (
     StopConditionError,
 )
 from contexts.supply_chain.domain.rules import check_permission
-from contexts.supply_chain.infrastructure.erp_read_adapter import ErpError, ErpReadAdapter
+from contexts.supply_chain.infrastructure.erp_read_adapter import ErpReadAdapter
 from contexts.supply_chain.infrastructure.erp_write_adapter import ErpWriteAdapter
 from contexts.supply_chain.infrastructure.fake_erp_write import FakeErpWriteAdapter
 from contexts.supply_chain.infrastructure.repositories import (
@@ -137,6 +138,7 @@ class SupplyChainContainer:
             in_transit=master,  # type: ignore[arg-type]
             rule=master,  # type: ignore[arg-type]
             supplier=master,  # type: ignore[arg-type]
+            replenishment_source=master,  # type: ignore[arg-type]
             erp=erp,  # type: ignore[arg-type]
             drafts=SqlDraftRepository(session),
             purchase_orders=SqlPurchaseOrderRepository(session),
@@ -275,5 +277,5 @@ def translate_domain_errors() -> Iterator[None]:
         raise ConflictError(str(exc)) from exc
     except ValueError as exc:
         raise BadRequestError(str(exc)) from exc
-    except ErpError as exc:
+    except DataSourceError as exc:
         raise InternalError("外部 ERP 服务异常") from exc

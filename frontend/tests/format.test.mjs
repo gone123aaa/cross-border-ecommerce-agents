@@ -8,7 +8,8 @@ import {
   formatDateTime,
   formatInteger,
   formatNumber,
-  formatText
+  formatText,
+  todayDateString
 } from '../src/utils/format.js'
 
 test('formatText 空值回退占位符，字符串去除首尾空白，数字零保留', () => {
@@ -82,4 +83,10 @@ test('formatDate 日期原样展示，日期时间换算北京时间取日期', 
   assert.equal(formatDate('2026-03-31T16:30:05+00:00'), '2026-04-01')
   assert.equal(formatDate('2026-03-31T15:59:59+00:00'), '2026-03-31')
   assert.equal(formatDate('invalid'), '—')
+})
+
+
+test('todayDateString 返回本地时区今日日期字符串', () => {
+  assert.equal(todayDateString(new Date(2026, 11, 26, 15, 30)), '2026-12-26')
+  assert.equal(todayDateString(new Date(2026, 0, 5, 0, 0)), '2026-01-05')
 })

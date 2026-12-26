@@ -4,15 +4,10 @@
     <section class="dashboard-header">
       <div>
         <h1>供应链计划看板</h1>
-        <p>
-          汇总补货草稿、待审批单、审批路由分布、最近运行与策略版本；有运行权限的角色可直接发起补货决策。
-        </p>
+        <p>汇总补货草稿、待审批单、审批路由分布、最近运行与策略版本。</p>
       </div>
       <div class="header-actions">
         <el-button :loading="overviewLoading || policiesLoading" @click="loadAll">刷新数据</el-button>
-        <el-button v-if="canRun" type="primary" @click="dialogVisible = true">
-          运行补货决策
-        </el-button>
       </div>
     </section>
 
@@ -64,7 +59,7 @@
             ></div>
             <el-empty
               v-else
-              description="暂无审批路由记录，运行补货决策后将在此汇总"
+              description="暂无审批路由记录，发起补货决策后将在此汇总"
               :image-size="72"
             />
           </el-card>
@@ -187,19 +182,13 @@
         :image-size="72"
       />
     </section>
-
-    <RunDecisionDialog
-      v-model="dialogVisible"
-      :role="store.role"
-      @created="handleRunCreated"
-    />
   </div>
 </template>
 
 <script setup>
 /**
  * 供应链计划看板页面：展示概览指标、审批路由分布饼图、策略版本列表（计划员可回滚）
- * 与最近运行记录；有 run 权限的角色可打开运行补货决策弹窗并在成功后刷新概览。
+ * 与最近运行记录。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -213,7 +202,6 @@ import {
   fetchPolicyVersions,
   rollbackPolicyVersion
 } from '@/api/supplyChain'
-import RunDecisionDialog from '@/components/RunDecisionDialog.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import { buildPolicyVersionRows, buildRouteChartOption } from '@/utils/dashboard'
 import {
@@ -221,7 +209,7 @@ import {
   buildHomeMetrics,
   buildHomeRunRows
 } from '@/utils/home'
-import { canRollbackPolicyVersion, canRunDecision } from '@/utils/supplyChain'
+import { canRollbackPolicyVersion } from '@/utils/supplyChain'
 
 echarts.use([PieChart, LegendComponent, TooltipComponent, CanvasRenderer])
 
@@ -242,11 +230,9 @@ const policies = ref(null)
 const policiesLoading = ref(false)
 const policiesError = ref('')
 const rollingBackVersion = ref('')
-const dialogVisible = ref(false)
 const chartEl = ref(null)
 let chartInstance = null
 
-const canRun = computed(() => canRunDecision(store.role))
 const metrics = computed(() => buildHomeMetrics(overview.value))
 const routeData = computed(() => buildApprovalRouteRows(overview.value))
 const routeHasData = computed(() => routeData.value.total > 0)
@@ -377,15 +363,6 @@ async function handleRollback(row) {
   } finally {
     rollingBackVersion.value = ''
   }
-}
-
-/**
- * 运行补货决策成功后的回调：刷新看板概览（最近运行与指标卡）。
- *
- * @returns {Promise<void>} 无返回值
- */
-async function handleRunCreated() {
-  await loadOverview()
 }
 
 // 概览或路由分布变化后，在 DOM 更新完成时重绘饼图

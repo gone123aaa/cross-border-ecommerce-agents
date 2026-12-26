@@ -20,6 +20,7 @@ from contexts.supply_chain.domain.models import (
     PolicyVersion,
     PurchaseOrder,
     PurchaseOrderRequest,
+    ReplenishmentReferenceItem,
     ReplenishmentRule,
     Role,
     Run,
@@ -71,6 +72,17 @@ class SupplierRepository(Protocol):
 
     def list_suppliers(self, sku: str) -> list[SupplierQuote]:
         """返回 SKU 的候选供应商报价列表（含合规状态）。"""
+        ...
+
+
+@runtime_checkable
+class ReplenishmentRecommendationRepository(Protocol):
+    """补货参考清单端口：列出 ERP 建议补货量大于 0 的待补货 SKU 条目。"""
+
+    def list_replenishment_items(
+        self, limit: int | None = None
+    ) -> list[ReplenishmentReferenceItem]:
+        """返回去重后的待补货 SKU 条目；limit 非空时最多返回 limit 个。"""
         ...
 
 

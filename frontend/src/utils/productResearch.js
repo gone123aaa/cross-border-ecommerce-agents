@@ -284,9 +284,6 @@ const RESEARCH_PARAM_LABELS = Object.freeze({
 /** 调研问题最大长度（与后端请求校验一致）。 */
 export const RESEARCH_QUERY_MAX_LENGTH = 1000
 
-/** 输出语言最大长度（与后端请求校验一致）。 */
-export const RESEARCH_LANGUAGE_MAX_LENGTH = 16
-
 /**
  * 判断角色是否可发起选品调研（需要 run 权限，viewer 不可发起）。
  *
@@ -323,16 +320,15 @@ export function buildRunDetailPath(runId) {
 /**
  * 校验发起调研表单并构造后端请求载荷。
  * 规则与后端一致：query 去空白后 1~1000 字符；marketplace 可选且限定五站点；
- * language 可选且不超过 16 字符；空值不进入载荷。
+ * 输出语言不在表单中选择（后端默认中文）；空值不进入载荷。
  *
- * @param {{ query?: unknown, marketplace?: unknown, language?: unknown }|null|undefined} form 表单输入。
+ * @param {{ query?: unknown, marketplace?: unknown }|null|undefined} form 表单输入。
  * @returns {{ valid: boolean, errors: Record<string, string>, payload: Record<string, string> }} 校验结果、错误信息与请求载荷。
  */
 export function validateResearchForm(form) {
   const source = form && typeof form === 'object' ? form : {}
   const query = cleanText(source.query)
   const marketplace = cleanText(source.marketplace).toUpperCase()
-  const language = cleanText(source.language)
   const errors = {}
 
   if (!query) {
@@ -345,9 +341,6 @@ export function validateResearchForm(form) {
     !Object.prototype.hasOwnProperty.call(MARKETPLACE_LABELS, marketplace)
   ) {
     errors.marketplace = '不支持的目标站点'
-  }
-  if (language.length > RESEARCH_LANGUAGE_MAX_LENGTH) {
-    errors.language = `输出语言不超过 ${RESEARCH_LANGUAGE_MAX_LENGTH} 个字符`
   }
 
   const dataSource = cleanText(source.dataSource)
@@ -396,7 +389,6 @@ export function validateResearchForm(form) {
 
   const payload = { query }
   if (marketplace) payload.marketplace = marketplace
-  if (language) payload.language = language
   if (source.forceRefresh === true) payload.forceRefresh = true
   if (dataSource) payload.dataSource = dataSource
   if (steps) payload.steps = steps

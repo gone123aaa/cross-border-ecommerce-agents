@@ -86,7 +86,6 @@ export function buildDraftList(data) {
         unitCost: formatCurrency(item.unitCost, currency),
         cargoValue: formatCurrency(item.cargoValue, currency),
         status: typeof item.status === 'string' ? item.status.trim() : '',
-        idempotencyKey: formatText(item.idempotencyKey),
         createdBy: resolveRole(item.createdBy),
         runId: formatText(item.runId),
         createdAt: formatDateTime(item.createdAt)
@@ -123,7 +122,6 @@ export function buildDraftSummaryItems(detail) {
     { key: 'unitCost', label: '采购单价', value: formatCurrency(detail.unitCost, currency) },
     { key: 'cargoValue', label: '货值', value: formatCurrency(detail.cargoValue, currency) },
     statusItem,
-    { key: 'idempotencyKey', label: '幂等键', value: formatText(detail.idempotencyKey) },
     { key: 'createdBy', label: '创建人', value: resolveRole(detail.createdBy) },
     { key: 'runId', label: '关联运行', value: formatText(detail.runId) },
     { key: 'createdAt', label: '创建时间', value: formatDateTime(detail.createdAt) }

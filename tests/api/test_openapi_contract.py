@@ -18,6 +18,7 @@ FROZEN_ROUTES = {
     ("get", "/api/v1/supply-chain/dashboard/overview"),
     ("post", "/api/v1/supply-chain/control-plane/route"),
     ("get", "/api/v1/supply-chain/decisions/demo"),
+    ("get", "/api/v1/supply-chain/replenishment-candidates"),
     ("post", "/api/v1/supply-chain/runs"),
     ("get", "/api/v1/supply-chain/runs"),
     ("get", "/api/v1/supply-chain/runs/{runId}"),

@@ -212,3 +212,14 @@ export function formatDateTime(value) {
     `${pad2(parts.hour)}:${pad2(parts.minute)}:${pad2(parts.second)}`
   )
 }
+
+/**
+ * 返回本地时区的今日日期字符串（YYYY-MM-DD）。
+ *
+ * @param {Date} [now] 当前时间（测试可注入）。
+ * @returns {string} 今日日期字符串。
+ */
+export function todayDateString(now = new Date()) {
+  const ref = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date()
+  return `${ref.getFullYear()}-${pad2(ref.getMonth() + 1)}-${pad2(ref.getDate())}`
+}

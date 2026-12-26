@@ -19,6 +19,7 @@ from contexts.supply_chain.application.services import (
     DashboardOverview,
     DecisionPreview,
     PolicyVersionsView,
+    ReplenishmentCandidateScan,
 )
 from contexts.supply_chain.domain.models import (
     ActionLedgerEntry,
@@ -275,6 +276,24 @@ def serialize_preview(preview: DecisionPreview) -> dict[str, Any]:
     payload["supplierReason"] = preview.supplier.reason if preview.supplier is not None else None
     payload["explanation"] = preview.explanation
     return payload
+
+
+def serialize_replenishment_candidates(
+    scan: ReplenishmentCandidateScan,
+) -> dict[str, Any]:
+    """把待补货 SKU 扫描结果转为 camelCase 响应字典。"""
+    items = [
+        {
+            "sku": item.sku,
+            "suggestedQty": _number(item.suggested_qty),
+            "dailySales": _number(item.daily_sales),
+            "urgency": item.urgency,
+            "statusText": item.status_text,
+            "suggestedPurchaseDate": _iso(item.suggested_purchase_date),
+        }
+        for item in scan.items
+    ]
+    return {"limit": scan.limit, "items": items}
 
 
 def serialize_run_summary(run: Run) -> dict[str, Any]:

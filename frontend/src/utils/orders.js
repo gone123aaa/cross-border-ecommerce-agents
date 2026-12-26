@@ -229,7 +229,6 @@ export function buildPurchaseOrderSummaryItems(detail) {
       APPROVAL_ROUTE_TAG_TYPES
     ),
     { key: 'policyVersion', label: '策略版本', value: formatText(detail.policyVersion) },
-    { key: 'idempotencyKey', label: '幂等键', value: formatText(detail.idempotencyKey) },
     { key: 'orderDate', label: '下单日期', value: formatDate(detail.orderDate) },
     buildTaggedItem(
       'status',
@@ -327,7 +326,6 @@ export function buildLedgerList(data) {
       result: resolveEnum(item.result),
       riskLevel: resolveEnum(item.riskLevel),
       approvalId: formatText(item.approvalId),
-      idempotencyKey: formatText(item.idempotencyKey),
       policyVersion: formatText(item.policyVersion),
       detail: formatLedgerDetail(item.detail),
       createdAt: formatDateTime(item.createdAt)

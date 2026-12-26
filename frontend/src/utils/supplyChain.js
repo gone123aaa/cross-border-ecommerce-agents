@@ -395,6 +395,20 @@ export function buildDemoDecisionQuery(params = {}) {
   return query
 }
 
+/** 待补货 SKU 目标返回数量（与后端 limit 默认值一致，最大 50）。 */
+export const CANDIDATE_RESULT_LIMIT = 10
+
+/**
+ * 构建待补货 SKU 查询参数：返回数量限制在 1~50，默认 10。
+ *
+ * @param {{ limit?: unknown }} [params] 查询参数。
+ * @returns {{ limit: number }} 查询参数对象。
+ */
+export function buildReplenishmentCandidateQuery(params = {}) {
+  const source = params && typeof params === 'object' ? params : {}
+  return { limit: toPositiveInt(source.limit, CANDIDATE_RESULT_LIMIT, 50) }
+}
+
 /**
  * 把值规范化为正整数；非法或越界时回退默认值，上限 100。
  *

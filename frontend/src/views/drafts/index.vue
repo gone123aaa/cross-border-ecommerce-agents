@@ -3,7 +3,7 @@
     <!-- 页面标题与刷新操作 -->
     <section class="page-header">
       <div>
-        <h1>补货建议与草稿</h1>
+        <h1>补货建议</h1>
         <p>
           查看运行生成的补货草稿、关联决策与供应商评分；有运行权限且草稿处于「草稿」状态时，可生成采购订单。
         </p>
@@ -64,12 +64,6 @@
               <StatusTag kind="draftStatus" :value="row.status" fallback="—" size="small" />
             </template>
           </el-table-column>
-          <el-table-column
-            prop="idempotencyKey"
-            label="幂等键"
-            min-width="170"
-            show-overflow-tooltip
-          />
           <el-table-column prop="createdBy" label="创建人" min-width="90" />
           <el-table-column prop="createdAt" label="创建时间" min-width="170" />
           <el-table-column label="操作" min-width="100" fixed="right">
@@ -223,7 +217,7 @@
 
 <script setup>
 /**
- * 补货建议与草稿页：按状态过滤分页展示补货草稿；详情抽屉复用草稿摘要、
+ * 补货建议页：按状态过滤分页展示补货草稿；详情抽屉复用草稿摘要、
  * 供应商候选评分表（buildSupplierPanel）与关联决策明细；有 run 权限且草稿为
  * draft 状态时，经二次确认由草稿生成采购订单，并刷新详情与列表。
  */

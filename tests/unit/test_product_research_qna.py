@@ -35,14 +35,14 @@ def test_answer_question_calls_llm_once_with_question_and_language() -> None:
     assert "回复语言：中文" in user_prompt
 
 
-def test_answer_question_language_follows_user_and_explicit_override() -> None:
-    """默认回复语言跟随用户语言；显式指定 language 时优先使用显式值。"""
-    english_llm = FakeLLMAdapter(["ASIN is the product identifier."])
+def test_answer_question_defaults_to_chinese_with_explicit_override() -> None:
+    """默认回复语言为中文（不随输入语言切换）；显式指定 language 时优先使用显式值。"""
+    english_llm = FakeLLMAdapter(["ASIN 是商品唯一标识。"])
     english_result = answer_question(
         english_llm, _intent("What is the difference between ASIN and SKU?")
     )
     assert english_result.degraded is False
-    assert "回复语言：英文" in english_llm.calls[0][1]
+    assert "回复语言：中文" in english_llm.calls[0][1]
 
     japanese_llm = FakeLLMAdapter(["回答です。"])
     japanese_result = answer_question(
@@ -50,6 +50,25 @@ def test_answer_question_language_follows_user_and_explicit_override() -> None:
     )
     assert japanese_result.answer == "回答です。"
     assert "回复语言：日本語" in japanese_llm.calls[0][1]
+
+
+def test_answer_question_degraded_message_defaults_to_chinese() -> None:
+    """降级说明默认中文；显式指定英文时返回英文说明。"""
+    default_llm = FakeLLMAdapter([LLMError("LLM 服务不可用")])
+    default_result = answer_question(
+        default_llm, _intent("What is the difference between ASIN and SKU?")
+    )
+    assert default_result.degraded is True
+    assert "无法" in default_result.answer
+
+    english_llm = FakeLLMAdapter([LLMError("LLM unavailable")])
+    english_result = answer_question(
+        english_llm,
+        _intent("What is the difference between ASIN and SKU?"),
+        language="英文",
+    )
+    assert english_result.degraded is True
+    assert "temporarily unavailable" in english_result.answer
 
 
 def test_answer_question_llm_error_degrades_to_explanation() -> None:

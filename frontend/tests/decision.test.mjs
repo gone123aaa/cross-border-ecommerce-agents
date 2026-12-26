@@ -1,7 +1,8 @@
-// 演示 SKU 决策结果页纯函数测试：停止条件提示、策略判定摘要与供应商推荐面板。
+// 补货决策页纯函数测试：停止条件提示、策略判定摘要与供应商推荐面板。
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  buildCandidateRows,
   buildPolicySummary,
   buildStopAlert,
   buildSupplierPanel
@@ -139,4 +140,40 @@ test('buildSupplierPanel 格式化运行详情中的候选供应商评分表', (
   assert.equal(second.qualityNote, '—')
   assert.equal(second.moq, '—')
   assert.equal(second.totalScore, '70')
+})
+
+test('buildCandidateRows 格式化 ERP 补货参考清单条目并安全回退', () => {
+  const rows = buildCandidateRows({
+    items: [
+      {
+        sku: 'TEE-RD-S',
+        suggestedQty: 72,
+        dailySales: 4,
+        urgency: '高',
+        statusText: '待处理',
+        suggestedPurchaseDate: '2026-01-31'
+      },
+      null,
+      { sku: '  ' },
+      { sku: 'ODD-SKU', suggestedQty: 'x', dailySales: 'bad' }
+    ]
+  })
+  assert.equal(rows.length, 2)
+  assert.deepEqual(rows[0], {
+    sku: 'TEE-RD-S',
+    suggestedQty: '72',
+    dailySales: '4',
+    urgency: '高',
+    statusText: '待处理',
+    suggestedPurchaseDate: '2026-01-31'
+  })
+  assert.equal(rows[1].sku, 'ODD-SKU')
+  assert.equal(rows[1].suggestedQty, '—')
+  assert.equal(rows[1].dailySales, '—')
+  assert.equal(rows[1].urgency, '—')
+  assert.equal(rows[1].statusText, '—')
+  assert.equal(rows[1].suggestedPurchaseDate, '—')
+
+  assert.deepEqual(buildCandidateRows(null), [])
+  assert.deepEqual(buildCandidateRows({ items: 'bad' }), [])
 })

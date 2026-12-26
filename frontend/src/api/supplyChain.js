@@ -3,7 +3,7 @@
  * 只读接口 11 个、写接口 6 个，路径与查询/请求体字段严格遵循冻结契约。
  */
 import request from './request'
-import { buildDemoDecisionQuery } from '@/utils/supplyChain'
+import { buildDemoDecisionQuery, buildReplenishmentCandidateQuery } from '@/utils/supplyChain'
 
 const BASE = '/supply-chain'
 
@@ -29,6 +29,21 @@ export function fetchDemoDecision(params = {}, config = {}) {
   return request.get(`${BASE}/decisions/demo`, {
     ...config,
     params: buildDemoDecisionQuery(params)
+  })
+}
+
+/**
+ * 获取待补货 SKU 推荐：直接读取 ERP 补货参考清单（只读不落库）。
+ *
+ * @param {{ limit?: number }} [params] 查询参数（驼峰）
+ * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方内联展示错误）
+ * @returns {Promise<{ limit: number, items: Array<Record<string, unknown>> }>} 待补货 SKU 列表
+ * @throws {Error} 请求失败时 reject
+ */
+export function fetchReplenishmentCandidates(params = {}, config = {}) {
+  return request.get(`${BASE}/replenishment-candidates`, {
+    ...config,
+    params: buildReplenishmentCandidateQuery(params)
   })
 }
 

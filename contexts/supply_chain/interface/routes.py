@@ -42,6 +42,7 @@ from contexts.supply_chain.interface.schemas import (
     serialize_policy_versions,
     serialize_preview,
     serialize_purchase_order,
+    serialize_replenishment_candidates,
     serialize_run_detail,
     serialize_run_summary,
 )
@@ -149,6 +150,31 @@ def preview_decision(
             idempotency_key=idempotency_key,
         )
     return ok(serialize_preview(preview))
+
+
+@router.get("/replenishment-candidates")
+def list_replenishment_candidates(
+    limit: int = Query(default=10, ge=1, le=50),
+    _role: Role = _READ,
+    service: SupplyChainService = Depends(get_service),
+) -> dict[str, Any]:
+    """从 ERP 补货参考清单读取建议补货量大于 0 的待补货 SKU（只读不落库）。
+
+    Args:
+        limit: 最多返回的待补货 SKU 数量（1~50，默认 10）。
+        _role: 通过只读权限校验的角色（未使用）。
+        service: 请求级供应链应用服务。
+
+    Returns:
+        统一响应包装的待补货 SKU 列表（`limit` 与 `items`）。
+
+    Raises:
+        BadRequestError: limit 非法。
+        InternalError: ERP 适配器异常。
+    """
+    with translate_domain_errors():
+        scan = service.list_replenishment_candidates(limit=limit)
+    return ok(serialize_replenishment_candidates(scan))
 
 
 @router.get("/dashboard/overview")

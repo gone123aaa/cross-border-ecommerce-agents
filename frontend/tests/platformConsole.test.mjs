@@ -323,16 +323,7 @@ test('buildOverviewSummary 汇总展示数据', () => {
       ['llmConfigured', '已配置', 'success']
     ]
   )
-  assert.deepEqual(
-    summary.moduleRows.map((row) => [
-      row.key,
-      row.statusLabel,
-      row.policyVersion,
-      row.actionCount,
-      row.actionSummary
-    ]),
-    [['supply_chain', '已上线', 'v1', '3', '3 个受控动作']]
-  )
+  assert.equal(Object.prototype.hasOwnProperty.call(summary, 'moduleRows'), false)
 })
 
 test('buildPolicyForm 与 validatePolicyForm 校验并生成策略修改载荷', () => {

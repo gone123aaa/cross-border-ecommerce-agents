@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal
 
 import pytest
@@ -175,11 +176,106 @@ class TestDecisionPreview:
         assert resp.json()["code"] == 40000
 
 
+class TestReplenishmentCandidates:
+    """GET /replenishment-candidates 待补货 SKU 清单（只读、不落库）。"""
+
+    def test_returns_erp_replenishment_items(
+        self, api: ApiHarness, leader: dict[str, str]
+    ) -> None:
+        from decimal import Decimal
+
+        from contexts.supply_chain.domain.models import ReplenishmentReferenceItem
+
+        api.master.sales[(SKU, date(2026, 1, 31))] = Decimal("4")
+        api.master.replenishment_items = [
+            ReplenishmentReferenceItem(
+                sku=SKU,
+                suggested_qty=Decimal("72"),
+                daily_sales=Decimal("4"),
+                urgency="高",
+                status_text="待处理",
+                suggested_purchase_date=date(2026, 1, 31),
+            ),
+            ReplenishmentReferenceItem(
+                sku="SKU-2",
+                suggested_qty=Decimal("24"),
+                daily_sales=None,
+                urgency="中",
+                status_text="待采购",
+            ),
+        ]
+        resp = api.client.get(
+            f"{BASE}/replenishment-candidates",
+            params={"limit": 10},
+            headers=leader,
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data == {
+            "limit": 10,
+            "items": [
+                {
+                    "sku": SKU,
+                    "suggestedQty": 72,
+                    "dailySales": 4,
+                    "urgency": "高",
+                    "statusText": "待处理",
+                    "suggestedPurchaseDate": "2026-01-31",
+                },
+            ],
+        }
+        assert api.client.get(f"{BASE}/runs", headers=leader).json()["data"]["total"] == 0
+        assert api.client.get(f"{BASE}/drafts", headers=leader).json()["data"]["total"] == 0
+        assert api.client.get(f"{BASE}/ledger", headers=leader).json()["data"]["total"] == 0
+
+    def test_limit_and_viewer_read(
+        self, api: ApiHarness, viewer: dict[str, str]
+    ) -> None:
+        resp = api.client.get(
+            f"{BASE}/replenishment-candidates",
+            params={"limit": 1},
+            headers=viewer,
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["limit"] == 1
+        assert [item["sku"] for item in data["items"]] == [SKU]
+
+    def test_list_source_erp_error_returns_500(
+        self, api: ApiHarness, leader: dict[str, str]
+    ) -> None:
+        from contexts.supply_chain.domain.models import DataSourceError
+
+        api.master.errors["list_replenishment_items"] = DataSourceError("list down")
+        resp = api.client.get(
+            f"{BASE}/replenishment-candidates",
+            params={"limit": 10},
+            headers=leader,
+        )
+        assert resp.status_code == 500
+        assert resp.json()["code"] == 50000
+        assert resp.json()["message"] == "外部 ERP 服务异常"
+
+    @pytest.mark.parametrize(
+        "params",
+        [{"limit": 0}, {"limit": 51}, {"limit": "abc"}],
+    )
+    def test_invalid_params_return_400(
+        self, api: ApiHarness, leader: dict[str, str], params: dict
+    ) -> None:
+        resp = api.client.get(
+            f"{BASE}/replenishment-candidates", params=params, headers=leader
+        )
+        assert resp.status_code == 400
+        assert resp.json()["code"] == 40000
+
+
 class TestReadAuth:
     """只读路由的鉴权与角色访问。"""
 
     READ_PATHS = [
         f"{BASE}/decisions/demo",
+        f"{BASE}/replenishment-candidates",
         f"{BASE}/dashboard/overview",
         f"{BASE}/runs",
         f"{BASE}/drafts",

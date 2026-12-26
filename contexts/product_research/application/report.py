@@ -107,7 +107,7 @@ def generate_report(
         intent_result: 意图识别结果（提供关键词、站点与原始输入语言）。
         state: Pipeline 运行状态（含终止原因与未执行步骤状态）。
         outputs: 已执行步骤的输出快照。
-        language: 报告语言；未提供时按用户输入语言自动识别。
+        language: 报告语言；未提供时默认中文。
         remaining_llm_calls: 共享预算剩余调用次数；为 0 时跳过 LLM 直接降级。
 
     Returns:
@@ -141,18 +141,18 @@ def generate_report(
 def resolve_report_language(
     intent_result: IntentResult, language: str | None = None
 ) -> str:
-    """确定报告语言：显式指定优先，否则按用户输入自动识别。
+    """确定报告语言：显式指定优先，未指定时默认中文。
 
     Args:
-        intent_result: 意图识别结果。
+        intent_result: 意图识别结果（保留参数以兼容既有调用）。
         language: 调用方显式指定的报告语言。
 
     Returns:
-        报告语言名称（如 中文/英文/日本語/한국어）。
+        报告语言名称（默认「中文」，或显式指定的语言）。
     """
     if isinstance(language, str) and language.strip():
         return language.strip()
-    return detect_language(intent_result.query)
+    return "中文"
 
 
 def detect_language(text: str) -> str:

@@ -106,7 +106,7 @@ class ProductResearchOrchestrator:
         Args:
             query: 用户原始输入，不能为空。
             marketplace: 调用方显式指定的站点；提供时优先于 LLM 识别结果。
-            language: 报告/回答语言；未提供时按用户输入语言自动识别。
+            language: 报告/回答语言；未提供时默认中文。
             max_llm_calls: 本次请求的 LLM 调用上限；未提供时使用构造时的默认值。
 
         Returns:

@@ -102,7 +102,7 @@ const routes = [
         name: 'Decision',
         component: () => import('@/views/decision/index.vue'),
         meta: {
-          title: '演示 SKU 决策结果',
+          title: '补货决策',
           requiresAuth: true,
           permission: PERMISSIONS.READ,
           roles: BUSINESS_ROLES
@@ -113,7 +113,7 @@ const routes = [
         name: 'Drafts',
         component: () => import('@/views/drafts/index.vue'),
         meta: {
-          title: '补货建议与草稿',
+          title: '补货建议',
           requiresAuth: true,
           permission: PERMISSIONS.READ,
           roles: BUSINESS_ROLES

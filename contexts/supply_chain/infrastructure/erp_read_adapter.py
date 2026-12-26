@@ -19,10 +19,12 @@ import httpx
 
 from contexts.supply_chain.domain.models import (
     ApprovalRoute,
+    DataSourceError,
     InTransitItem,
     InventorySnapshot,
     PurchaseOrder,
     PurchaseOrderStatus,
+    ReplenishmentReferenceItem,
     ReplenishmentRule,
     SupplierQuote,
 )
@@ -66,7 +68,7 @@ _INACTIVE_SUPPLIER_KEYWORDS = ("停用", "禁用", "冻结", "注销", "终止")
 _INACTIVE_SUPPLIER_EN = ("disabled", "inactive", "suspended", "terminated")
 
 
-class ErpError(RuntimeError):
+class ErpError(DataSourceError):
     """ERP 适配器异常基类。"""
 
 
@@ -697,6 +699,59 @@ class ErpReadAdapter:
             if row.get("safety_days") is not None:
                 return _to_int(row.get("safety_days"), field="safety_days")
         return self._safety_days
+
+    def list_replenishment_items(
+        self, limit: int | None = None
+    ) -> list[ReplenishmentReferenceItem]:
+        """列出 ERP 补货参考清单中建议补货量 > 0 的去重条目（保持接口顺序）。
+
+        仅读取 ``/api/v1/replenishment``；``suggested_qty`` 缺失、非法或 <= 0 的行跳过。
+        ``limit`` 非空时收集到足够数量立即停止翻页。
+        """
+        if limit is not None and limit <= 0:
+            return []
+        result: list[ReplenishmentReferenceItem] = []
+        seen: set[str] = set()
+        for row in self._http.iter_items("/api/v1/replenishment"):
+            sku = str(row.get("sku") or "").strip()
+            if not sku or sku in seen:
+                continue
+            raw_qty = row.get("suggested_qty")
+            if raw_qty is None or isinstance(raw_qty, bool):
+                continue
+            try:
+                suggested = Decimal(str(raw_qty).strip())
+            except (InvalidOperation, ValueError):
+                continue
+            if not suggested.is_finite() or suggested <= 0:
+                continue
+            daily_sales: Decimal | None = None
+            raw_daily = row.get("daily_sales")
+            if raw_daily is not None and not isinstance(raw_daily, bool):
+                try:
+                    parsed_daily = Decimal(str(raw_daily).strip())
+                except (InvalidOperation, ValueError):
+                    parsed_daily = None
+                if parsed_daily is not None and parsed_daily.is_finite():
+                    daily_sales = parsed_daily
+            seen.add(sku)
+            result.append(
+                ReplenishmentReferenceItem(
+                    sku=sku,
+                    suggested_qty=suggested,
+                    daily_sales=daily_sales,
+                    urgency=str(row.get("urgency") or "").strip(),
+                    status_text=str(row.get("status_text") or "").strip(),
+                    suggested_purchase_date=_parse_date(
+                        row.get("suggested_purchase_date"),
+                        field="suggested_purchase_date",
+                        strict=False,
+                    ),
+                )
+            )
+            if limit is not None and len(result) >= limit:
+                break
+        return result
 
     def get_rule(self, sku: str) -> ReplenishmentRule:
         """读取产品主数据的交期/MOQ/箱规/成本，并结合安全天数生成规则。"""

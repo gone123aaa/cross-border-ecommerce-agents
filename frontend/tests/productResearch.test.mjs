@@ -14,7 +14,6 @@ import {
   RECOMMENDATION_LABELS,
   RECOMMENDATION_TAG_TYPES,
   RESEARCH_INTENT_LABELS,
-  RESEARCH_LANGUAGE_MAX_LENGTH,
   RESEARCH_PATH_LABELS,
   RESEARCH_QUERY_MAX_LENGTH,
   RESEARCH_RUN_STATUS_LABELS,
@@ -134,7 +133,6 @@ test('枚举映射覆盖后端枚举并保持标签色合法', () => {
     assert.equal(item.label, MARKETPLACE_LABELS[item.value])
   }
   assert.equal(RESEARCH_QUERY_MAX_LENGTH, 1000)
-  assert.equal(RESEARCH_LANGUAGE_MAX_LENGTH, 16)
 
   assert.equal(DATA_SOURCE_LABELS.fallback, '兜底数据')
   assert.equal(DATA_SOURCE_LABELS.mixed, '混合来源')
@@ -179,7 +177,7 @@ test('canRunResearch 仅允许具备 run 权限的 planner 与 buyer', () => {
   assert.equal(canRunResearch(null), false)
 })
 
-test('validateResearchForm 清洗输入并生成请求载荷', () => {
+test('validateResearchForm 清洗输入并生成请求载荷（不再传输出语言）', () => {
   const result = validateResearchForm({
     query: '  无线充电器  ',
     marketplace: ' US ',
@@ -189,15 +187,14 @@ test('validateResearchForm 清洗输入并生成请求载荷', () => {
   assert.deepEqual(result.errors, {})
   assert.deepEqual(result.payload, {
     query: '无线充电器',
-    marketplace: 'US',
-    language: 'zh'
+    marketplace: 'US'
   })
+  assert.equal(Object.prototype.hasOwnProperty.call(result.payload, 'language'), false)
 
-  const minimal = validateResearchForm({ query: '蓝牙耳机', marketplace: '', language: '   ' })
+  const minimal = validateResearchForm({ query: '蓝牙耳机', marketplace: '' })
   assert.equal(minimal.valid, true)
   assert.deepEqual(minimal.payload, { query: '蓝牙耳机' })
   assert.equal(Object.prototype.hasOwnProperty.call(minimal.payload, 'marketplace'), false)
-  assert.equal(Object.prototype.hasOwnProperty.call(minimal.payload, 'language'), false)
 })
 
 test('validateResearchForm 校验长度与站点枚举', () => {
@@ -220,13 +217,6 @@ test('validateResearchForm 校验长度与站点枚举', () => {
   const badMarketplace = validateResearchForm({ query: '充电器', marketplace: 'FR' })
   assert.equal(badMarketplace.valid, false)
   assert.ok(badMarketplace.errors.marketplace)
-
-  const longLanguage = validateResearchForm({ query: '充电器', language: 'x'.repeat(17) })
-  assert.equal(longLanguage.valid, false)
-  assert.ok(longLanguage.errors.language)
-
-  const exactLanguage = validateResearchForm({ query: '充电器', language: 'x'.repeat(16) })
-  assert.equal(exactLanguage.valid, true)
 })
 
 test('buildResearchRunQuery 规范分页参数', () => {

@@ -53,12 +53,6 @@
               <StatusTag kind="approvalRoute" :value="row.approvalRoute" fallback="—" size="small" />
             </template>
           </el-table-column>
-          <el-table-column
-            prop="idempotencyKey"
-            label="幂等键"
-            min-width="170"
-            show-overflow-tooltip
-          />
           <el-table-column prop="createdBy" label="创建人" min-width="90" />
           <el-table-column prop="createdAt" label="创建时间" min-width="170" />
           <el-table-column prop="updatedAt" label="更新时间" min-width="170" />

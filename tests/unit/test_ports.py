@@ -17,6 +17,7 @@ from contexts.supply_chain.domain.ports import (
     ERPPort,
     InTransitRepository,
     InventoryRepository,
+    ReplenishmentRecommendationRepository,
     RuleRepository,
     SalesRepository,
     SupplierRepository,
@@ -28,6 +29,7 @@ EXPECTED_METHODS = {
     InTransitRepository: ["list_transfers"],
     RuleRepository: ["get_rule"],
     SupplierRepository: ["list_suppliers"],
+    ReplenishmentRecommendationRepository: ["list_replenishment_items"],
     ERPPort: [
         "get_purchase_order",
         "list_purchase_orders",
@@ -56,6 +58,14 @@ def test_readonly_port_signatures():
     ]
     assert list(inspect.signature(RuleRepository.get_rule).parameters) == ["self", "sku"]
     assert list(inspect.signature(SupplierRepository.list_suppliers).parameters) == ["self", "sku"]
+    assert list(
+        inspect.signature(
+            ReplenishmentRecommendationRepository.list_replenishment_items
+        ).parameters
+    ) == [
+        "self",
+        "limit",
+    ]
 
 
 def test_erp_port_signatures():
@@ -108,6 +118,13 @@ class _FakeSupplier:
         return []
 
 
+class _FakeReplenishmentSource:
+    """测试用内存实现：满足 ReplenishmentRecommendationRepository 结构约定。"""
+
+    def list_replenishment_items(self, limit: int | None = None) -> list:
+        return []
+
+
 class _FakeErp:
     """测试用内存实现：满足 ERPPort 结构约定。"""
 
@@ -134,6 +151,7 @@ def test_runtime_checkable_protocols_accept_conforming_fakes():
     assert isinstance(_FakeInTransit(), InTransitRepository)
     assert isinstance(_FakeRule(), RuleRepository)
     assert isinstance(_FakeSupplier(), SupplierRepository)
+    assert isinstance(_FakeReplenishmentSource(), ReplenishmentRecommendationRepository)
     assert isinstance(_FakeErp(), ERPPort)
 
 

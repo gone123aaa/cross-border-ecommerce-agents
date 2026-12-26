@@ -304,7 +304,7 @@ def test_generate_report_skips_llm_when_remaining_budget_zero() -> None:
 
 
 def test_generate_report_language_explicit_and_default() -> None:
-    """报告语言可由调用方显式指定，否则按用户输入语言识别。"""
+    """报告语言可由调用方显式指定，未指定时默认中文（不随输入语言切换）。"""
     assert detect_language("宠物饮水机趋势如何") == "中文"
     assert detect_language("pet water fountain trend") == "英文"
     assert detect_language("ペット用給水器のトレンド") == "日本語"
@@ -328,7 +328,7 @@ def test_generate_report_language_explicit_and_default() -> None:
     )
     llm_en = FakeLLMAdapter([VALID_REPORT])
     generate_report(llm_en, english_intent, pipeline_result.state, pipeline_result.outputs)
-    assert "报告语言：英文" in llm_en.calls[0][1]
+    assert "报告语言：中文" in llm_en.calls[0][1]
 
 
 def test_fallback_report_marks_stopped_pipeline_and_skipped_steps() -> None:

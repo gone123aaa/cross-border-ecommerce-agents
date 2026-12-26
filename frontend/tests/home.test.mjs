@@ -1,12 +1,10 @@
-// 首页大屏纯函数测试：概览指标、审批路由分布、最近运行行数据与快捷入口过滤。
+// 首页大屏纯函数测试：概览指标、审批路由分布与最近运行行数据。
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  HOME_SHORTCUTS,
   buildApprovalRouteRows,
   buildHomeMetrics,
-  buildHomeRunRows,
-  buildHomeShortcuts
+  buildHomeRunRows
 } from '../src/utils/home.js'
 
 test('buildHomeMetrics 汇总概览指标并格式化展示值', () => {
@@ -136,41 +134,4 @@ test('buildHomeRunRows 格式化最近运行摘要并保留枚举原值', () => 
 
   assert.deepEqual(buildHomeRunRows(null), [])
   assert.deepEqual(buildHomeRunRows(undefined), [])
-})
-
-test('buildHomeShortcuts 返回完整的八个业务页面入口并按权限过滤', () => {
-  assert.ok(Object.isFrozen(HOME_SHORTCUTS))
-  assert.deepEqual(
-    HOME_SHORTCUTS.map((item) => item.path),
-    [
-      '/product-research',
-      '/product-research?lookup=1',
-      '/dashboard',
-      '/decision',
-      '/drafts',
-      '/approvals',
-      '/orders',
-      '/runs'
-    ]
-  )
-  for (const item of HOME_SHORTCUTS) {
-    assert.ok(Object.isFrozen(item))
-    assert.ok(item.title.trim().length > 0)
-    assert.ok(item.description.trim().length > 0)
-    assert.equal(item.permission, 'read')
-    assert.deepEqual([...item.roles], ['planner', 'buyer', 'viewer'])
-  }
-
-  for (const role of ['planner', 'buyer', 'viewer']) {
-    const shortcuts = buildHomeShortcuts(role)
-    assert.equal(shortcuts.length, 8)
-    assert.equal(shortcuts[0].title, '选品调研发起')
-    assert.equal(shortcuts[1].title, '选品调研结果')
-    assert.equal(shortcuts[2].title, '供应链计划看板')
-    assert.notEqual(shortcuts[0], HOME_SHORTCUTS[0], '返回副本，避免修改冻结源')
-  }
-  // finance 为利润与对账专属角色：在利润页面接入前不展示其他模块快捷入口
-  assert.deepEqual(buildHomeShortcuts('finance'), [])
-  assert.deepEqual(buildHomeShortcuts('unknown-role'), [])
-  assert.deepEqual(buildHomeShortcuts(null), [])
 })

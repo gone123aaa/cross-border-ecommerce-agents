@@ -15,46 +15,6 @@
         <source :src="HOME_VIDEO_URL" type="video/mp4" />
       </video>
       <div class="hero-overlay" aria-hidden="true"></div>
-
-      <div class="hero-content">
-        <div class="hero-text">
-          <span class="hero-eyebrow">首页 · 智能辅助工作台</span>
-          <h1>欢迎回来，{{ store.displayName || store.username || '用户' }}</h1>
-          <p>
-            寰策 CrossMind：覆盖选品调研与供应链计划，辅助你完成从市场洞察、补货决策到采购执行的全链路闭环。
-          </p>
-          <div class="hero-meta">
-            <el-tag type="primary" effect="dark" round>{{ store.roleLabel || store.role || '未知角色' }}</el-tag>
-            <span class="hero-user">账号：{{ store.username || '-' }}</span>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 快速入口：按角色权限过滤，与左侧菜单保持一致 -->
-    <section class="home-section">
-      <div class="section-head">
-        <div>
-          <h2>快速入口</h2>
-          <p>左侧菜单与以下入口均按当前角色权限过滤，越权请求由后端统一拦截。</p>
-        </div>
-      </div>
-      <div v-if="shortcuts.length" class="shortcut-grid">
-        <router-link
-          v-for="(shortcut, index) in shortcuts"
-          :key="shortcut.path"
-          :to="shortcut.path"
-          class="shortcut-card"
-        >
-          <div class="shortcut-top">
-            <span class="shortcut-index">{{ String(index + 1).padStart(2, '0') }}</span>
-            <span class="shortcut-arrow" aria-hidden="true">→</span>
-          </div>
-          <h3 class="shortcut-title">{{ shortcut.title }}</h3>
-          <p class="shortcut-desc">{{ shortcut.description }}</p>
-        </router-link>
-      </div>
-      <el-empty v-else description="当前角色暂无可访问的业务入口" :image-size="72" />
     </section>
 
     <!-- 供应链概览：仅对具备供应链读取权限的角色展示 -->
@@ -211,8 +171,7 @@ import { BUSINESS_ROLES, PERMISSIONS, PERMISSION_LABELS, canAccessRoute } from '
 import {
   buildApprovalRouteRows,
   buildHomeMetrics,
-  buildHomeRunRows,
-  buildHomeShortcuts
+  buildHomeRunRows
 } from '@/utils/home'
 
 const store = useUserStore()
@@ -246,7 +205,6 @@ const roleDescription = computed(
   () => ROLE_DESCRIPTIONS[store.role] || '当前账号角色未识别，请联系管理员确认账号配置。'
 )
 const permissions = computed(() => store.permissions)
-const shortcuts = computed(() => buildHomeShortcuts(store.role))
 const canReadSupplyChain = computed(() =>
   canAccessRoute(store.role, { roles: BUSINESS_ROLES, permission: PERMISSIONS.READ })
 )
@@ -294,6 +252,7 @@ onMounted(loadOverview)
 .home-hero {
   position: relative;
   overflow: hidden;
+  height: 220px;
   border-radius: 14px;
   background: #1a2440;
   color: #fff;
@@ -312,63 +271,10 @@ onMounted(loadOverview)
   inset: 0;
   background: linear-gradient(
     120deg,
-    rgb(12 22 48 / 92%) 0%,
-    rgb(22 48 104 / 82%) 48%,
-    rgb(31 60 136 / 62%) 100%
+    rgb(12 22 48 / 82%) 0%,
+    rgb(22 48 104 / 68%) 48%,
+    rgb(31 60 136 / 48%) 100%
   );
-}
-.hero-content {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 28px;
-  padding: 32px 36px;
-}
-.hero-text {
-  min-width: 0;
-  flex: 1;
-}
-.hero-eyebrow {
-  display: inline-block;
-  margin-bottom: 10px;
-  padding: 2px 10px;
-  border-radius: 10px;
-  background: #ffffff24;
-  font-size: 12px;
-  letter-spacing: 0.08em;
-}
-.hero-text h1 {
-  margin: 0;
-  font-size: 26px;
-  line-height: 1.35;
-  overflow-wrap: anywhere;
-}
-.hero-text p {
-  margin: 12px 0 0;
-  max-width: 640px;
-  color: #e6efff;
-  font-size: 14px;
-  line-height: 1.7;
-}
-.hero-meta {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin-top: 18px;
-}
-.hero-meta :deep(.el-tag) {
-  border: none;
-  background: #ffffff;
-  color: #1f3c88;
-  font-weight: 600;
-}
-.hero-user {
-  color: #dbe8ff;
-  font-size: 13px;
-  overflow-wrap: anywhere;
 }
 .home-section {
   display: flex;
@@ -396,65 +302,6 @@ onMounted(loadOverview)
   color: #697483;
   font-size: 13px;
   line-height: 1.6;
-}
-.shortcut-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
-}
-.shortcut-card {
-  display: flex;
-  flex-direction: column;
-  padding: 16px 18px;
-  border: 1px solid #e6e8eb;
-  border-radius: 12px;
-  background: #fff;
-  color: inherit;
-  text-decoration: none;
-  box-shadow: 0 4px 18px #1a365808;
-  transition:
-    transform 0.18s ease,
-    border-color 0.18s ease,
-    box-shadow 0.18s ease;
-}
-.shortcut-card:hover,
-.shortcut-card:focus-visible {
-  transform: translateY(-2px);
-  border-color: #9fc3ff;
-  box-shadow: 0 10px 24px rgb(47 111 235 / 14%);
-  outline: none;
-}
-.shortcut-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 10px;
-}
-.shortcut-index {
-  color: #2f6feb;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-}
-.shortcut-arrow {
-  color: #9aa5b4;
-  font-size: 15px;
-  transition: color 0.18s ease;
-}
-.shortcut-card:hover .shortcut-arrow {
-  color: #2f6feb;
-}
-.shortcut-title {
-  margin: 0;
-  color: #1f2430;
-  font-size: 15px;
-  line-height: 1.4;
-}
-.shortcut-desc {
-  margin: 6px 0 0;
-  color: #697483;
-  font-size: 12px;
-  line-height: 1.7;
 }
 .overview-error {
   display: flex;
@@ -608,9 +455,6 @@ onMounted(loadOverview)
   .metric-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .shortcut-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 @media (max-width: 900px) {
   .overview-grid {
@@ -618,10 +462,9 @@ onMounted(loadOverview)
   }
 }
 @media (max-width: 760px) {
-  .hero-content {
-    padding: 24px 20px;
+  .home-hero {
+    height: 180px;
   }
-  .shortcut-grid,
   .metric-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -634,9 +477,6 @@ onMounted(loadOverview)
 @media (prefers-reduced-motion: reduce) {
   .hero-media {
     display: none;
-  }
-  .shortcut-card {
-    transition: none;
   }
 }
 </style>

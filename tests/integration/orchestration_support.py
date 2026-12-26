@@ -17,6 +17,7 @@ from contexts.supply_chain.domain.models import (
     InTransitItem,
     InventorySnapshot,
     LedgerFilter,
+    ReplenishmentReferenceItem,
     ReplenishmentRule,
     SupplierQuote,
 )
@@ -86,6 +87,16 @@ class FakeMasterData:
         self.transfers: dict[str, list[InTransitItem]] = {SKU: []}
         self.rules: dict[str, ReplenishmentRule] = {SKU: tee_rule()}
         self.suppliers: dict[str, list[SupplierQuote]] = {SKU: default_suppliers()}
+        self.replenishment_items: list[ReplenishmentReferenceItem] = [
+            ReplenishmentReferenceItem(
+                sku=SKU,
+                suggested_qty=Decimal("72"),
+                daily_sales=Decimal("4"),
+                urgency="中",
+                status_text="待处理",
+                suggested_purchase_date=AS_OF,
+            )
+        ]
         self.errors: dict[str, Exception] = {}
 
     def _maybe_raise(self, name: str) -> None:
@@ -116,6 +127,23 @@ class FakeMasterData:
         """返回预设供应商报价，可注入异常。"""
         self._maybe_raise("list_suppliers")
         return list(self.suppliers.get(sku, []))
+
+    def list_replenishment_items(
+        self, limit: int | None = None
+    ) -> list[ReplenishmentReferenceItem]:
+        """返回预设补货参考条目（去重、建议补货量必须为正），可按 limit 截断。"""
+        self._maybe_raise("list_replenishment_items")
+        result: list[ReplenishmentReferenceItem] = []
+        seen: set[str] = set()
+        for item in self.replenishment_items:
+            sku = str(item.sku or "").strip()
+            if not sku or sku in seen or item.suggested_qty <= 0:
+                continue
+            seen.add(sku)
+            result.append(item)
+            if limit is not None and len(result) >= max(0, limit):
+                break
+        return result
 
 
 class Harness:
@@ -153,6 +181,7 @@ class Harness:
             in_transit=self.master,
             rule=self.master,
             supplier=self.master,
+            replenishment_source=self.master,
             erp=self.erp,
             drafts=SqlDraftRepository(session),
             purchase_orders=SqlPurchaseOrderRepository(session),

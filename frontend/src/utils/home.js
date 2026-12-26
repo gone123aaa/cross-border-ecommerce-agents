@@ -1,9 +1,8 @@
 /**
- * 首页大屏展示纯函数：概览指标、审批路由分布、最近运行行数据与业务页面快捷入口。
+ * 首页大屏展示纯函数：概览指标、审批路由分布与最近运行行数据。
  * 不依赖 Vue / Element Plus，便于用 Node 内置测试运行器直接测试。
  */
 import { EMPTY_TEXT, formatDate, formatDateTime, formatInteger, formatText } from './format.js'
-import { BUSINESS_ROLES, canAccessRoute } from './permission.js'
 import {
   APPROVAL_ROUTE_LABELS,
   POLICY_DECISION_LABELS,
@@ -15,66 +14,6 @@ import {
 
 /** 审批路由分布固定展示顺序（含策略拒绝结果）。 */
 export const HOME_ROUTE_KEYS = Object.freeze(['auto', 'approval', 'multi_approval', 'deny'])
-
-/** 首页快捷入口配置：与六模块导航中的已有页面保持一致（按模块顺序），按角色与权限过滤后展示。 */
-export const HOME_SHORTCUTS = Object.freeze([
-  Object.freeze({
-    path: '/product-research',
-    title: '选品调研发起',
-    description: '输入选品问题或关键词，同步执行九步 Pipeline、单工具分析或问答。',
-    permission: 'read',
-    roles: BUSINESS_ROLES
-  }),
-  Object.freeze({
-    path: '/product-research?lookup=1',
-    title: '选品调研结果',
-    description: '按运行 ID 查看步骤进度、数据来源与置信度、关键图表和调研报告。',
-    permission: 'read',
-    roles: BUSINESS_ROLES
-  }),
-  Object.freeze({
-    path: '/dashboard',
-    title: '供应链计划看板',
-    description: '查看运行概览、审批路由分布与最新补货动态。',
-    permission: 'read',
-    roles: BUSINESS_ROLES
-  }),
-  Object.freeze({
-    path: '/decision',
-    title: '演示 SKU 决策结果',
-    description: '试算演示 SKU 的补货建议、净缺口、货值与风险路由。',
-    permission: 'read',
-    roles: BUSINESS_ROLES
-  }),
-  Object.freeze({
-    path: '/drafts',
-    title: '补货建议与草稿',
-    description: '查看补货草稿详情，并按权限生成采购订单。',
-    permission: 'read',
-    roles: BUSINESS_ROLES
-  }),
-  Object.freeze({
-    path: '/approvals',
-    title: '审批中心',
-    description: '集中处理待审批采购单，支持通过或驳回。',
-    permission: 'read',
-    roles: BUSINESS_ROLES
-  }),
-  Object.freeze({
-    path: '/orders',
-    title: '采购订单与审计',
-    description: '查看采购订单、到货跟踪与动作账本。',
-    permission: 'read',
-    roles: BUSINESS_ROLES
-  }),
-  Object.freeze({
-    path: '/runs',
-    title: '运行记录与检查点',
-    description: '回看补货运行历史、停止原因与检查点状态。',
-    permission: 'read',
-    roles: BUSINESS_ROLES
-  })
-])
 
 /**
  * 把原始计数规范化为非负整数；空值、负数与非数字统一回退 0。
@@ -202,16 +141,4 @@ export function buildHomeRunRows(runs) {
       createdAt: formatDateTime(run.createdAt)
     }
   })
-}
-
-/**
- * 按当前角色权限过滤首页快捷入口，返回新数组副本。
- *
- * @param {string} role 当前角色。
- * @returns {Array<{path: string, title: string, description: string, permission: string, roles: string[]}>} 可访问入口列表。
- */
-export function buildHomeShortcuts(role) {
-  return HOME_SHORTCUTS.filter((item) =>
-    canAccessRoute(role, { roles: item.roles, permission: item.permission })
-  ).map((item) => ({ ...item }))
 }

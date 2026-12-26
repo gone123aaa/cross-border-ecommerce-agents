@@ -122,7 +122,6 @@ export function buildRunList(data) {
       status: resolveEnum(item.status),
       stopReason: resolveEnum(item.stopReason),
       approvalRoute: resolveEnum(item.approvalRoute),
-      idempotencyKey: formatText(item.idempotencyKey),
       createdBy: resolveRole(item.createdBy),
       createdAt: formatDateTime(item.createdAt),
       updatedAt: formatDateTime(item.updatedAt)
@@ -156,7 +155,6 @@ export function buildRunSummaryItems(detail) {
       APPROVAL_ROUTE_LABELS,
       APPROVAL_ROUTE_TAG_TYPES
     ),
-    { key: 'idempotencyKey', label: '幂等键', value: formatText(detail.idempotencyKey) },
     { key: 'createdBy', label: '创建人', value: resolveRole(detail.createdBy) },
     { key: 'createdAt', label: '创建时间', value: formatDateTime(detail.createdAt) },
     { key: 'updatedAt', label: '更新时间', value: formatDateTime(detail.updatedAt) }

@@ -28,15 +28,10 @@
           value-format="YYYY-MM-DD"
           format="YYYY-MM-DD"
           placeholder="选择决策日期"
+          clearable
           class="full-width"
         />
       </el-form-item>
-      <el-form-item label="幂等键" :error="errors.idempotencyKey">
-        <el-input v-model="form.idempotencyKey" placeholder="请输入幂等键" clearable />
-      </el-form-item>
-      <p class="form-tip">
-        同一幂等键与相同参数会返回原运行结果；相同幂等键但参数不同会生成幂等冲突的停止记录。
-      </p>
       <el-form-item label="自治档（可选）" :error="errors.autonomyLevel">
         <el-select
           v-model="form.autonomyLevel"
@@ -71,11 +66,12 @@
 <script setup>
 /**
  * 运行补货决策对话框：校验表单后调用 POST /runs，成功后通过 created 事件回传运行详情。
- * 仅具备 run 权限的角色可提交；权限判定与表单校验复用纯函数，后端 403 兜底。
+ * 仅具备 run 权限的角色可提交；幂等键在打开时自动生成且不向用户展示；后端 403 兜底。
  */
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { createRun } from '@/api/supplyChain'
+import { todayDateString } from '@/utils/format'
 import { AUTONOMY_LEVEL_LABELS, canRunDecision, validateRunForm } from '@/utils/supplyChain'
 
 const props = defineProps({
@@ -119,7 +115,8 @@ watch(
     if (!open) return
     const defaults = props.defaults || {}
     form.sku = typeof defaults.sku === 'string' ? defaults.sku : ''
-    form.asOf = typeof defaults.asOf === 'string' ? defaults.asOf : ''
+    form.asOf =
+      typeof defaults.asOf === 'string' && defaults.asOf ? defaults.asOf : todayDateString()
     form.idempotencyKey = createIdempotencyKey()
     form.autonomyLevel = ''
     errors.value = {}
@@ -134,6 +131,8 @@ watch(
  */
 async function handleSubmit() {
   if (!allowed.value || submitting.value) return
+  // 隐藏幂等键兜底：极端情况下未生成时在提交前补齐
+  if (!form.idempotencyKey) form.idempotencyKey = createIdempotencyKey()
   const result = validateRunForm(form)
   errors.value = result.errors
   if (!result.valid) return

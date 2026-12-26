@@ -35,7 +35,6 @@
       <header class="app-topbar">
         <div class="topbar-title">
           <span class="topbar-eyebrow">寰策 CrossMind · 跨境智能体平台</span>
-          <strong>{{ route.meta?.title || '首页' }}</strong>
         </div>
         <div class="topbar-account">
           <el-dropdown
@@ -106,7 +105,7 @@ function resolveRouteRecord(name) {
 const menuModules = computed(() =>
   buildMenuModules(NAV_MODULES, store.role, resolveRouteRecord)
 )
-// 当前高亮菜单项：详情路由高亮「结果详情」，带查询约束的入口按查询匹配
+// 当前高亮菜单项：结果详情路由高亮「调研发起」，带查询约束的入口按查询匹配
 const activeMenu = computed(() => resolveActiveMenu(menuModules.value, route))
 
 /**
@@ -218,30 +217,32 @@ async function handleLogout() {
   background: #f4f5f7;
 }
 .app-topbar {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: space-between;
-  min-height: 61px;
-  padding: 8px 28px;
+  min-height: 68px;
+  padding: 10px 28px;
   background: #fff;
   border-bottom: 1px solid #e6e8eb;
   gap: 12px;
 }
 .topbar-title {
+  grid-column: 2;
+  justify-self: center;
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
   min-width: 0;
 }
-.topbar-title strong {
-  font-size: 16px;
-}
 .topbar-eyebrow {
-  color: #68758a;
-  font-size: 11px;
-  letter-spacing: 0.08em;
+  color: #1f2430;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
 }
 .topbar-account {
+  grid-column: 3;
+  justify-self: end;
   display: flex;
   align-items: center;
   gap: 12px;

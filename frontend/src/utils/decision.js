@@ -1,10 +1,11 @@
 /**
- * 演示 SKU 决策结果页展示纯函数：停止条件提示、策略判定摘要与供应商推荐面板。
+ * 补货决策页展示纯函数：停止条件提示、策略判定摘要与供应商推荐面板。
  * 兼容只读试算预览（扁平字段）与运行/草稿详情（嵌套 supplier 字段），不依赖 Vue / Element Plus。
  */
 import {
   EMPTY_TEXT,
   formatCurrency,
+  formatDate,
   formatInteger,
   formatNumber,
   formatText
@@ -124,4 +125,28 @@ export function buildSupplierPanel(data) {
     ranked,
     hasRanked: ranked.length > 0
   }
+}
+
+/**
+ * 整理 ERP 补货参考清单条目为推荐表格行：格式化建议补货量与日均销量，保留紧急度与状态。
+ *
+ * @param {{ items?: Array<object> }|null|undefined} data 待补货 SKU 接口响应。
+ * @returns {Array<Record<string, string>>} 推荐行列表；非法项被过滤。
+ */
+export function buildCandidateRows(data) {
+  const source = data && typeof data === 'object' ? data : {}
+  const items = Array.isArray(source.items) ? source.items : []
+  return items
+    .filter(
+      (item) =>
+        item && typeof item === 'object' && !Array.isArray(item) && formatText(item.sku) !== EMPTY_TEXT
+    )
+    .map((item) => ({
+      sku: formatText(item.sku),
+      suggestedQty: formatInteger(item.suggestedQty),
+      dailySales: formatNumber(item.dailySales),
+      urgency: formatText(item.urgency),
+      statusText: formatText(item.statusText),
+      suggestedPurchaseDate: formatDate(item.suggestedPurchaseDate)
+    }))
 }

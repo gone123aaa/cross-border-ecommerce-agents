@@ -22,6 +22,7 @@ from contexts.supply_chain.domain.models import (
     ApprovalRoute,
     ApprovalStatus,
     AutonomyLevel,
+    DataSourceError,
     Draft,
     DraftStatus,
     ERPReceipt,
@@ -37,6 +38,7 @@ from contexts.supply_chain.domain.models import (
     PurchaseOrderRequest,
     PurchaseOrderStatus,
     ReplenishmentDecision,
+    ReplenishmentReferenceItem,
     RiskLevel,
     Role,
     Run,
@@ -56,6 +58,7 @@ from contexts.supply_chain.domain.ports import (
     InventoryRepository,
     PolicyVersionRepository,
     PurchaseOrderRepository,
+    ReplenishmentRecommendationRepository,
     RuleRepository,
     RunRepository,
     SalesRepository,
@@ -106,6 +109,14 @@ class PolicyVersionsView:
 
     active: PolicyVersion | None
     versions: list[PolicyVersion]
+
+
+@dataclass(frozen=True)
+class ReplenishmentCandidateScan:
+    """待补货 SKU 扫描结果：返回上限与命中的 ERP 补货参考条目。"""
+
+    limit: int
+    items: list[ReplenishmentReferenceItem]
 
 
 @dataclass(frozen=True)
@@ -368,6 +379,7 @@ class SupplyChainService:
         rule: RuleRepository,
         supplier: SupplierRepository,
         erp: ERPPort,
+        replenishment_source: ReplenishmentRecommendationRepository | None = None,
         drafts: DraftRepository,
         purchase_orders: PurchaseOrderRepository,
         approvals: ApprovalRepository,
@@ -384,6 +396,7 @@ class SupplyChainService:
         self._rule = rule
         self._supplier = supplier
         self._erp = erp
+        self._replenishment_source = replenishment_source
         self._drafts = drafts
         self._purchase_orders = purchase_orders
         self._approvals = approvals
@@ -646,6 +659,60 @@ class SupplyChainService:
     def get_run(self, run_id: str) -> Run | None:
         """按 ID 查询运行记录，不存在返回 None。"""
         return self._runs.get(run_id)
+
+    def list_replenishment_candidates(
+        self, *, limit: int = 10
+    ) -> ReplenishmentCandidateScan:
+        """读取 ERP 补货参考清单并提前校验销量可查性（只读，不落库）。
+
+        从补货参考清单取建议补货 SKU 后，按每条的建议补货日期调用销量端口
+        ``daily_avg`` 预校验：无建议补货日期或查不到销量的 SKU 不返回；最多检查
+        前 50 个清单条目直到凑满 ``limit`` 个可试算 SKU。
+
+        Args:
+            limit: 最多返回的待补货 SKU 数量，必须为正整数。
+
+        Returns:
+            返回上限与通过销量预校验的 ERP 补货参考条目。
+
+        Raises:
+            ValueError: limit 非正或未配置补货参考清单端口。
+            DataSourceError: ERP 补货清单读取失败，或所有已校验 SKU 的销量查询均失败。
+        """
+        if limit < 1:
+            raise ValueError("limit must be positive")
+        if self._replenishment_source is None:
+            raise ValueError("replenishment source is not configured")
+        raw_items = self._replenishment_source.list_replenishment_items(
+            limit=min(50, max(limit * 5, 20))
+        )
+        items: list[ReplenishmentReferenceItem] = []
+        seen: set[str] = set()
+        checked = 0
+        failed = 0
+        last_error: DataSourceError | None = None
+        for item in raw_items:
+            if len(items) >= limit:
+                break
+            sku = str(item.sku or "").strip()
+            if not sku or sku in seen or item.suggested_qty <= 0:
+                continue
+            seen.add(sku)
+            if item.suggested_purchase_date is None:
+                continue
+            checked += 1
+            try:
+                daily_avg = self._sales.daily_avg(sku, item.suggested_purchase_date)
+            except DataSourceError as exc:
+                failed += 1
+                last_error = exc
+                continue
+            if daily_avg is None:
+                continue
+            items.append(item)
+        if checked > 0 and failed == checked and last_error is not None:
+            raise last_error
+        return ReplenishmentCandidateScan(limit=limit, items=items)
 
     def list_runs(self) -> list[Run]:
         """列出全部运行记录（按创建时间升序）。"""

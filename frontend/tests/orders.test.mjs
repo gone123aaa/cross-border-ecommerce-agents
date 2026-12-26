@@ -386,7 +386,6 @@ test('buildLedgerList 格式化账本记录并文本化详情', () => {
     result: 'success',
     riskLevel: 'medium',
     approvalId: 'apr-1',
-    idempotencyKey: 'idem-1',
     policyVersion: 'v1',
     detail: '{"stage":"erp_place","message":"ok"}',
     createdAt: '2026-12-24 09:02:03'
@@ -399,7 +398,6 @@ test('buildLedgerList 格式化账本记录并文本化详情', () => {
     result: 'denied',
     riskLevel: '',
     approvalId: '—',
-    idempotencyKey: '—',
     policyVersion: '—',
     detail: 'plain text',
     createdAt: '2026-12-24 10:03:04'
@@ -420,7 +418,6 @@ test('buildLedgerList 对空输入与缺失字段回退', () => {
     result: '',
     riskLevel: '',
     approvalId: '—',
-    idempotencyKey: '—',
     policyVersion: '—',
     detail: '—',
     createdAt: '—'

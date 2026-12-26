@@ -33,7 +33,9 @@ import {
   STOP_REASON_TAG_TYPES,
   buildDecisionItems,
   buildDemoDecisionQuery,
+  buildReplenishmentCandidateQuery,
   buildLedgerQuery,
+  CANDIDATE_RESULT_LIMIT,
   buildPageQuery,
   canCreatePurchaseOrder,
   canDecideApproval,
@@ -182,6 +184,15 @@ test('buildDemoDecisionQuery 将驼峰参数映射为后端查询键并忽略空
   })
   assert.deepEqual(buildDemoDecisionQuery(), {})
   assert.deepEqual(buildDemoDecisionQuery(null), {})
+})
+
+test('buildReplenishmentCandidateQuery 规范化待补货返回数量', () => {
+  assert.equal(CANDIDATE_RESULT_LIMIT, 10)
+  assert.deepEqual(buildReplenishmentCandidateQuery(), { limit: 10 })
+  assert.deepEqual(buildReplenishmentCandidateQuery({ limit: 5 }), { limit: 5 })
+  assert.deepEqual(buildReplenishmentCandidateQuery({ limit: 999 }), { limit: 50 })
+  assert.deepEqual(buildReplenishmentCandidateQuery({ limit: 0 }), { limit: 10 })
+  assert.deepEqual(buildReplenishmentCandidateQuery({ limit: 'abc' }), { limit: 10 })
 })
 
 test('buildPageQuery 规范化分页参数并限制最大每页条数', () => {

@@ -79,7 +79,7 @@ class ProductResearchService:
         Args:
             query: 用户输入，空内容或非法站点由编排器抛出 DomainError。
             marketplace: 可选显式站点。
-            language: 可选输出语言。
+            language: 可选输出语言；未提供时默认中文。
             created_by: 发起用户名。
             force_refresh: 是否强制跳过缓存读取并覆盖写入（仅 planner 由接口层校验）。
 

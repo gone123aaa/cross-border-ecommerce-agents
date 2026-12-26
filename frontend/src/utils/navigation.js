@@ -35,7 +35,7 @@ function freezeItems(items) {
  * 六个一级模块导航配置（按需求文档模块顺序：
  * 平台通用、选品调研、供应链计划、利润与对账、广告与经营、客服退货与合规知识）。
  * 未实现的三个业务模块仅标记 planning，不配置入口、不建空白页；
- * 「结果详情」通过 /product-research?lookup=1 进入按运行 ID 查询，详情路由 /product-research/runs/:runId 高亮该项。
+ * 选品调研仅保留「调研发起」「历史记录」，结果详情路由 /product-research/runs/:runId 高亮「调研发起」。
  */
 export const NAV_MODULES = Object.freeze(
   [
@@ -60,21 +60,14 @@ export const NAV_MODULES = Object.freeze(
           key: 'product-research-run',
           title: '调研发起',
           routeName: 'ProductResearch',
-          path: '/product-research'
+          path: '/product-research',
+          activePrefixes: ['/product-research/runs/']
         },
         {
           key: 'product-research-history',
           title: '历史记录',
           routeName: 'ProductResearchHistory',
           path: '/product-research/history'
-        },
-        {
-          key: 'product-research-detail',
-          title: '结果详情',
-          routeName: 'ProductResearchRunDetail',
-          path: '/product-research',
-          query: { lookup: '1' },
-          activePrefixes: ['/product-research/runs/']
         }
       ]
     },
@@ -90,13 +83,13 @@ export const NAV_MODULES = Object.freeze(
         },
         {
           key: 'supply-chain-decision',
-          title: '演示 SKU 决策结果',
+          title: '补货决策',
           routeName: 'Decision',
           path: '/decision'
         },
         {
           key: 'supply-chain-drafts',
-          title: '补货建议与草稿',
+          title: '补货建议',
           routeName: 'Drafts',
           path: '/drafts'
         },
@@ -263,7 +256,7 @@ export function buildMenuModules(modules, role, resolveRoute) {
 
 /**
  * 计算当前路由应高亮的菜单索引。
- * 匹配优先级：前缀匹配（如结果详情 /product-research/runs/:runId）→ 带查询约束的入口 → 纯路径精确匹配。
+ * 匹配优先级：前缀匹配（如结果详情 /product-research/runs/:runId 高亮「调研发起」）→ 带查询约束的入口 → 纯路径精确匹配。
  *
  * @param {Array<object>|null|undefined} menuModules 已构建的菜单分组。
  * @param {{ path?: string, query?: Record<string, unknown> }|null|undefined} route 当前路由。
@@ -276,7 +269,7 @@ export function resolveActiveMenu(menuModules, route) {
   const query = route?.query && typeof route.query === 'object' ? route.query : {}
   const items = menuModules.flatMap((mod) => (Array.isArray(mod?.items) ? mod.items : []))
 
-  // 1. 前缀匹配：详情路由 /product-research/runs/:runId 高亮「结果详情」
+  // 1. 前缀匹配：详情路由 /product-research/runs/:runId 高亮「调研发起」
   for (const item of items) {
     const prefixes = Array.isArray(item?.activePrefixes) ? item.activePrefixes : []
     if (

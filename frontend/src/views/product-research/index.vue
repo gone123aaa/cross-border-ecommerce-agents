@@ -17,7 +17,7 @@
       <template #header>
         <div class="card-header">
           <strong>调研输入</strong>
-          <span class="muted">站点与语言可选，留空由后端按问题推断或使用默认值</span>
+          <span class="muted">站点可选，留空由后端按问题推断；输出语言默认中文</span>
         </div>
       </template>
 
@@ -59,16 +59,6 @@
                 :value="option.value"
               />
             </el-select>
-          </el-form-item>
-
-          <el-form-item label="输出语言" :error="errors.language" class="form-col">
-            <el-input
-              v-model="form.language"
-              :maxlength="RESEARCH_LANGUAGE_MAX_LENGTH"
-              show-word-limit
-              clearable
-              placeholder="可选，如 zh / en，留空由后端默认"
-            />
           </el-form-item>
         </div>
 
@@ -194,7 +184,7 @@
 
 <script setup>
 /**
- * 选品调研发起页：填写问题/站点/语言并调用 POST /product-research/runs 同步执行调研；
+ * 选品调研发起页：填写问题与站点并调用 POST /product-research/runs 同步执行调研；
  * 提交期间展示加载占位，返回后内联展示完整结果（步骤进度、降级来源标识、图表与报告），
  * 并提供按运行 ID 查看结果详情与跳转到独立结果详情页的入口；只读角色禁用提交并由后端 403 兜底。
  */
@@ -208,7 +198,6 @@ import {
   MARKETPLACE_OPTIONS,
   OVERSEAS_SOURCE_OPTIONS,
   RESEARCH_DATA_SOURCE_OPTIONS,
-  RESEARCH_LANGUAGE_MAX_LENGTH,
   RESEARCH_QUERY_MAX_LENGTH,
   RESEARCH_STEP_OPTIONS,
   buildRunDetailPath,
@@ -221,11 +210,10 @@ const route = useRoute()
 const router = useRouter()
 const store = useUserStore()
 
-// 表单状态：marketplace 与 language 留空表示不传，由后端默认处理；forceRefresh 仅计划员可选
+// 表单状态：marketplace 留空表示不传，由后端默认处理；forceRefresh 仅计划员可选
 const form = reactive({
   query: '',
   marketplace: '',
-  language: '',
   forceRefresh: false,
   dataSource: 'auto',
   steps: RESEARCH_STEP_OPTIONS.map((option) => option.value),
@@ -238,7 +226,7 @@ const runResult = ref(null)
 // 最近一次校验通过的载荷，供失败重试复用
 let lastPayload = null
 
-// 「结果详情」菜单入口状态：按运行 ID 跳转到独立结果详情页
+// 按运行 ID 查询结果的状态：跳转到独立结果详情页
 const lookupRunId = ref('')
 const lookupError = ref('')
 const lookupInputRef = ref(null)
@@ -248,7 +236,7 @@ const canRun = computed(() => canRunResearch(store.role))
 const canManageCacheFlag = computed(() => canManageCache(store.role))
 const detailPath = computed(() => buildRunDetailPath(runResult.value?.runId))
 
-// 通过侧边栏「结果详情」进入（?lookup=1）时聚焦运行 ID 输入框并滚动到查询卡片
+// 通过 ?lookup=1 进入（如首页「选品调研结果」快捷入口）时聚焦运行 ID 输入框并滚动到查询卡片
 watch(
   () => route.query.lookup,
   async (value) => {
@@ -292,7 +280,7 @@ async function handleSubmit() {
 /**
  * 执行调研请求：静默请求（错误在页面内联展示），成功后保存运行详情并提示。
  *
- * @param {{ query: string, marketplace?: string, language?: string, forceRefresh?: boolean }} payload 已校验请求载荷。
+ * @param {{ query: string, marketplace?: string, forceRefresh?: boolean }} payload 已校验请求载荷。
  * @returns {Promise<void>} 无返回值
  */
 async function executeRun(payload) {
@@ -331,7 +319,6 @@ function handleReset() {
   if (submitting.value) return
   form.query = ''
   form.marketplace = ''
-  form.language = ''
   form.forceRefresh = false
   form.dataSource = 'auto'
   form.steps = RESEARCH_STEP_OPTIONS.map((option) => option.value)

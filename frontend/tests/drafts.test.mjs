@@ -78,7 +78,6 @@ test('buildDraftList 格式化列表行并处理缺失与非法回退', () => {
     unitCost: '¥39.00',
     cargoValue: '¥2,808.00',
     status: 'po_created',
-    idempotencyKey: 'run-key-1',
     createdBy: '计划员',
     runId: 'run-1',
     createdAt: '2026-12-24 09:02:03'
@@ -96,7 +95,6 @@ test('buildDraftList 格式化列表行并处理缺失与非法回退', () => {
         unitCost: '—',
         cargoValue: '—',
         status: '',
-        idempotencyKey: '—',
         createdBy: '—',
         runId: '—',
         createdAt: '—'
@@ -139,7 +137,6 @@ test('buildDraftSummaryItems 格式化详情摘要与状态标签并处理空输
       'unitCost',
       'cargoValue',
       'status',
-      'idempotencyKey',
       'createdBy',
       'runId',
       'createdAt'
@@ -152,7 +149,6 @@ test('buildDraftSummaryItems 格式化详情摘要与状态标签并处理空输
   assert.equal(byKey.status.tagType, 'info')
   assert.equal(byKey.createdBy.value, '采购员')
   assert.equal(byKey.createdAt.value, '2026-12-24 09:02:03')
-  assert.equal(byKey.idempotencyKey.value, 'run-key-1')
 
   assert.deepEqual(buildDraftSummaryItems(null), [])
   assert.deepEqual(buildDraftSummaryItems({}), [
@@ -163,7 +159,6 @@ test('buildDraftSummaryItems 格式化详情摘要与状态标签并处理空输
     { key: 'unitCost', label: '采购单价', value: '—' },
     { key: 'cargoValue', label: '货值', value: '—' },
     { key: 'status', label: '状态', value: '—' },
-    { key: 'idempotencyKey', label: '幂等键', value: '—' },
     { key: 'createdBy', label: '创建人', value: '—' },
     { key: 'runId', label: '关联运行', value: '—' },
     { key: 'createdAt', label: '创建时间', value: '—' }

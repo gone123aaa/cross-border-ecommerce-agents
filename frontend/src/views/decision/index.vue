@@ -2,8 +2,8 @@
   <div class="decision-page">
     <header class="page-header">
       <div>
-        <h2>演示 SKU 决策结果</h2>
-        <p>调用只读试算接口展示补货决策结果、供应商推荐与解释（不落库）；查询条件留空时使用后端默认演示参数。</p>
+        <h2>补货决策</h2>
+        <p>调用只读试算接口展示补货决策结果、供应商推荐与解释（不落库）；查询条件留空时使用后端默认参数。</p>
       </div>
       <el-button
         v-if="canRun"
@@ -18,7 +18,7 @@
     <el-card shadow="never" class="query-card">
       <el-form :model="form" label-position="top" class="query-form" @submit.prevent="handlePreview">
         <el-form-item label="商品 SKU">
-          <el-input v-model="form.sku" placeholder="留空使用后端默认演示 SKU" clearable />
+          <el-input v-model="form.sku" placeholder="留空使用后端默认 SKU" clearable />
         </el-form-item>
         <el-form-item label="决策日期">
           <el-date-picker
@@ -26,18 +26,80 @@
             type="date"
             value-format="YYYY-MM-DD"
             format="YYYY-MM-DD"
-            placeholder="留空使用后端默认日期"
+            placeholder="选择决策日期（可选历史日期）"
             clearable
             class="full-width"
           />
-        </el-form-item>
-        <el-form-item label="幂等键（可选）">
-          <el-input v-model="form.idempotencyKey" placeholder="留空使用后端默认幂等键" clearable />
         </el-form-item>
         <el-form-item label=" " class="query-actions">
           <el-button type="primary" native-type="submit" :loading="loading">试算</el-button>
         </el-form-item>
       </el-form>
+    </el-card>
+
+    <el-card shadow="never" class="candidate-card">
+      <template #header>
+        <div class="card-header candidate-header">
+          <div class="candidate-heading">
+            <strong>待补货 SKU 推荐</strong>
+            <span class="candidate-sub">
+              从 ERP 补货参考清单读取建议补货量大于 0 的商品，并提前校验其在建议日期可查到销量，最多展示
+              {{ CANDIDATE_RESULT_LIMIT }} 个（只读不落库）；填入 SKU 与建议日期后可点击「试算」查看决策明细
+            </span>
+          </div>
+          <el-button
+            type="primary"
+            plain
+            :loading="candidatesLoading"
+            @click="loadCandidates"
+          >
+            获取待补货 SKU
+          </el-button>
+        </div>
+      </template>
+      <div v-if="candidateError" class="inline-error" role="alert">
+        <span>获取待补货 SKU 失败：{{ candidateError }}</span>
+        <el-button size="small" @click="loadCandidates">重新获取</el-button>
+      </div>
+      <template v-else>
+        <el-table
+          v-if="candidateRows.length"
+          v-loading="candidatesLoading"
+          :data="candidateRows"
+          size="small"
+          stripe
+        >
+          <el-table-column prop="sku" label="商品 SKU" min-width="150" show-overflow-tooltip />
+          <el-table-column prop="suggestedQty" label="建议补货量" min-width="110" align="right" />
+          <el-table-column prop="dailySales" label="日均销量" min-width="100" align="right" />
+          <el-table-column prop="urgency" label="紧急度" min-width="90" />
+          <el-table-column prop="statusText" label="状态" min-width="110" />
+          <el-table-column
+            prop="suggestedPurchaseDate"
+            label="建议补货日期"
+            min-width="120"
+          />
+          <el-table-column label="操作" min-width="130" fixed="right">
+            <template #default="{ row }">
+              <el-button link type="primary" @click="fillCandidate(row)">填入 SKU 与日期</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <el-empty
+          v-else-if="candidatesLoaded && !candidatesLoading"
+          description="暂无满足销量校验的待补货 SKU"
+          :image-size="60"
+        />
+        <p v-else-if="candidatesLoading" class="candidate-hint">
+          正在读取 ERP 补货参考清单并校验销量，最多可能需要 1–2 分钟...
+        </p>
+        <p v-else class="candidate-hint">
+          点击「获取待补货 SKU」后才会读取 ERP 补货参考清单。
+        </p>
+        <p v-if="candidatesLoaded && !candidatesLoading" class="candidate-meta">
+          共读取 {{ candidateMeta.count }} 个待补货 SKU（最多展示 {{ candidateMeta.limit }} 个）
+        </p>
+      </template>
     </el-card>
 
     <div v-loading="loading" class="result-area">
@@ -83,10 +145,6 @@
             <div class="meta-item">
               <span class="meta-label">策略版本</span>
               <strong class="meta-value">{{ policySummary.policyVersion }}</strong>
-            </div>
-            <div class="meta-item">
-              <span class="meta-label">幂等键</span>
-              <strong class="meta-value">{{ policySummary.idempotencyKey }}</strong>
             </div>
           </div>
         </el-card>
@@ -138,33 +196,43 @@
 
 <script setup>
 /**
- * 演示 SKU 决策结果页：查询表单调用只读试算接口，展示 19 项决策指标、
+ * 补货决策页：查询表单调用只读试算接口，展示 19 项决策指标、
  * 策略判定、推荐供应商与理由、决策解释与停止条件高亮；
  * 有 run 权限时可发起实际运行（落库），成功后跳转运行记录页携带 runId。
  */
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { fetchDemoDecision } from '@/api/supplyChain'
+import { fetchDemoDecision, fetchReplenishmentCandidates } from '@/api/supplyChain'
 import { useUserStore } from '@/stores/user'
 import DecisionDetail from '@/components/DecisionDetail.vue'
 import RunDecisionDialog from '@/components/RunDecisionDialog.vue'
-import { formatText } from '@/utils/format'
-import { canRunDecision } from '@/utils/supplyChain'
-import { buildPolicySummary, buildStopAlert, buildSupplierPanel } from '@/utils/decision'
+import { formatText, todayDateString } from '@/utils/format'
+import { CANDIDATE_RESULT_LIMIT, canRunDecision } from '@/utils/supplyChain'
+import {
+  buildCandidateRows,
+  buildPolicySummary,
+  buildStopAlert,
+  buildSupplierPanel
+} from '@/utils/decision'
 
 const router = useRouter()
 const store = useUserStore()
 
 const form = reactive({
   sku: '',
-  asOf: '',
-  idempotencyKey: ''
+  asOf: todayDateString()
 })
 const preview = ref(null)
 const loading = ref(false)
 const errorMessage = ref('')
 const dialogVisible = ref(false)
+// 待补货 SKU 推荐：手动点击后加载，不在页面打开时自动请求 ERP
+const candidatesLoading = ref(false)
+const candidateError = ref('')
+const candidateRows = ref([])
+const candidatesLoaded = ref(false)
+const candidateMeta = ref({ count: 0, limit: CANDIDATE_RESULT_LIMIT })
 // 记录最近一次试算参数，供失败重试复用
 let lastParams = {}
 
@@ -177,6 +245,61 @@ const runDefaults = computed(() => ({
   sku: preview.value?.sku || '',
   asOf: preview.value?.asOf || ''
 }))
+
+/**
+ * 手动扫描 ERP 商品目录并加载待补货 SKU 推荐；静默请求，失败时内联展示错误。
+ *
+ * @returns {Promise<void>} 无返回值。
+ */
+async function loadCandidates() {
+  if (candidatesLoading.value) return
+  candidatesLoading.value = true
+  candidateError.value = ''
+  try {
+    const data = await fetchReplenishmentCandidates(
+      { limit: CANDIDATE_RESULT_LIMIT },
+      // 逐 SKU 预校验销量耗时较长，单独放宽请求超时（默认 30s）
+      { silent: true, timeout: 180000 }
+    )
+    candidateRows.value = buildCandidateRows(data)
+    candidateMeta.value = {
+      count: candidateRows.value.length,
+      limit: Number.isFinite(Number(data?.limit))
+        ? Number(data.limit)
+        : CANDIDATE_RESULT_LIMIT
+    }
+    candidatesLoaded.value = true
+  } catch (err) {
+    candidateRows.value = []
+    candidatesLoaded.value = false
+    candidateError.value = err?.message || '请稍后重试'
+  } finally {
+    candidatesLoading.value = false
+  }
+}
+
+/**
+ * 把推荐行中的 SKU 填入试算表单，等待用户点击「试算」。
+ *
+ * @param {{ sku?: string }} row 推荐行。
+ * @returns {void}
+ */
+function fillCandidate(row) {
+  const sku = typeof row?.sku === 'string' ? row.sku : ''
+  if (!sku) return
+  const date =
+    typeof row?.suggestedPurchaseDate === 'string' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(row.suggestedPurchaseDate)
+      ? row.suggestedPurchaseDate
+      : ''
+  form.sku = sku
+  if (date) form.asOf = date
+  ElMessage.success(
+    date
+      ? `已填入 SKU ${sku} 与建议补货日期 ${date}，点击「试算」查看补货决策`
+      : `已填入 SKU ${sku}（该推荐无建议补货日期）`
+  )
+}
 
 /**
  * 调用只读试算接口加载决策预览；静默请求，失败时记录内联错误并清空旧结果。
@@ -206,8 +329,7 @@ async function loadPreview(params) {
 function handlePreview() {
   return loadPreview({
     sku: form.sku,
-    asOf: form.asOf,
-    idempotencyKey: form.idempotencyKey
+    asOf: form.asOf
   })
 }
 
@@ -234,11 +356,6 @@ function handleRunCreated(detail) {
   }
   router.push({ path: '/runs', query: { runId: String(runId) } })
 }
-
-onMounted(() => {
-  // 首屏使用空条件取后端默认演示参数
-  loadPreview({})
-})
 </script>
 
 <style scoped>
@@ -270,14 +387,46 @@ onMounted(() => {
   line-height: 1.7;
 }
 .query-card,
+.candidate-card,
 .info-card,
 .stop-alert {
   border-radius: 12px;
   border-color: #e6e8eb;
 }
+.candidate-header {
+  align-items: flex-start;
+}
+.candidate-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.candidate-sub {
+  color: #697483;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.6;
+}
+.candidate-hint,
+.candidate-meta {
+  margin: 0;
+  color: #8a94a3;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.candidate-meta {
+  margin-top: 10px;
+}
+.candidate-failed {
+  margin: 6px 0 0;
+  color: #b88230;
+  font-size: 12px;
+  line-height: 1.6;
+}
 .query-form {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
   gap: 0 16px;
   align-items: end;
 }

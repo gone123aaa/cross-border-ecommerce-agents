@@ -298,7 +298,6 @@
               </template>
             </el-table-column>
             <el-table-column prop="approvalId" label="审批单 ID" min-width="160" show-overflow-tooltip />
-            <el-table-column prop="idempotencyKey" label="幂等键" min-width="150" show-overflow-tooltip />
             <el-table-column prop="policyVersion" label="策略版本" min-width="90" />
             <el-table-column prop="detail" label="详情" min-width="220" show-overflow-tooltip />
             <el-table-column prop="createdAt" label="创建时间" min-width="170" />

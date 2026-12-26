@@ -80,7 +80,6 @@ test('buildRunList 格式化列表行并保留枚举原值', () => {
     status: 'pending_approval',
     stopReason: '',
     approvalRoute: 'approval',
-    idempotencyKey: 'key-1',
     createdBy: '计划员',
     createdAt: '2026-12-24 09:02:03',
     updatedAt: '2026-12-24 10:03:04'
@@ -99,7 +98,6 @@ test('buildRunList 处理缺失字段、未知角色与非法 total', () => {
         status: '',
         stopReason: '',
         approvalRoute: '',
-        idempotencyKey: '—',
         createdBy: '—',
         createdAt: '—',
         updatedAt: '—'
@@ -148,7 +146,6 @@ test('buildRunSummaryItems 构建详情摘要与枚举标签', () => {
       'status',
       'stopReason',
       'approvalRoute',
-      'idempotencyKey',
       'createdBy',
       'createdAt',
       'updatedAt'
@@ -164,7 +161,6 @@ test('buildRunSummaryItems 构建详情摘要与枚举标签', () => {
   assert.equal(byKey.stopReason.tagType, undefined)
   assert.equal(byKey.approvalRoute.value, '人工审批')
   assert.equal(byKey.approvalRoute.tagType, 'warning')
-  assert.equal(byKey.idempotencyKey.value, 'key-1')
   assert.equal(byKey.createdBy.value, '计划员')
   assert.equal(byKey.createdAt.value, '2026-12-24 09:02:03')
   assert.equal(byKey.updatedAt.value, '2026-12-24 10:03:04')
@@ -195,7 +191,6 @@ test('buildRunSummaryItems 处理空输入与未知枚举回退', () => {
     { key: 'status', label: '状态', value: '—' },
     { key: 'stopReason', label: '停止原因', value: '—' },
     { key: 'approvalRoute', label: '审批路由', value: '—' },
-    { key: 'idempotencyKey', label: '幂等键', value: '—' },
     { key: 'createdBy', label: '创建人', value: '—' },
     { key: 'createdAt', label: '创建时间', value: '—' },
     { key: 'updatedAt', label: '更新时间', value: '—' }
