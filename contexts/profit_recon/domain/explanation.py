@@ -35,6 +35,20 @@ UNSUPPORTED_CLAIM_TERMS: tuple[str, ...] = (
     "已到账",
     "已收款",
     "已认定",
+    "platform error",
+    "platform fault",
+    "platform overcharge",
+    "platform overcharged",
+    "overcharge",
+    "overcharged",
+    "caused by the platform",
+    "due to the platform",
+    "because of the platform",
+    "payment has been received",
+    "payment received",
+    "funds received",
+    "cost has been reversed",
+    "cost reversed",
 )
 _NEGATION_MARKERS: tuple[str, ...] = (
     "不",
@@ -50,6 +64,11 @@ _NEGATION_MARKERS: tuple[str, ...] = (
     "不要",
     "禁止",
     "切勿",
+)
+_EN_NEGATION_RE = re.compile(
+    r"\b(?:not|no|never|without|cannot|can't|isn't|aren't|doesn't|don't|didn't|"
+    r"won't|shouldn't|mustn't|nor|neither|unable)\b|\bfail(?:s|ed)?\s+to\b",
+    re.IGNORECASE,
 )
 _GUARD_REPLACEMENT = (
     "【待验证假设】该句包含缺少证据的因果或结论性表述，已替换为待核查事项，"
@@ -99,27 +118,48 @@ class AssumptionItem:
     difference: str | None = None
 
 
-def _is_negated(sentence: str, start: int) -> bool:
+def _is_negated(sentence: str, start: int, term: str) -> bool:
     """判断命中词前文是否存在否定语境，避免误伤「不认定平台多收费」等合规表述。"""
+    if term.isascii():
+        prefix = sentence[max(0, start - 36) : start]
+        return bool(_EN_NEGATION_RE.search(prefix))
     prefix = sentence[max(0, start - 10) : start]
     return any(marker in prefix for marker in _NEGATION_MARKERS)
 
 
+def _split_sentences(text: str) -> list[str]:
+    """按中英文句末标点与换行拆句，保留句间空白避免改动非命中内容。"""
+    pieces: list[str] = []
+    for token in _SENTENCE_PATTERN.findall(text):
+        if token == "\n":
+            pieces.append(token)
+            continue
+        parts = re.split(r"(?<=\.)(\s+)", token)
+        for part in parts:
+            if part:
+                pieces.append(part)
+    return pieces
+
+
 def _unsupported_terms(sentence: str) -> list[str]:
     """返回句子中全部非否定语境的无证据表述（按出现顺序，去掉被更长词包含的短词）。"""
+    lowered = sentence.lower()
     hits: list[tuple[int, str]] = []
     for term in UNSUPPORTED_CLAIM_TERMS:
-        start = sentence.find(term)
+        haystack = lowered if term.isascii() else sentence
+        needle = term.lower() if term.isascii() else term
+        start = haystack.find(needle)
         while start != -1:
-            if not _is_negated(sentence, start):
+            if not _is_negated(sentence, start, term):
                 hits.append((start, term))
-            start = sentence.find(term, start + len(term))
+            start = haystack.find(needle, start + len(needle))
     ordered = sorted(hits, key=lambda item: (item[0], -len(item[1])))
     result: list[str] = []
     for start, term in ordered:
+        term_lower = term.lower()
         contained = any(
             other != term
-            and term in other
+            and term_lower in other.lower()
             and other_start <= start
             and start + len(term) <= other_start + len(other)
             for other_start, other in hits
@@ -131,7 +171,7 @@ def _unsupported_terms(sentence: str) -> list[str]:
 
 
 def guard_explanation(text: str) -> GuardedExplanation:
-    """筛查模型解释中的无证据因果/结论句，并替换为待验证假设提示。
+    """筛查模型解释中的无证据因果/结论句（中文与英文），并替换为待验证假设提示。
 
     Args:
         text: 模型生成的解释文本。
@@ -143,10 +183,7 @@ def guard_explanation(text: str) -> GuardedExplanation:
         return GuardedExplanation(text="", guarded=False)
     pieces: list[str] = []
     replaced: list[str] = []
-    for token in _SENTENCE_PATTERN.findall(text):
-        if token == "\n":
-            pieces.append(token)
-            continue
+    for token in _split_sentences(text):
         matched_terms = _unsupported_terms(token)
         if not matched_terms:
             pieces.append(token)

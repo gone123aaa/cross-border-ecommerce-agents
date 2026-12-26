@@ -239,3 +239,37 @@ def test_refresh_changes_for_bridge_reconciliation_and_sensitivity() -> None:
     assert MODEL_BOUNDARY["canModifyLedger"] is False
     assert MODEL_BOUNDARY["canModifyRefund"] is False
     assert MODEL_BOUNDARY["statement"]
+
+
+def test_guard_explanation_handles_english_claims_and_negations() -> None:
+    """守卫覆盖英文无证据结论表述，并保留英文否定语境与未命中句子。"""
+    unsafe = (
+        "The difference is 0.06 USD. "
+        "The platform error caused an overcharge, and payment has been received."
+    )
+    result = guard_explanation(unsafe)
+    assert result.guarded is True
+    assert "The difference is 0.06 USD." in result.text
+    lowered = result.text.lower()
+    for term in ("platform error", "overcharge", "payment has been received"):
+        assert term not in lowered
+    assert "platform error" in result.replaced_claims
+    assert "overcharge" in result.replaced_claims
+    assert "payment has been received" in result.replaced_claims
+    assert "待验证假设" in result.text
+
+    safe = (
+        "The evidence does not support platform overcharge and is not a platform error. "
+        "No cost has been reversed, and payment has not been received."
+    )
+    safe_result = guard_explanation(safe)
+    assert safe_result.guarded is False and safe_result.text == safe
+    assert safe_result.replaced_claims == ()
+
+    mixed = "差异 0.06 美元。Platform error caused overcharge. 其余事实不变。"
+    mixed_result = guard_explanation(mixed)
+    assert mixed_result.guarded is True
+    assert "差异 0.06 美元。" in mixed_result.text
+    assert "其余事实不变。" in mixed_result.text
+    assert "platform error" not in mixed_result.text.lower()
+    assert "overcharge" not in mixed_result.text.lower()
