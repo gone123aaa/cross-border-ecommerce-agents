@@ -437,6 +437,62 @@ export function buildReplenishmentScanPayload(params = {}) {
   return payload
 }
 
+/** 扫描明细允许的状态过滤值。 */
+const SCAN_ITEM_STATUSES = Object.freeze([
+  'suggested',
+  'no_replenishment',
+  'stopped',
+  'failed'
+])
+
+/**
+ * 构建补货扫描历史列表查询参数：page ≥1、pageSize 1~100（默认 1/10）。
+ *
+ * @param {{ page?: unknown, pageSize?: unknown }} [params] 分页参数。
+ * @returns {{ page: number, pageSize: number }} 查询参数对象。
+ */
+export function buildReplenishmentScanListQuery(params = {}) {
+  const source = params && typeof params === 'object' ? params : {}
+  return {
+    page: toPositiveInt(source.page, 1, Number.MAX_SAFE_INTEGER),
+    pageSize: toPositiveInt(source.pageSize, 10, 100)
+  }
+}
+
+/**
+ * 构建补货扫描明细查询参数：page ≥1、pageSize 1~200（默认 1/100），仅保留合法状态过滤。
+ *
+ * @param {{ page?: unknown, pageSize?: unknown, status?: unknown }} [params] 分页与状态过滤。
+ * @returns {{ page: number, pageSize: number, status?: string }} 查询参数对象。
+ */
+export function buildReplenishmentScanItemsQuery(params = {}) {
+  const source = params && typeof params === 'object' ? params : {}
+  const query = {
+    page: toPositiveInt(source.page, 1, Number.MAX_SAFE_INTEGER),
+    pageSize: toPositiveInt(source.pageSize, 100, 200)
+  }
+  const status = cleanQueryValue(source.status)
+  if (status && SCAN_ITEM_STATUSES.includes(status)) query.status = status
+  return query
+}
+
+/**
+ * 构建定时扫描配置更新载荷：enabled 布尔化、dailyTime 默认 08:00、asOf 为空时传 null。
+ *
+ * @param {{ enabled?: unknown, dailyTime?: unknown, asOf?: unknown }} [params] 定时配置表单状态。
+ * @returns {{ enabled: boolean, dailyTime: string, asOf: string|null }} 请求体载荷。
+ */
+export function buildReplenishmentScanSchedulePayload(params = {}) {
+  const source = params && typeof params === 'object' ? params : {}
+  const dailyTime = cleanQueryValue(source.dailyTime) || '08:00'
+  const asOf = cleanQueryValue(source.asOf)
+  return {
+    enabled: Boolean(source.enabled),
+    dailyTime,
+    asOf: asOf || null
+  }
+}
+
 /**
  * 把值规范化为正整数；非法或越界时回退默认值，上限 100。
  *

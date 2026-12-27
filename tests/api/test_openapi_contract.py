@@ -19,8 +19,13 @@ FROZEN_ROUTES = {
     ("post", "/api/v1/supply-chain/control-plane/route"),
     ("get", "/api/v1/supply-chain/decisions/demo"),
     ("get", "/api/v1/supply-chain/replenishment-candidates"),
+    ("get", "/api/v1/supply-chain/replenishment-scans"),
     ("post", "/api/v1/supply-chain/replenishment-scans"),
     ("get", "/api/v1/supply-chain/replenishment-scans/{scanId}"),
+    ("get", "/api/v1/supply-chain/replenishment-scans/{scanId}/items"),
+    ("post", "/api/v1/supply-chain/replenishment-scans/{scanId}/retry-failed"),
+    ("get", "/api/v1/supply-chain/replenishment-scan-schedule"),
+    ("put", "/api/v1/supply-chain/replenishment-scan-schedule"),
     ("post", "/api/v1/supply-chain/runs"),
     ("get", "/api/v1/supply-chain/runs"),
     ("get", "/api/v1/supply-chain/runs/{runId}"),
@@ -165,6 +170,9 @@ def test_write_request_schemas_use_camel_case_fields(api: ApiHarness) -> None:
     scan_schema = schemas["ReplenishmentScanCreateRequest"]
     assert set(scan_schema["properties"]) == {"asOf", "limit", "skus"}
     assert "required" not in scan_schema or not scan_schema["required"]
+    schedule_schema = schemas["ReplenishmentScanScheduleUpdateRequest"]
+    assert set(schedule_schema["properties"]) == {"enabled", "dailyTime", "asOf"}
+    assert set(schedule_schema["required"]) == {"enabled", "dailyTime"}
     ads_schema = schemas["AnalysisCreateRequest"]
     assert set(ads_schema["properties"]) == {
         "dimension",

@@ -6,7 +6,10 @@ import request from './request'
 import {
   buildDemoDecisionQuery,
   buildReplenishmentCandidateQuery,
-  buildReplenishmentScanPayload
+  buildReplenishmentScanItemsQuery,
+  buildReplenishmentScanListQuery,
+  buildReplenishmentScanPayload,
+  buildReplenishmentScanSchedulePayload
 } from '@/utils/supplyChain'
 
 const BASE = '/supply-chain'
@@ -77,6 +80,80 @@ export function createReplenishmentScan(payload = {}, config = {}) {
  */
 export function fetchReplenishmentScan(scanId, config = {}) {
   return request.get(`${BASE}/replenishment-scans/${encodePath(scanId)}`, config)
+}
+
+/**
+ * 分页查询补货扫描批次历史（按开始时间倒序）。
+ *
+ * @param {{ page?: number, pageSize?: number }} [params] 分页参数
+ * @param {Record<string, unknown>} [config] 请求配置
+ * @returns {Promise<{ items: Array<Record<string, unknown>>, total: number, page: number, pageSize: number }>} 扫描历史分页结果
+ * @throws {Error} 请求失败时 reject
+ */
+export function fetchReplenishmentScans(params = {}, config = {}) {
+  return request.get(`${BASE}/replenishment-scans`, {
+    ...config,
+    params: buildReplenishmentScanListQuery(params)
+  })
+}
+
+/**
+ * 分页查询指定扫描批次的明细（可按状态筛选）。
+ *
+ * @param {string} scanId 扫描批次 ID
+ * @param {{ page?: number, pageSize?: number, status?: string }} [params] 分页与状态过滤
+ * @param {Record<string, unknown>} [config] 请求配置
+ * @returns {Promise<{ items: Array<Record<string, unknown>>, total: number, page: number, pageSize: number }>} 明细分页结果
+ * @throws {Error} 请求失败时 reject
+ */
+export function fetchReplenishmentScanItems(scanId, params = {}, config = {}) {
+  return request.get(`${BASE}/replenishment-scans/${encodePath(scanId)}/items`, {
+    ...config,
+    params: buildReplenishmentScanItemsQuery(params)
+  })
+}
+
+/**
+ * 重试指定扫描批次的失败 SKU：新建 retry 批次并后台异步执行。
+ *
+ * @param {string} scanId 来源扫描批次 ID
+ * @param {Record<string, unknown>} [config] 请求配置
+ * @returns {Promise<Record<string, unknown>>} 新建重试批次摘要（status=running）
+ * @throws {Error} 请求失败时 reject（无失败项 400、已有扫描 409）
+ */
+export function retryFailedReplenishmentScan(scanId, config = {}) {
+  return request.post(
+    `${BASE}/replenishment-scans/${encodePath(scanId)}/retry-failed`,
+    null,
+    config
+  )
+}
+
+/**
+ * 读取应用内定时扫描配置与下次执行时间。
+ *
+ * @param {Record<string, unknown>} [config] 请求配置
+ * @returns {Promise<{ enabled: boolean, dailyTime: string, asOf: string|null, updatedBy: string, updatedAt: string, nextRunAt: string|null }>} 定时配置
+ * @throws {Error} 请求失败时 reject
+ */
+export function fetchReplenishmentScanSchedule(config = {}) {
+  return request.get(`${BASE}/replenishment-scan-schedule`, config)
+}
+
+/**
+ * 更新应用内定时扫描配置（仅 planner）。
+ *
+ * @param {{ enabled?: boolean, dailyTime?: string, asOf?: string|null }} [payload] 定时配置载荷（驼峰）
+ * @param {Record<string, unknown>} [config] 请求配置
+ * @returns {Promise<{ enabled: boolean, dailyTime: string, asOf: string|null, updatedBy: string, updatedAt: string, nextRunAt: string|null }>} 更新后的定时配置
+ * @throws {Error} 请求失败时 reject
+ */
+export function updateReplenishmentScanSchedule(payload = {}, config = {}) {
+  return request.put(
+    `${BASE}/replenishment-scan-schedule`,
+    buildReplenishmentScanSchedulePayload(payload),
+    config
+  )
 }
 
 /**

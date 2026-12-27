@@ -3,6 +3,7 @@
 from datetime import date
 from functools import lru_cache
 from typing import Literal, Self
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -42,6 +43,9 @@ class Settings(BaseSettings):
     # 补货扫描：未显式传观察日时的默认观察日（为空回退 ERP_DEMO_AS_OF）；销量查询并发数。
     replenishment_scan_as_of: str = ""
     replenishment_scan_concurrency: int = Field(default=4, ge=1, le=8)
+    # 补货定时扫描：每日执行时间的时区解释与应用内调度线程开关。
+    replenishment_scan_timezone: str = "Asia/Shanghai"
+    replenishment_scheduler_enabled: bool = True
 
     # 广告与经营（模块四）：可选 LLM 解释默认关闭；广告事实分页上限防一次拉取过大。
     ads_llm_explanation_enabled: bool = False
@@ -130,6 +134,19 @@ class Settings(BaseSettings):
             date.fromisoformat(text)
         except ValueError as exc:
             raise ValueError("replenishment_scan_as_of must be an ISO date") from exc
+        return text
+
+    @field_validator("replenishment_scan_timezone")
+    @classmethod
+    def _validate_scan_timezone(cls, value: str) -> str:
+        """补货定时扫描时区必须是合法 IANA 时区名（非空）。"""
+        text = (value or "").strip()
+        if not text:
+            raise ValueError("replenishment_scan_timezone must not be empty")
+        try:
+            ZoneInfo(text)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError("replenishment_scan_timezone must be a valid IANA timezone") from exc
         return text
 
     @property

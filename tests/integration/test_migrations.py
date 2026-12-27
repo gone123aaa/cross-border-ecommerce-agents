@@ -33,6 +33,7 @@ EXPECTED_TABLES = {
     "platform_action_ledger",
     "replenishment_scans",
     "replenishment_scan_items",
+    "replenishment_scan_schedule",
     "ads_analysis_runs",
     "ads_experiments",
 }
@@ -229,7 +230,7 @@ def test_profit_migration_preserves_existing_tables_and_supports_snapshot_versio
         } == {("analysis_type", "business_date"), ("created_by",)}
         with engine.connect() as conn:
             assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-                "0006_ads_operations"
+                "0007_replenishment_scan_schedule"
             )
             assert conn.execute(text("SELECT is_active FROM policy_versions")).scalar_one() == 0
 
@@ -283,6 +284,7 @@ def test_profit_migration_preserves_existing_tables_and_supports_snapshot_versio
                 "platform_action_ledger",
                 "replenishment_scans",
                 "replenishment_scan_items",
+                "replenishment_scan_schedule",
                 "ads_analysis_runs",
                 "ads_experiments",
             }
@@ -292,3 +294,27 @@ def test_profit_migration_preserves_existing_tables_and_supports_snapshot_versio
             assert conn.execute(text("SELECT is_active FROM policy_versions")).scalar_one() == 0
     finally:
         engine.dispose()
+
+
+def test_schedule_migration_seeds_default_disabled_schedule(tmp_path: Path) -> None:
+    """迁移 0007 种入单行定时扫描配置：默认暂停、每日 08:00、观察日为空。"""
+    url = _db_url(tmp_path)
+    command.upgrade(_alembic_config(url), "head")
+    engine = create_db_engine(url)
+    try:
+        with engine.connect() as conn:
+            rows = conn.execute(
+                text(
+                    "SELECT id, enabled, daily_time, as_of, updated_by "
+                    "FROM replenishment_scan_schedule"
+                )
+            ).all()
+    finally:
+        engine.dispose()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.id == "default"
+    assert bool(row.enabled) is False
+    assert row.daily_time == "08:00"
+    assert row.as_of is None
+    assert row.updated_by == "system"

@@ -19,6 +19,7 @@ from contexts.supply_chain.domain.models import (
     DraftStatus,
     LedgerFilter,
     Permission,
+    ReplenishmentItemStatus,
     RiskLevel,
     Role,
     ScanTrigger,
@@ -33,6 +34,7 @@ from contexts.supply_chain.interface.dependencies import (
 from contexts.supply_chain.interface.schemas import (
     ControlPlaneRouteRequest,
     ReplenishmentScanCreateRequest,
+    ReplenishmentScanScheduleUpdateRequest,
     ResumeRequest,
     RunCreateRequest,
     paginate,
@@ -48,6 +50,8 @@ from contexts.supply_chain.interface.schemas import (
     serialize_purchase_order,
     serialize_replenishment_candidates,
     serialize_replenishment_scan,
+    serialize_replenishment_scan_item,
+    serialize_replenishment_scan_schedule,
     serialize_run_detail,
     serialize_run_summary,
 )
@@ -70,6 +74,7 @@ _APPROVE = Depends(require_permission(Permission.APPROVE))
 _REJECT = Depends(require_permission(Permission.REJECT))
 _RESUME = Depends(require_permission(Permission.RESUME))
 _ROLLBACK = Depends(require_permission(Permission.ROLLBACK_POLICY))
+_MANAGE_SCAN_SCHEDULE = Depends(require_permission(Permission.MANAGE_SCAN_SCHEDULE))
 
 
 def _pagination(
@@ -86,6 +91,33 @@ def _pagination(
         (页码, 每页条数) 元组。
     """
     return page, page_size
+
+
+def _scan_item_pagination(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=100, ge=1, le=200, alias="pageSize"),
+) -> tuple[int, int]:
+    """解析补货扫描明细分页参数（每页默认 100、最多 200）。"""
+    return page, page_size
+
+
+def _queue_replenishment_scan(
+    background_tasks: BackgroundTasks,
+    container: SupplyChainContainer,
+    scan_id: str,
+) -> None:
+    """把扫描批次加入 FastAPI 后台任务，用独立会话同步执行。"""
+
+    def _execute_scan() -> None:
+        """后台任务：使用独立会话执行扫描并把结果落库。"""
+        with container.session_factory() as session:
+            try:
+                container.service(session).execute_replenishment_scan(scan_id)
+            except ValueError:
+                # 批次已被清理或不存在时忽略后台错误，响应已返回。
+                return
+
+    background_tasks.add_task(_execute_scan)
 
 
 def _newest_first(
@@ -217,18 +249,39 @@ def create_replenishment_scan(
             triggered_by=role.value,
         )
     scan_id = scan.scan_id
-
-    def _execute_scan() -> None:
-        """后台任务：使用独立会话执行扫描并把结果落库。"""
-        with container.session_factory() as session:
-            try:
-                container.service(session).execute_replenishment_scan(scan_id)
-            except ValueError:
-                # 批次已被清理或不存在时忽略后台错误，响应已返回。
-                return
-
-    background_tasks.add_task(_execute_scan)
+    _queue_replenishment_scan(background_tasks, container, scan_id)
     return ok(serialize_replenishment_scan(scan))
+
+
+@router.get("/replenishment-scans")
+def list_replenishment_scans(
+    pagination: tuple[int, int] = Depends(_pagination),
+    _role: Role = _READ,
+    service: SupplyChainService = Depends(get_service),
+) -> dict[str, Any]:
+    """分页返回补货扫描批次历史（按开始时间倒序）。
+
+    Args:
+        pagination: 分页参数（page、pageSize 1~100）。
+        _role: 通过只读权限校验的角色（未使用）。
+        service: 请求级供应链应用服务。
+
+    Returns:
+        统一响应包装的分页扫描批次摘要列表。
+    """
+    page, page_size = pagination
+    with translate_domain_errors():
+        result = service.list_replenishment_scans(page=page, page_size=page_size)
+    return ok(
+        {
+            "items": [
+                serialize_replenishment_scan(scan) for scan in result["items"]
+            ],
+            "total": result["total"],
+            "page": result["page"],
+            "pageSize": result["pageSize"],
+        }
+    )
 
 
 @router.get("/replenishment-scans/{scanId}")
@@ -254,6 +307,129 @@ def get_replenishment_scan(
     if scan is None:
         raise NotFoundError("扫描批次不存在")
     return ok(serialize_replenishment_scan(scan))
+
+
+@router.get("/replenishment-scans/{scanId}/items")
+def list_replenishment_scan_items(
+    scanId: str,
+    status: ReplenishmentItemStatus | None = Query(default=None),
+    pagination: tuple[int, int] = Depends(_scan_item_pagination),
+    _role: Role = _READ,
+    service: SupplyChainService = Depends(get_service),
+) -> dict[str, Any]:
+    """分页返回指定扫描批次的明细（可按状态筛选）。
+
+    Args:
+        scanId: 扫描批次 ID。
+        status: 可选明细状态过滤。
+        pagination: 明细分页参数（page、pageSize 默认 100、最大 200）。
+        _role: 通过只读权限校验的角色（未使用）。
+        service: 请求级供应链应用服务。
+
+    Returns:
+        统一响应包装的明细分页结果。
+
+    Raises:
+        NotFoundError: 扫描批次不存在。
+    """
+    page, page_size = pagination
+    with translate_domain_errors():
+        result = service.list_replenishment_scan_items(
+            scanId, status=status, page=page, page_size=page_size
+        )
+    if result is None:
+        raise NotFoundError("扫描批次不存在")
+    return ok(
+        {
+            "items": [
+                serialize_replenishment_scan_item(item) for item in result["items"]
+            ],
+            "total": result["total"],
+            "page": result["page"],
+            "pageSize": result["pageSize"],
+        }
+    )
+
+
+@router.post("/replenishment-scans/{scanId}/retry-failed")
+def retry_failed_replenishment_scan(
+    scanId: str,
+    background_tasks: BackgroundTasks,
+    role: Role = _RUN,
+    container: SupplyChainContainer = Depends(get_supply_chain),
+    service: SupplyChainService = Depends(get_service),
+) -> dict[str, Any]:
+    """以指定批次的失败 SKU 新建重试扫描批次并后台异步执行。
+
+    Args:
+        scanId: 来源扫描批次 ID。
+        background_tasks: FastAPI 后台任务集合。
+        role: 通过 run 权限校验的角色（planner/buyer）。
+        container: 供应链容器（后台任务用独立会话执行扫描）。
+        service: 请求级供应链应用服务。
+
+    Returns:
+        统一响应包装的新建重试批次摘要（`status=running`、`trigger=retry`）。
+
+    Raises:
+        NotFoundError: 来源扫描批次不存在。
+        BadRequestError: 来源批次没有失败 SKU 或失败 SKU 超过 500 个。
+        ConflictError: 已有扫描正在执行。
+    """
+    with translate_domain_errors():
+        scan = service.retry_failed_scan(scanId, role=role)
+    if scan is None:
+        raise NotFoundError("扫描批次不存在")
+    _queue_replenishment_scan(background_tasks, container, scan.scan_id)
+    return ok(serialize_replenishment_scan(scan))
+
+
+@router.get("/replenishment-scan-schedule")
+def get_replenishment_scan_schedule(
+    role: Role = _READ,
+    service: SupplyChainService = Depends(get_service),
+) -> dict[str, Any]:
+    """读取应用内定时扫描配置与下次执行时间（只读权限）。
+
+    Args:
+        role: 通过只读权限校验的角色。
+        service: 请求级供应链应用服务。
+
+    Returns:
+        统一响应包装的定时配置（enabled/dailyTime/asOf/updatedBy/updatedAt/nextRunAt）。
+    """
+    with translate_domain_errors():
+        view = service.get_replenishment_scan_schedule(role=role)
+    return ok(serialize_replenishment_scan_schedule(view))
+
+
+@router.put("/replenishment-scan-schedule")
+def update_replenishment_scan_schedule(
+    body: ReplenishmentScanScheduleUpdateRequest,
+    role: Role = _MANAGE_SCAN_SCHEDULE,
+    service: SupplyChainService = Depends(get_service),
+) -> dict[str, Any]:
+    """更新应用内定时扫描配置（仅 planner）：启用/暂停、每日时间与观察日。
+
+    Args:
+        body: `{enabled, dailyTime, asOf?}`（拒绝未知字段）。
+        role: 通过 manage_scan_schedule 权限校验的角色（仅 planner）。
+        service: 请求级供应链应用服务。
+
+    Returns:
+        统一响应包装的更新后定时配置（含下次执行时间）。
+
+    Raises:
+        BadRequestError: 每日时间格式非法等校验失败。
+    """
+    with translate_domain_errors():
+        view = service.update_replenishment_scan_schedule(
+            enabled=body.enabled,
+            daily_time=body.daily_time,
+            as_of=body.as_of,
+            role=role,
+        )
+    return ok(serialize_replenishment_scan_schedule(view))
 
 
 @router.get("/dashboard/overview")

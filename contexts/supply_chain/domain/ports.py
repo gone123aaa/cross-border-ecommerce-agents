@@ -27,6 +27,7 @@ from contexts.supply_chain.domain.models import (
     ReplenishmentScan,
     ReplenishmentScanContext,
     ReplenishmentScanItem,
+    ReplenishmentScanSchedule,
     Role,
     Run,
     RunCheckpoint,
@@ -120,6 +121,16 @@ class ReplenishmentScanRepository(Protocol):
         """新增或覆盖保存扫描批次并返回持久化结果。"""
         ...
 
+    def list_scans(
+        self, *, limit: int, offset: int = 0
+    ) -> list[ReplenishmentScan]:
+        """按开始时间与 ID 倒序分页列出扫描批次。"""
+        ...
+
+    def count_scans(self) -> int:
+        """返回扫描批次总数。"""
+        ...
+
     def save_items(self, items: Sequence[ReplenishmentScanItem]) -> None:
         """批量保存扫描明细；同一批次 SKU 重复时抛 ValueError。"""
         ...
@@ -130,12 +141,35 @@ class ReplenishmentScanRepository(Protocol):
         *,
         status: ReplenishmentItemStatus | None = None,
         limit: int | None = None,
+        offset: int = 0,
     ) -> list[ReplenishmentScanItem]:
-        """按批次列出明细（保持写入顺序），可按状态过滤并限制条数。"""
+        """按批次列出明细（保持写入顺序），可按状态过滤并分页。"""
+        ...
+
+    def count_items(
+        self,
+        scan_id: str,
+        *,
+        status: ReplenishmentItemStatus | None = None,
+    ) -> int:
+        """统计批次明细数量，可按状态过滤。"""
         ...
 
     def mark_running_scans_failed(self, message: str) -> int:
         """把遗留运行中批次标记为失败并记录原因，返回受影响批次数。"""
+        ...
+
+
+@runtime_checkable
+class ReplenishmentScanScheduleRepository(Protocol):
+    """补货定时扫描配置仓储端口（单行配置）。"""
+
+    def get_schedule(self) -> ReplenishmentScanSchedule | None:
+        """返回定时扫描配置；不存在返回 None。"""
+        ...
+
+    def save_schedule(self, schedule: ReplenishmentScanSchedule) -> ReplenishmentScanSchedule:
+        """新增或覆盖保存定时扫描配置并返回持久化结果。"""
         ...
 
 

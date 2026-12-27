@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from contexts.supply_chain.domain.models import (
     ActionType,
@@ -633,3 +634,60 @@ class PolicyVersionRegistry:
         """按指定版本（缺省为当前版本）阈值对金额分级，用于跨版本复算。"""
         policy = self.active if version is None else self.get(version)
         return classify_risk(amount, policy.thresholds)
+
+
+def parse_daily_time(value: str) -> tuple[int, int]:
+    """解析每日执行时间 HH:MM（00:00~23:59）。
+
+    Args:
+        value: 时间字符串（严格两位时与分）。
+
+    Returns:
+        (hour, minute) 元组。
+
+    Raises:
+        ValueError: 非 HH:MM 格式或超出时间范围。
+    """
+    text = str(value or "").strip()
+    parts = text.split(":")
+    if (
+        len(parts) != 2
+        or len(parts[0]) != 2
+        or len(parts[1]) != 2
+        or not parts[0].isdigit()
+        or not parts[1].isdigit()
+    ):
+        raise ValueError("dailyTime must be HH:MM")
+    hour, minute = int(parts[0]), int(parts[1])
+    if hour > 23 or minute > 59:
+        raise ValueError("dailyTime must be HH:MM")
+    return hour, minute
+
+
+def compute_next_scan_run(
+    daily_time: str, *, now: datetime, timezone: str = "Asia/Shanghai"
+) -> datetime:
+    """计算下一次定时扫描执行时间（UTC aware）。
+
+    Args:
+        daily_time: 每日执行时间 HH:MM（在 timezone 时区解释）。
+        now: 当前时间（UTC 或任意带时区时间）。
+        timezone: IANA 时区名，默认 Asia/Shanghai。
+
+    Returns:
+        下次执行时间（UTC aware）；今天该时刻未到取今天，否则取次日。
+
+    Raises:
+        ValueError: 时间格式非法或时区不存在。
+    """
+    hour, minute = parse_daily_time(daily_time)
+    try:
+        tz = ZoneInfo(timezone)
+    except (ZoneInfoNotFoundError, ValueError, TypeError) as exc:
+        raise ValueError(f"unknown timezone: {timezone}") from exc
+    aware_now = now.astimezone(UTC) if now.tzinfo else now.replace(tzinfo=UTC)
+    local_now = aware_now.astimezone(tz)
+    candidate = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if candidate <= local_now:
+        candidate = candidate + timedelta(days=1)
+    return candidate.astimezone(UTC)

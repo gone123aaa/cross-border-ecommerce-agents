@@ -40,6 +40,7 @@ from contexts.supply_chain.domain.models import (
     ReplenishmentItemStatus,
     ReplenishmentScan,
     ReplenishmentScanItem,
+    ReplenishmentScanSchedule,
     ReplenishmentScanStatus,
     RiskLevel,
     Role,
@@ -61,6 +62,7 @@ from shared.infrastructure.db.models.supply_chain import (
     PurchaseOrderModel,
     ReplenishmentScanItemModel,
     ReplenishmentScanModel,
+    ReplenishmentScanScheduleModel,
     RunCheckpointModel,
     RunModel,
     UserModel,
@@ -903,18 +905,60 @@ class SqlReplenishmentScanRepository:
         *,
         status: ReplenishmentItemStatus | None = None,
         limit: int | None = None,
+        offset: int = 0,
     ) -> list[ReplenishmentScanItem]:
-        """按批次列出明细（按写入顺序），可按状态过滤并限制条数。"""
+        """按批次列出明细（按写入顺序），可按状态过滤并分页。"""
         statement = select(ReplenishmentScanItemModel).where(
             ReplenishmentScanItemModel.scan_id == scan_id
         )
         if status is not None:
             statement = statement.where(ReplenishmentScanItemModel.status == status.value)
         statement = statement.order_by(ReplenishmentScanItemModel.id)
+        if offset and offset > 0:
+            statement = statement.offset(offset)
         if limit is not None:
             statement = statement.limit(max(0, limit))
         rows = self._session.scalars(statement).all()
         return [_scan_item_to_domain(row) for row in rows]
+
+    def list_scans(
+        self, *, limit: int, offset: int = 0
+    ) -> list[ReplenishmentScan]:
+        """按开始时间与 ID 倒序分页列出扫描批次。"""
+        rows = self._session.scalars(
+            select(ReplenishmentScanModel)
+            .order_by(
+                ReplenishmentScanModel.started_at.desc(),
+                ReplenishmentScanModel.id.desc(),
+            )
+            .offset(max(0, offset))
+            .limit(max(0, limit))
+        ).all()
+        return [_scan_to_domain(row) for row in rows]
+
+    def count_scans(self) -> int:
+        """返回扫描批次总数。"""
+        total = self._session.scalar(
+            select(func.count()).select_from(ReplenishmentScanModel)
+        )
+        return int(total or 0)
+
+    def count_items(
+        self,
+        scan_id: str,
+        *,
+        status: ReplenishmentItemStatus | None = None,
+    ) -> int:
+        """统计批次明细数量，可按状态过滤。"""
+        statement = (
+            select(func.count())
+            .select_from(ReplenishmentScanItemModel)
+            .where(ReplenishmentScanItemModel.scan_id == scan_id)
+        )
+        if status is not None:
+            statement = statement.where(ReplenishmentScanItemModel.status == status.value)
+        total = self._session.scalar(statement)
+        return int(total or 0)
 
     def mark_running_scans_failed(self, message: str) -> int:
         """把遗留运行中批次标记为失败并记录原因，返回受影响批次数。"""
@@ -933,6 +977,52 @@ class SqlReplenishmentScanRepository:
         return len(rows)
 
 
+def _schedule_to_domain(row: ReplenishmentScanScheduleModel) -> ReplenishmentScanSchedule:
+    """把定时扫描配置 ORM 行还原为领域对象。"""
+    return ReplenishmentScanSchedule(
+        schedule_id=row.id,
+        enabled=bool(row.enabled),
+        daily_time=row.daily_time,
+        as_of=row.as_of,
+        updated_by=row.updated_by,
+        updated_at=_as_utc(row.updated_at),
+    )
+
+
+class SqlReplenishmentScanScheduleRepository:
+    """补货定时扫描配置仓储：单行配置读取与保存。"""
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def get_schedule(self) -> ReplenishmentScanSchedule | None:
+        """读取 default 定时配置；不存在返回 None。"""
+        row = self._session.get(ReplenishmentScanScheduleModel, "default")
+        return _schedule_to_domain(row) if row is not None else None
+
+    def save_schedule(
+        self, schedule: ReplenishmentScanSchedule
+    ) -> ReplenishmentScanSchedule:
+        """新增或覆盖保存定时配置并返回持久化结果。"""
+        row = self._session.get(
+            ReplenishmentScanScheduleModel, schedule.schedule_id
+        )
+        if row is None:
+            row = ReplenishmentScanScheduleModel(id=schedule.schedule_id)
+            self._session.add(row)
+        row.enabled = bool(schedule.enabled)
+        row.daily_time = schedule.daily_time.strip()
+        row.as_of = schedule.as_of
+        row.updated_by = schedule.updated_by
+        updated_at = schedule.updated_at or utcnow()
+        if updated_at.tzinfo is not None:
+            updated_at = updated_at.astimezone(UTC).replace(tzinfo=None)
+        row.updated_at = updated_at
+        _commit(self._session)
+        self._session.refresh(row)
+        return _schedule_to_domain(row)
+
+
 __all__ = [
     "SqlActionLedgerRepository",
     "SqlApprovalRepository",
@@ -941,6 +1031,7 @@ __all__ = [
     "SqlPolicyVersionRepository",
     "SqlPurchaseOrderRepository",
     "SqlReplenishmentScanRepository",
+    "SqlReplenishmentScanScheduleRepository",
     "SqlRunRepository",
     "SqlUserRepository",
     "PermissionDenied",

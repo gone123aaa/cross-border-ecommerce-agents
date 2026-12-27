@@ -18,12 +18,16 @@ from contexts.supply_chain.domain.models import (
     ReplenishmentItemStatus,
     ReplenishmentScan,
     ReplenishmentScanItem,
+    ReplenishmentScanSchedule,
     ReplenishmentScanStatus,
     RiskLevel,
     ScanTrigger,
     StopReason,
 )
-from contexts.supply_chain.infrastructure.repositories import SqlReplenishmentScanRepository
+from contexts.supply_chain.infrastructure.repositories import (
+    SqlReplenishmentScanRepository,
+    SqlReplenishmentScanScheduleRepository,
+)
 from shared.infrastructure.db.session import create_db_engine, create_session_factory
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -288,3 +292,97 @@ def test_mark_running_scans_failed(make_session: Callable[[], Session]) -> None:
     assert done is not None and done.status is ReplenishmentScanStatus.COMPLETED
     assert repo.get_running_scan() is None
     assert repo.mark_running_scans_failed("再次清理") == 0
+
+
+def test_list_scans_paginates_newest_first_and_counts(
+    make_session: Callable[[], Session],
+) -> None:
+    """历史列表按开始时间倒序分页，总数统计正确。"""
+    repo = SqlReplenishmentScanRepository(make_session())
+    base = datetime(2026, 12, 26, 8, 0, tzinfo=UTC)
+    for index in range(3):
+        repo.save_scan(
+            _make_scan(
+                f"scan-{index}",
+                started_at=base + timedelta(minutes=index),
+                finished_at=base + timedelta(minutes=index + 1),
+            )
+        )
+
+    first_page = repo.list_scans(limit=2, offset=0)
+    assert [scan.scan_id for scan in first_page] == ["scan-2", "scan-1"]
+    second_page = repo.list_scans(limit=2, offset=2)
+    assert [scan.scan_id for scan in second_page] == ["scan-0"]
+    assert repo.count_scans() == 3
+    assert repo.list_scans(limit=10, offset=10) == []
+
+
+def test_list_items_supports_offset_and_count_items(
+    make_session: Callable[[], Session],
+) -> None:
+    """明细查询支持 offset 分页，count_items 支持按状态统计。"""
+    repo = SqlReplenishmentScanRepository(make_session())
+    repo.save_scan(_make_scan("scan-1"))
+    repo.save_items(
+        [
+            ReplenishmentScanItem(
+                scan_id="scan-1",
+                sku=f"SKU-{index}",
+                as_of=date(2026, 1, 31),
+                status=status,
+            )
+            for index, status in enumerate(
+                (
+                    ReplenishmentItemStatus.SUGGESTED,
+                    ReplenishmentItemStatus.STOPPED,
+                    ReplenishmentItemStatus.FAILED,
+                ),
+                start=1,
+            )
+        ]
+    )
+
+    page = repo.list_items("scan-1", offset=1, limit=1)
+    assert [item.sku for item in page] == ["SKU-2"]
+    assert repo.count_items("scan-1") == 3
+    assert repo.count_items("scan-1", status=ReplenishmentItemStatus.FAILED) == 1
+    assert repo.count_items("missing") == 0
+
+
+def test_schedule_repository_reads_seeded_default_and_updates(
+    make_session: Callable[[], Session],
+) -> None:
+    """定时配置仓储：迁移种子默认为暂停/08:00/空观察日，保存后可往返读取。"""
+    repo = SqlReplenishmentScanScheduleRepository(make_session())
+    seeded = repo.get_schedule()
+    assert seeded is not None
+    assert seeded.schedule_id == "default"
+    assert seeded.enabled is False
+    assert seeded.daily_time == "08:00"
+    assert seeded.as_of is None
+    assert seeded.updated_by == "system"
+    assert seeded.updated_at is not None and seeded.updated_at.tzinfo is not None
+
+    updated_at = datetime(2026, 12, 27, 1, 30, tzinfo=UTC)
+    saved = repo.save_schedule(
+        ReplenishmentScanSchedule(
+            enabled=True,
+            daily_time="09:30",
+            as_of=date(2026, 11, 19),
+            updated_by="planner",
+            updated_at=updated_at,
+        )
+    )
+    assert saved.schedule_id == "default"
+    assert saved.enabled is True
+    assert saved.daily_time == "09:30"
+    assert saved.as_of == date(2026, 11, 19)
+    assert saved.updated_by == "planner"
+    assert saved.updated_at == updated_at
+
+    reloaded = repo.get_schedule()
+    assert reloaded is not None
+    assert reloaded.enabled is True
+    assert reloaded.daily_time == "09:30"
+    assert reloaded.as_of == date(2026, 11, 19)
+    assert reloaded.updated_by == "planner"

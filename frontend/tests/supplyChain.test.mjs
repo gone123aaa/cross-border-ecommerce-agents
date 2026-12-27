@@ -35,6 +35,9 @@ import {
   buildDemoDecisionQuery,
   buildReplenishmentCandidateQuery,
   buildReplenishmentScanPayload,
+  buildReplenishmentScanListQuery,
+  buildReplenishmentScanItemsQuery,
+  buildReplenishmentScanSchedulePayload,
   buildLedgerQuery,
   CANDIDATE_RESULT_LIMIT,
   buildPageQuery,
@@ -485,4 +488,49 @@ test('validateRunForm 校验运行决策表单并生成 camelCase 请求载荷',
   const weird = validateRunForm(null)
   assert.equal(weird.valid, false)
   assert.ok(weird.errors.sku)
+})
+
+test('扫描历史/明细查询与定时配置载荷构建规范化', () => {
+  assert.deepEqual(buildReplenishmentScanListQuery(), { page: 1, pageSize: 10 })
+  assert.deepEqual(buildReplenishmentScanListQuery({ page: 2, pageSize: 999 }), {
+    page: 2,
+    pageSize: 100
+  })
+  assert.deepEqual(buildReplenishmentScanListQuery({ page: 0, pageSize: 'bad' }), {
+    page: 1,
+    pageSize: 10
+  })
+
+  assert.deepEqual(buildReplenishmentScanItemsQuery(), { page: 1, pageSize: 100 })
+  assert.deepEqual(
+    buildReplenishmentScanItemsQuery({ page: 2, pageSize: 500, status: 'failed' }),
+    { page: 2, pageSize: 200, status: 'failed' }
+  )
+  assert.deepEqual(buildReplenishmentScanItemsQuery({ status: 'bogus' }), {
+    page: 1,
+    pageSize: 100
+  })
+  assert.deepEqual(buildReplenishmentScanItemsQuery({ status: ' stopped ' }), {
+    page: 1,
+    pageSize: 100,
+    status: 'stopped'
+  })
+
+  assert.deepEqual(
+    buildReplenishmentScanSchedulePayload({
+      enabled: true,
+      dailyTime: ' 09:30 ',
+      asOf: ' 2026-11-19 '
+    }),
+    { enabled: true, dailyTime: '09:30', asOf: '2026-11-19' }
+  )
+  assert.deepEqual(
+    buildReplenishmentScanSchedulePayload({ enabled: false, dailyTime: '', asOf: '' }),
+    { enabled: false, dailyTime: '08:00', asOf: null }
+  )
+  assert.deepEqual(buildReplenishmentScanSchedulePayload(null), {
+    enabled: false,
+    dailyTime: '08:00',
+    asOf: null
+  })
 })

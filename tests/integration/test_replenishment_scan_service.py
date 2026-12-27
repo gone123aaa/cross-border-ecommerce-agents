@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -18,9 +18,12 @@ from contexts.supply_chain.domain.models import (
     ReplenishmentItemStatus,
     ReplenishmentReferenceItem,
     ReplenishmentRule,
+    ReplenishmentScan,
+    ReplenishmentScanItem,
     ReplenishmentScanStatus,
     RiskLevel,
     Role,
+    ScanInProgressError,
     ScanTrigger,
     StopReason,
     SupplierQuote,
@@ -391,5 +394,296 @@ def test_scan_empty_pool_completes_with_zero_counts(tmp_path: Path) -> None:
         assert scan.scanned_count == 0
         assert scan.suggested_count == 0
         assert harness.scan_repo().list_items(scan.scan_id) == []
+    finally:
+        harness.close()
+
+
+def test_list_scans_and_items_history_pagination(tmp_path: Path) -> None:
+    """扫描历史与明细分页：按开始时间倒序、状态过滤、批次不存在返回 None、分页边界校验。"""
+    master = FakeMasterData()
+    _add_sku(
+        master,
+        "SKU-OK",
+        sales=Decimal("1"),
+        inventory=InventorySnapshot(on_hand_available=1000, fba_available=0),
+        rule=ReplenishmentRule(20, 14, 24, 24, Decimal("10")),
+        suppliers=default_suppliers(),
+    )
+    _add_sku(master, "SKU-FAIL", sales=Decimal("2"), rule=tee_rule(), suppliers=default_suppliers())
+    master.sku_errors[("daily_avg", "SKU-FAIL")] = DataSourceError("sales timeout")
+    master.replenishment_items = [_ref("SKU-OK"), _ref("SKU-FAIL")]
+    harness = Harness(tmp_path, master=master)
+    try:
+        first = harness.service().run_replenishment_scan(as_of=AS_OF, role=Role.PLANNER)
+        second = harness.service().run_replenishment_scan(
+            as_of=AS_OF, skus=["SKU-OK"], role=Role.PLANNER
+        )
+        assert first.failed_count == 1
+
+        page = harness.service().list_replenishment_scans(page=1, page_size=1)
+        assert page["total"] == 2
+        assert page["page"] == 1
+        assert page["pageSize"] == 1
+        assert [scan.scan_id for scan in page["items"]] == [second.scan_id]
+        page2 = harness.service().list_replenishment_scans(page=2, page_size=1)
+        assert [scan.scan_id for scan in page2["items"]] == [first.scan_id]
+        with pytest.raises(ValueError):
+            harness.service().list_replenishment_scans(page=0)
+        with pytest.raises(ValueError):
+            harness.service().list_replenishment_scans(page_size=101)
+
+        items_page = harness.service().list_replenishment_scan_items(
+            first.scan_id, page=1, page_size=1
+        )
+        assert items_page is not None
+        assert items_page["total"] == 2
+        assert len(items_page["items"]) == 1
+        items_page2 = harness.service().list_replenishment_scan_items(
+            first.scan_id, page=2, page_size=1
+        )
+        assert len(items_page2["items"]) == 1
+        failed_page = harness.service().list_replenishment_scan_items(
+            first.scan_id, status=ReplenishmentItemStatus.FAILED
+        )
+        assert failed_page is not None
+        assert failed_page["total"] == 1
+        assert [item.sku for item in failed_page["items"]] == ["SKU-FAIL"]
+        assert harness.service().list_replenishment_scan_items("scan-missing") is None
+        with pytest.raises(ValueError):
+            harness.service().list_replenishment_scan_items(first.scan_id, page_size=201)
+        with pytest.raises(ValueError):
+            harness.service().list_replenishment_scan_items(first.scan_id, page=0)
+    finally:
+        harness.close()
+
+
+def test_retry_failed_scan_creates_new_batch_with_failed_skus(tmp_path: Path) -> None:
+    """失败重试：仅取 failed SKU 新建 retry 批次（同观察日、保留源批次），权限与冲突校验。"""
+    master = FakeMasterData()
+    _add_sku(
+        master,
+        "SKU-OK",
+        sales=Decimal("1"),
+        inventory=InventorySnapshot(on_hand_available=1000, fba_available=0),
+        rule=ReplenishmentRule(20, 14, 24, 24, Decimal("10")),
+        suppliers=default_suppliers(),
+    )
+    _add_sku(master, "SKU-FAIL", sales=Decimal("2"), rule=tee_rule(), suppliers=default_suppliers())
+    master.sku_errors[("daily_avg", "SKU-FAIL")] = DataSourceError("sales timeout")
+    master.replenishment_items = [_ref("SKU-OK"), _ref("SKU-FAIL")]
+    harness = Harness(tmp_path, master=master)
+    try:
+        source = harness.service().run_replenishment_scan(as_of=AS_OF, role=Role.PLANNER)
+        assert source.failed_count == 1
+
+        with pytest.raises(PermissionDenied):
+            harness.service().retry_failed_scan(source.scan_id, role=Role.VIEWER)
+        assert harness.service().retry_failed_scan("scan-missing", role=Role.PLANNER) is None
+
+        master.sku_errors.pop(("daily_avg", "SKU-FAIL"), None)
+        retried = harness.service().retry_failed_scan(source.scan_id, role=Role.BUYER)
+        assert retried is not None
+        assert retried.status is ReplenishmentScanStatus.RUNNING
+        assert retried.trigger is ScanTrigger.RETRY
+        assert retried.triggered_by == "buyer"
+        assert retried.as_of == source.as_of
+        assert json.loads(retried.params_json or "{}") == {
+            "skus": ["SKU-FAIL"],
+            "retryOf": source.scan_id,
+        }
+        with pytest.raises(ScanInProgressError):
+            harness.service().retry_failed_scan(source.scan_id, role=Role.PLANNER)
+
+        finished = harness.service().execute_replenishment_scan(retried.scan_id)
+        assert finished.status is ReplenishmentScanStatus.COMPLETED
+        assert finished.scanned_count == 1
+        items = harness.scan_repo().list_items(retried.scan_id)
+        assert [item.sku for item in items] == ["SKU-FAIL"]
+        assert harness.scan_repo().get_scan(source.scan_id).failed_count == 1
+
+        no_failed = harness.service().run_replenishment_scan(
+            as_of=AS_OF, skus=["SKU-OK"], role=Role.PLANNER
+        )
+        with pytest.raises(ValueError):
+            harness.service().retry_failed_scan(no_failed.scan_id, role=Role.PLANNER)
+    finally:
+        harness.close()
+
+
+def test_retry_failed_scan_allows_up_to_500_skus(tmp_path: Path) -> None:
+    """重试失败项支持最多 500 个 SKU；超过 500 个拒绝。"""
+    harness = Harness(tmp_path)
+    try:
+        repo = harness.scan_repo()
+        repo.save_scan(
+            ReplenishmentScan(
+                scan_id="scan-101",
+                as_of=AS_OF,
+                status=ReplenishmentScanStatus.COMPLETED,
+                trigger=ScanTrigger.MANUAL,
+            )
+        )
+        repo.save_items(
+            [
+                ReplenishmentScanItem(
+                    scan_id="scan-101",
+                    sku=f"SKU-{index}",
+                    as_of=AS_OF,
+                    status=ReplenishmentItemStatus.FAILED,
+                    error_message="HTTP 503",
+                )
+                for index in range(101)
+            ]
+        )
+        retried = harness.service().retry_failed_scan("scan-101", role=Role.PLANNER)
+        assert retried is not None
+        params = json.loads(retried.params_json or "{}")
+        assert len(params["skus"]) == 101
+        assert params["retryOf"] == "scan-101"
+
+        repo.save_scan(
+            ReplenishmentScan(
+                scan_id="scan-501",
+                as_of=AS_OF,
+                status=ReplenishmentScanStatus.FAILED,
+                trigger=ScanTrigger.MANUAL,
+            )
+        )
+        repo.save_items(
+            [
+                ReplenishmentScanItem(
+                    scan_id="scan-501",
+                    sku=f"BIG-{index}",
+                    as_of=AS_OF,
+                    status=ReplenishmentItemStatus.FAILED,
+                )
+                for index in range(501)
+            ]
+        )
+        harness.service().mark_interrupted_scans_failed()
+        with pytest.raises(ValueError):
+            harness.service().retry_failed_scan("scan-501", role=Role.PLANNER)
+    finally:
+        harness.close()
+
+
+def test_scan_schedule_defaults_update_permissions_and_validation(tmp_path: Path) -> None:
+    """定时配置：默认暂停 08:00；仅 planner 可改；启用计算下次执行时间；暂停为 None。"""
+    harness = Harness(tmp_path)
+    now = datetime(2026, 12, 27, 1, 0, tzinfo=UTC)  # 上海 09:00
+    try:
+        default_view = harness.service().get_replenishment_scan_schedule(
+            role=Role.VIEWER, now=now
+        )
+        assert default_view.schedule.enabled is False
+        assert default_view.schedule.daily_time == "08:00"
+        assert default_view.schedule.as_of is None
+        assert default_view.schedule.updated_by == "system"
+        assert default_view.next_run_at is None
+
+        for role in (Role.BUYER, Role.VIEWER, Role.FINANCE):
+            with pytest.raises(PermissionDenied):
+                harness.service().update_replenishment_scan_schedule(
+                    enabled=True,
+                    daily_time="09:30",
+                    as_of=None,
+                    role=role,
+                    now=now,
+                )
+        with pytest.raises(PermissionDenied):
+            harness.service().get_replenishment_scan_schedule(
+                role=Role.FINANCE, now=now
+            )
+        with pytest.raises(ValueError):
+            harness.service().update_replenishment_scan_schedule(
+                enabled=True,
+                daily_time="25:00",
+                as_of=None,
+                role=Role.PLANNER,
+                now=now,
+            )
+
+        updated = harness.service().update_replenishment_scan_schedule(
+            enabled=True,
+            daily_time="09:30",
+            as_of=date(2026, 11, 19),
+            role=Role.PLANNER,
+            now=now,
+        )
+        assert updated.schedule.enabled is True
+        assert updated.schedule.daily_time == "09:30"
+        assert updated.schedule.as_of == date(2026, 11, 19)
+        assert updated.schedule.updated_by == "planner"
+        assert updated.next_run_at == datetime(2026, 12, 27, 1, 30, tzinfo=UTC)
+
+        fetched = harness.service().get_replenishment_scan_schedule(
+            role=Role.VIEWER, now=now
+        )
+        assert fetched.schedule.enabled is True
+        assert fetched.schedule.as_of == date(2026, 11, 19)
+
+        paused = harness.service().update_replenishment_scan_schedule(
+            enabled=False,
+            daily_time="09:30",
+            as_of=None,
+            role=Role.PLANNER,
+            now=now,
+        )
+        assert paused.schedule.enabled is False
+        assert paused.schedule.as_of is None
+        assert paused.next_run_at is None
+    finally:
+        harness.close()
+
+
+def test_run_scheduled_scan_skips_paused_or_running_and_uses_as_of(tmp_path: Path) -> None:
+    """定时执行：暂停跳过不读 ERP；观察日取配置或回退默认；已有扫描运行时跳过。"""
+    master = FakeMasterData()
+    master.replenishment_items = [_ref(SKU)]
+    harness = Harness(tmp_path, master=master)
+    now = datetime(2026, 12, 27, 1, 0, tzinfo=UTC)
+    try:
+        assert harness.service().run_scheduled_scan() is None
+        assert master.scan_context_calls == 0
+
+        harness.service().update_replenishment_scan_schedule(
+            enabled=True,
+            daily_time="08:00",
+            as_of=date(2026, 11, 19),
+            role=Role.PLANNER,
+            now=now,
+        )
+        scan = harness.service().run_scheduled_scan()
+        assert scan is not None
+        assert scan.trigger is ScanTrigger.SCHEDULE
+        assert scan.triggered_by == "scheduler"
+        assert scan.as_of == date(2026, 11, 19)
+        assert scan.status is ReplenishmentScanStatus.COMPLETED
+
+        harness.service().update_replenishment_scan_schedule(
+            enabled=True,
+            daily_time="08:00",
+            as_of=None,
+            role=Role.PLANNER,
+            now=now,
+        )
+        fallback = harness.service().run_scheduled_scan()
+        assert fallback is not None
+        assert fallback.as_of == AS_OF
+
+        harness.service().start_replenishment_scan(as_of=AS_OF, role=Role.PLANNER)
+        before = len(harness.scan_repo().list_scans(limit=100))
+        assert harness.service().run_scheduled_scan() is None
+        assert len(harness.scan_repo().list_scans(limit=100)) == before
+
+        harness.service().mark_interrupted_scans_failed()
+        harness.service().update_replenishment_scan_schedule(
+            enabled=False,
+            daily_time="08:00",
+            as_of=None,
+            role=Role.PLANNER,
+            now=now,
+        )
+        assert harness.service().run_scheduled_scan() is None
     finally:
         harness.close()

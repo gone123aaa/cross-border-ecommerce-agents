@@ -46,6 +46,7 @@ from contexts.supply_chain.domain.models import (
     ReplenishmentScan,
     ReplenishmentScanContext,
     ReplenishmentScanItem,
+    ReplenishmentScanSchedule,
     ReplenishmentScanStatus,
     RiskLevel,
     Role,
@@ -71,6 +72,7 @@ from contexts.supply_chain.domain.ports import (
     ReplenishmentRecommendationRepository,
     ReplenishmentScanContextRepository,
     ReplenishmentScanRepository,
+    ReplenishmentScanScheduleRepository,
     RuleRepository,
     RunRepository,
     SalesRepository,
@@ -81,6 +83,7 @@ from contexts.supply_chain.domain.rules import (
     check_permission,
     classify_risk,
     compute_arrival_tracking,
+    compute_next_scan_run,
     compute_replenishment,
     create_purchase_order,
     evaluate_policy,
@@ -130,6 +133,14 @@ class ReplenishmentCandidateScan:
     scan: ReplenishmentScan | None
     limit: int
     items: list[ReplenishmentScanItem]
+
+
+@dataclass(frozen=True)
+class ReplenishmentScanScheduleView:
+    """定时扫描配置视图：配置本身与下次执行时间（暂停时为 None）。"""
+
+    schedule: ReplenishmentScanSchedule
+    next_run_at: datetime | None
 
 
 @dataclass(frozen=True)
@@ -402,8 +413,10 @@ class SupplyChainService:
         replenishment_source: ReplenishmentRecommendationRepository | None = None,
         scan_data: ReplenishmentScanContextRepository | None = None,
         scans: ReplenishmentScanRepository | None = None,
+        schedules: ReplenishmentScanScheduleRepository | None = None,
         scan_concurrency: int = 1,
         scan_default_as_of: date | None = None,
+        scan_timezone: str = "Asia/Shanghai",
         drafts: DraftRepository,
         purchase_orders: PurchaseOrderRepository,
         approvals: ApprovalRepository,
@@ -423,8 +436,10 @@ class SupplyChainService:
         self._replenishment_source = replenishment_source
         self._scan_data = scan_data
         self._scans = scans
+        self._schedules = schedules
         self._scan_concurrency = max(1, int(scan_concurrency))
         self._scan_default_as_of = scan_default_as_of
+        self._scan_timezone = scan_timezone.strip() or "Asia/Shanghai"
         self._drafts = drafts
         self._purchase_orders = purchase_orders
         self._approvals = approvals
@@ -725,16 +740,20 @@ class SupplyChainService:
         role: Role,
         trigger: ScanTrigger = ScanTrigger.MANUAL,
         triggered_by: str = "",
+        max_skus: int = 100,
+        retry_of: str | None = None,
     ) -> ReplenishmentScan:
         """创建运行中的补货扫描批次并持久化参数（同一时刻只允许一个扫描）。
 
         Args:
             as_of: 观察日；缺省取配置的默认观察日。
             limit: 最多扫描的补货清单 SKU 数量（1~500）；缺省扫描全部。
-            skus: 可选 SKU 过滤列表（去重后 1~100 个），仅保留补货清单内的 SKU。
+            skus: 可选 SKU 过滤列表（去重后 1~max_skus 个），仅保留补货清单内的 SKU。
             role: 触发角色，需具备 run 权限。
-            trigger: 触发来源（manual/script）。
+            trigger: 触发来源（manual/script/schedule/retry）。
             triggered_by: 触发人标识；缺省使用角色名。
+            max_skus: SKU 列表数量上限，手动创建默认 100，重试失败项最多 500。
+            retry_of: 重试来源批次 ID（写入 params_json 供审计）。
 
         Returns:
             新建的 running 状态扫描批次。
@@ -752,12 +771,16 @@ class SupplyChainService:
             raise ValueError("as_of is required")
         if limit is not None and (limit < 1 or limit > 500):
             raise ValueError("limit must be between 1 and 500")
-        normalized_skus = self._normalize_scan_skus(skus)
+        if max_skus < 1 or max_skus > 500:
+            raise ValueError("max_skus must be between 1 and 500")
+        normalized_skus = self._normalize_scan_skus(skus, max_items=max_skus)
         params: dict[str, Any] = {}
         if limit is not None:
             params["limit"] = limit
         if normalized_skus is not None:
             params["skus"] = normalized_skus
+        if retry_of:
+            params["retryOf"] = retry_of
         with _lock_for("replenishment_scan", "global"):
             if self._scans.get_running_scan() is not None:
                 raise ScanInProgressError()
@@ -773,8 +796,10 @@ class SupplyChainService:
             return self._scans.save_scan(scan)
 
     @staticmethod
-    def _normalize_scan_skus(skus: Sequence[str] | None) -> list[str] | None:
-        """去重清洗指定 SKU 列表；为空或超过 100 个时抛出 ValueError。"""
+    def _normalize_scan_skus(
+        skus: Sequence[str] | None, *, max_items: int = 100
+    ) -> list[str] | None:
+        """去重清洗指定 SKU 列表；为空或超过 max_items 个时抛出 ValueError。"""
         if skus is None:
             return None
         cleaned: list[str] = []
@@ -786,8 +811,8 @@ class SupplyChainService:
                 cleaned.append(sku)
         if not cleaned:
             raise ValueError("skus must not be empty")
-        if len(cleaned) > 100:
-            raise ValueError("skus must not exceed 100")
+        if len(cleaned) > max_items:
+            raise ValueError(f"skus must not exceed {max_items}")
         return cleaned
 
     def execute_replenishment_scan(self, scan_id: str) -> ReplenishmentScan:
@@ -848,6 +873,230 @@ class SupplyChainService:
         if self._scans is None:
             raise ValueError("replenishment scan repository is not configured")
         return self._scans.mark_running_scans_failed(message)
+
+    def list_replenishment_scans(
+        self, *, page: int = 1, page_size: int = 20
+    ) -> dict[str, Any]:
+        """分页列出补货扫描批次历史（按开始时间倒序）。
+
+        Args:
+            page: 页码（≥1）。
+            page_size: 每页条数（1~100）。
+
+        Returns:
+            {items, total, page, pageSize} 分页字典。
+
+        Raises:
+            ValueError: 分页参数非法或未配置扫描仓储。
+        """
+        if page < 1:
+            raise ValueError("page must be >= 1")
+        if page_size < 1 or page_size > 100:
+            raise ValueError("pageSize must be between 1 and 100")
+        if self._scans is None:
+            raise ValueError("replenishment scan repository is not configured")
+        offset = (page - 1) * page_size
+        items = self._scans.list_scans(limit=page_size, offset=offset)
+        return {
+            "items": items,
+            "total": self._scans.count_scans(),
+            "page": page,
+            "pageSize": page_size,
+        }
+
+    def list_replenishment_scan_items(
+        self,
+        scan_id: str,
+        *,
+        status: ReplenishmentItemStatus | None = None,
+        page: int = 1,
+        page_size: int = 100,
+    ) -> dict[str, Any] | None:
+        """分页列出指定扫描批次的明细（可按状态筛选）；批次不存在返回 None。
+
+        Args:
+            scan_id: 扫描批次 ID。
+            status: 可选明细状态过滤。
+            page: 页码（≥1）。
+            page_size: 每页条数（1~200）。
+
+        Returns:
+            {items, total, page, pageSize} 分页字典；批次不存在返回 None。
+
+        Raises:
+            ValueError: 分页参数非法或未配置扫描仓储。
+        """
+        if page < 1:
+            raise ValueError("page must be >= 1")
+        if page_size < 1 or page_size > 200:
+            raise ValueError("pageSize must be between 1 and 200")
+        if self._scans is None:
+            raise ValueError("replenishment scan repository is not configured")
+        if self._scans.get_scan(scan_id) is None:
+            return None
+        offset = (page - 1) * page_size
+        items = self._scans.list_items(
+            scan_id, status=status, limit=page_size, offset=offset
+        )
+        total = self._scans.count_items(scan_id, status=status)
+        return {
+            "items": items,
+            "total": total,
+            "page": page,
+            "pageSize": page_size,
+        }
+
+    def retry_failed_scan(
+        self, scan_id: str, *, role: Role
+    ) -> ReplenishmentScan | None:
+        """以指定批次的 failed SKU 创建新的重试扫描批次（同一时刻只允许一个扫描）。
+
+        Args:
+            scan_id: 来源扫描批次 ID。
+            role: 触发角色，需具备 run 权限（planner/buyer）。
+
+        Returns:
+            新建的 running 扫描批次；来源批次不存在返回 None。
+
+        Raises:
+            PermissionDenied: 角色无 run 权限。
+            ScanInProgressError: 已有运行中的扫描批次。
+            ValueError: 来源批次无失败项、失败 SKU 超过 500 个或未配置扫描仓储。
+        """
+        check_permission(role, Permission.RUN)
+        if self._scans is None:
+            raise ValueError("replenishment scan repository is not configured")
+        source = self._scans.get_scan(scan_id)
+        if source is None:
+            return None
+        failed_items = self._scans.list_items(
+            scan_id, status=ReplenishmentItemStatus.FAILED
+        )
+        if not failed_items:
+            raise ValueError("该扫描批次没有失败 SKU")
+        failed_skus: list[str] = []
+        seen: set[str] = set()
+        for item in failed_items:
+            if item.sku not in seen:
+                seen.add(item.sku)
+                failed_skus.append(item.sku)
+        if len(failed_skus) > 500:
+            raise ValueError("失败 SKU 超过 500 个，无法一次重试")
+        return self.start_replenishment_scan(
+            as_of=source.as_of,
+            skus=failed_skus,
+            role=role,
+            trigger=ScanTrigger.RETRY,
+            triggered_by=role.value,
+            max_skus=500,
+            retry_of=scan_id,
+        )
+
+    def _schedule_view(
+        self,
+        schedule: ReplenishmentScanSchedule,
+        *,
+        now: datetime | None = None,
+    ) -> ReplenishmentScanScheduleView:
+        """构造定时扫描配置视图并计算下次执行时间（暂停时为 None）。"""
+        next_run_at = None
+        if schedule.enabled:
+            current = now or datetime.now(UTC)
+            next_run_at = compute_next_scan_run(
+                schedule.daily_time, now=current, timezone=self._scan_timezone
+            )
+        return ReplenishmentScanScheduleView(schedule=schedule, next_run_at=next_run_at)
+
+    def get_replenishment_scan_schedule(
+        self, *, role: Role, now: datetime | None = None
+    ) -> ReplenishmentScanScheduleView:
+        """读取定时扫描配置与下次执行时间（只读权限）。
+
+        Args:
+            role: 当前角色。
+            now: 可选当前时间（测试注入）；缺省取当前 UTC 时间。
+
+        Returns:
+            定时配置视图。
+
+        Raises:
+            PermissionDenied: 角色无 read 权限（finance）。
+            ValueError: 未配置定时配置仓储。
+        """
+        check_permission(role, Permission.READ)
+        if self._schedules is None:
+            raise ValueError("replenishment scan schedule repository is not configured")
+        schedule = self._schedules.get_schedule() or ReplenishmentScanSchedule()
+        return self._schedule_view(schedule, now=now)
+
+    def update_replenishment_scan_schedule(
+        self,
+        *,
+        enabled: bool,
+        daily_time: str,
+        as_of: date | None,
+        role: Role,
+        now: datetime | None = None,
+    ) -> ReplenishmentScanScheduleView:
+        """更新定时扫描配置（仅 planner）；保存后返回配置与下次执行时间。
+
+        Args:
+            enabled: 是否启用定时扫描（False 为暂停）。
+            daily_time: 每日执行时间 HH:MM。
+            as_of: 定时扫描观察日；None 表示使用配置默认观察日。
+            role: 当前角色，需具备 manage_scan_schedule 权限。
+            now: 可选当前时间（测试注入）。
+
+        Returns:
+            更新后的定时配置视图。
+
+        Raises:
+            PermissionDenied: 角色无 manage_scan_schedule 权限。
+            ValueError: 时间格式非法或未配置定时配置仓储。
+        """
+        check_permission(role, Permission.MANAGE_SCAN_SCHEDULE)
+        if self._schedules is None:
+            raise ValueError("replenishment scan schedule repository is not configured")
+        current = now or datetime.now(UTC)
+        schedule = ReplenishmentScanSchedule(
+            enabled=bool(enabled),
+            daily_time=str(daily_time or "").strip(),
+            as_of=as_of,
+            updated_by=role.value,
+            updated_at=current,
+        )
+        saved = self._schedules.save_schedule(schedule)
+        return self._schedule_view(saved, now=current)
+
+    def run_scheduled_scan(self) -> ReplenishmentScan | None:
+        """执行一次应用内定时扫描：暂停、配置缺失或已有扫描运行时跳过。
+
+        Returns:
+            新建并执行完成的扫描批次；跳过时返回 None。
+
+        Raises:
+            ValueError: 未配置扫描仓储/定时配置仓储。
+        """
+        if self._scans is None or self._schedules is None:
+            raise ValueError("replenishment scan is not configured")
+        schedule = self._schedules.get_schedule()
+        if schedule is None or not schedule.enabled:
+            return None
+        as_of = schedule.as_of if schedule.as_of is not None else self._scan_default_as_of
+        if as_of is None:
+            return None
+        if self._scans.get_running_scan() is not None:
+            return None
+        try:
+            scan = self.start_replenishment_scan(
+                as_of=as_of,
+                role=Role.PLANNER,
+                trigger=ScanTrigger.SCHEDULE,
+                triggered_by="scheduler",
+            )
+        except ScanInProgressError:
+            return None
+        return self.execute_replenishment_scan(scan.scan_id)
 
     def _execute_scan(self, scan: ReplenishmentScan) -> ReplenishmentScan:
         """执行扫描主流程：批量预读主数据、并发查销量、逐 SKU 分类落库。"""

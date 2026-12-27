@@ -61,6 +61,7 @@ def make_settings(tmp_path: Path, **overrides: object) -> Settings:
     params: dict[str, object] = {
         "database_url": f"sqlite:///{tmp_path / 'api.db'}",
         "jwt_secret": TEST_JWT_SECRET,
+        "replenishment_scheduler_enabled": False,
     }
     params.update(overrides)
     return Settings(**params)

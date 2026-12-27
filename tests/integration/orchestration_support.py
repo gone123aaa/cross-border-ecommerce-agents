@@ -31,6 +31,7 @@ from contexts.supply_chain.infrastructure.repositories import (
     SqlPolicyVersionRepository,
     SqlPurchaseOrderRepository,
     SqlReplenishmentScanRepository,
+    SqlReplenishmentScanScheduleRepository,
     SqlRunRepository,
 )
 from shared.infrastructure.db.session import create_db_engine, create_session_factory
@@ -210,8 +211,10 @@ class Harness:
             replenishment_source=self.master,
             scan_data=self.master,
             scans=SqlReplenishmentScanRepository(session),
+            schedules=SqlReplenishmentScanScheduleRepository(session),
             scan_concurrency=1,
             scan_default_as_of=AS_OF,
+            scan_timezone="Asia/Shanghai",
             erp=self.erp,
             drafts=SqlDraftRepository(session),
             purchase_orders=SqlPurchaseOrderRepository(session),

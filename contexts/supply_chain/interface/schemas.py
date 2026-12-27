@@ -20,6 +20,7 @@ from contexts.supply_chain.application.services import (
     DecisionPreview,
     PolicyVersionsView,
     ReplenishmentCandidateScan,
+    ReplenishmentScanScheduleView,
 )
 from contexts.supply_chain.domain.models import (
     ActionLedgerEntry,
@@ -35,6 +36,7 @@ from contexts.supply_chain.domain.models import (
     Run,
     RunCheckpoint,
 )
+from contexts.supply_chain.domain.rules import parse_daily_time
 
 
 class RunCreateRequest(BaseModel):
@@ -64,6 +66,24 @@ class ReplenishmentScanCreateRequest(BaseModel):
     as_of: date | None = Field(default=None, alias="asOf")
     limit: int | None = Field(default=None, ge=1, le=500)
     skus: list[str] | None = None
+
+
+class ReplenishmentScanScheduleUpdateRequest(BaseModel):
+    """PUT /replenishment-scan-schedule 请求体（camelCase 别名，拒绝未知字段）。"""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    enabled: bool
+    daily_time: str = Field(alias="dailyTime")
+    as_of: date | None = Field(default=None, alias="asOf")
+
+    @field_validator("daily_time")
+    @classmethod
+    def _validate_daily_time(cls, value: str) -> str:
+        """每日执行时间必须是 HH:MM（00:00~23:59）。"""
+        text = str(value or "").strip()
+        parse_daily_time(text)
+        return text
 
 
 class ControlPlaneRouteRequest(BaseModel):
@@ -346,6 +366,51 @@ def serialize_replenishment_candidates(
         "items": [
             serialize_replenishment_suggestion_item(item) for item in scan.items
         ],
+    }
+
+
+def serialize_replenishment_scan_item(item: ReplenishmentScanItem) -> dict[str, Any]:
+    """把扫描明细转为 camelCase 字典（状态、停止/失败原因与建议指标）。"""
+    decision = serialize_decision_json(item.decision_json) or {}
+    return {
+        "sku": item.sku,
+        "status": item.status.value,
+        "stopReason": item.stop_reason.value if item.stop_reason else None,
+        "errorMessage": item.error_message,
+        "suggestedQty": item.suggested_qty,
+        "dailyAvg": decision.get("dailyAvg"),
+        "netGap": decision.get("netGap"),
+        "cargoValue": decision.get("cargoValue"),
+        "currency": decision.get("currency"),
+        "riskLevel": (
+            item.risk_level.value
+            if item.risk_level is not None
+            else decision.get("riskLevel")
+        ),
+        "approvalRoute": (
+            item.approval_route.value
+            if item.approval_route is not None
+            else decision.get("approvalRoute")
+        ),
+        "recommendedSupplier": item.recommended_supplier,
+        "urgency": item.urgency,
+        "statusText": item.status_text,
+        "suggestedPurchaseDate": _iso(item.suggested_purchase_date),
+    }
+
+
+def serialize_replenishment_scan_schedule(
+    view: ReplenishmentScanScheduleView,
+) -> dict[str, Any]:
+    """把定时扫描配置视图转为 camelCase 响应字典。"""
+    schedule = view.schedule
+    return {
+        "enabled": bool(schedule.enabled),
+        "dailyTime": schedule.daily_time,
+        "asOf": _iso(schedule.as_of),
+        "updatedBy": schedule.updated_by,
+        "updatedAt": _iso(schedule.updated_at),
+        "nextRunAt": _iso(view.next_run_at),
     }
 
 

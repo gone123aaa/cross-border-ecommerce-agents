@@ -2,12 +2,20 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  SCAN_ITEM_STATUS_OPTIONS,
+  SCAN_TRIGGER_LABELS,
   buildCandidateRows,
   buildPolicySummary,
+  buildScanHistoryRows,
+  buildScanItemRows,
+  buildScanScheduleView,
   buildScanSummary,
   buildStopAlert,
   buildSupplierPanel,
-  resolveCandidateFill
+  canManageScanSchedule,
+  canRetryFailedScan,
+  resolveCandidateFill,
+  validateScanScheduleForm
 } from '../src/utils/decision.js'
 
 test('buildStopAlert 识别停止条件并映射中文名与标签色', () => {
@@ -275,4 +283,158 @@ test('resolveCandidateFill 填入扫描批次观察日而不是 ERP 建议补货
     asOf: '2026-11-19'
   })
   assert.deepEqual(resolveCandidateFill(null, undefined), { sku: '', asOf: '' })
+})
+
+test('扫描历史、明细与定时配置展示纯函数', () => {
+  assert.deepEqual(SCAN_TRIGGER_LABELS, {
+    manual: '手动',
+    script: '脚本',
+    schedule: '定时',
+    retry: '失败重试'
+  })
+  assert.deepEqual(
+    SCAN_ITEM_STATUS_OPTIONS.map((item) => item.value),
+    ['', 'suggested', 'no_replenishment', 'stopped', 'failed']
+  )
+
+  const historyRows = buildScanHistoryRows({
+    items: [
+      {
+        scanId: 'scan-2',
+        status: 'failed',
+        trigger: 'retry',
+        asOf: '2026-11-19',
+        startedAt: '2026-12-27T01:00:00+00:00',
+        scannedCount: 5,
+        suggestedCount: 0,
+        noReplenishmentCount: 0,
+        stoppedCount: 0,
+        failedCount: 5,
+        errorMessage: 'HTTP 503'
+      },
+      null,
+      'bad'
+    ]
+  })
+  assert.equal(historyRows.length, 1)
+  assert.equal(historyRows[0].scanId, 'scan-2')
+  assert.equal(historyRows[0].statusLabel, '失败')
+  assert.equal(historyRows[0].statusTagType, 'danger')
+  assert.equal(historyRows[0].triggerLabel, '失败重试')
+  assert.equal(historyRows[0].finishedAt, '2026-12-27 09:00:00')
+  assert.equal(historyRows[0].failedCount, 5)
+  assert.deepEqual(buildScanHistoryRows(null), [])
+
+  const itemRows = buildScanItemRows({
+    items: [
+      {
+        sku: 'SKU-FAIL',
+        status: 'failed',
+        errorMessage: 'HTTP 503',
+        suggestedQty: null
+      },
+      {
+        sku: 'SKU-OK',
+        status: 'suggested',
+        suggestedQty: 8,
+        dailyAvg: 1.5,
+        netGap: 2,
+        cargoValue: 16,
+        currency: 'CNY',
+        riskLevel: 'low',
+        approvalRoute: 'auto',
+        recommendedSupplier: 'SUP-A'
+      },
+      {
+        sku: 'SKU-STOP',
+        status: 'stopped',
+        stopReason: 'missing_sales'
+      },
+      { sku: 'SKU-NONE', status: 'no_replenishment', suggestedQty: 0 },
+      null
+    ]
+  })
+  assert.equal(itemRows.length, 4)
+  assert.equal(itemRows[0].statusLabel, '失败')
+  assert.equal(itemRows[0].statusTagType, 'danger')
+  assert.equal(itemRows[0].reasonText, 'HTTP 503')
+  assert.equal(itemRows[0].suggestedQty, '—')
+  assert.equal(itemRows[1].statusLabel, '已生成建议')
+  assert.equal(itemRows[1].statusTagType, 'success')
+  assert.equal(itemRows[1].suggestedQty, '8')
+  assert.equal(itemRows[1].cargoValue, '¥16.00')
+  assert.equal(itemRows[1].reasonText, '—')
+  assert.equal(itemRows[2].statusLabel, '已停止')
+  assert.equal(itemRows[2].reasonText, '缺少销量数据')
+  assert.equal(itemRows[3].statusLabel, '无需补货')
+  assert.equal(itemRows[3].statusTagType, 'info')
+  assert.deepEqual(buildScanItemRows(null), [])
+
+  const enabled = buildScanScheduleView({
+    enabled: true,
+    dailyTime: '09:30',
+    asOf: '2026-11-19',
+    updatedBy: 'planner',
+    updatedAt: '2026-12-27T01:00:00+00:00',
+    nextRunAt: '2026-12-27T01:30:00+00:00'
+  })
+  assert.equal(enabled.enabled, true)
+  assert.equal(enabled.statusLabel, '已启用')
+  assert.equal(enabled.statusTagType, 'success')
+  assert.equal(enabled.dailyTime, '09:30')
+  assert.equal(enabled.asOfLabel, '2026-11-19')
+  assert.equal(enabled.nextRunAtLabel, '2026-12-27 09:30:00')
+  assert.equal(enabled.updatedBy, 'planner')
+
+  const paused = buildScanScheduleView({
+    enabled: false,
+    dailyTime: '08:00',
+    asOf: null,
+    updatedBy: 'system',
+    updatedAt: '2026-12-27T00:00:00+00:00',
+    nextRunAt: null
+  })
+  assert.equal(paused.statusLabel, '已暂停')
+  assert.equal(paused.statusTagType, 'info')
+  assert.equal(paused.asOfLabel, '跟随默认观察日')
+  assert.equal(paused.nextRunAtLabel, '—')
+  assert.equal(buildScanScheduleView(null), null)
+  assert.equal(buildScanScheduleView('bad'), null)
+})
+
+test('定时配置表单校验与权限判断', () => {
+  const valid = validateScanScheduleForm({
+    enabled: true,
+    dailyTime: ' 09:30 ',
+    asOf: '2026-11-19'
+  })
+  assert.equal(valid.valid, true)
+  assert.deepEqual(valid.payload, {
+    enabled: true,
+    dailyTime: '09:30',
+    asOf: '2026-11-19'
+  })
+
+  const cleared = validateScanScheduleForm({ enabled: false, dailyTime: '08:00', asOf: '' })
+  assert.equal(cleared.valid, true)
+  assert.deepEqual(cleared.payload, { enabled: false, dailyTime: '08:00', asOf: null })
+
+  const invalid = validateScanScheduleForm({ enabled: true, dailyTime: '25:00', asOf: 'bad' })
+  assert.equal(invalid.valid, false)
+  assert.ok(invalid.errors.dailyTime)
+  assert.ok(invalid.errors.asOf)
+  const missingTime = validateScanScheduleForm({ enabled: true, dailyTime: '', asOf: '' })
+  assert.equal(missingTime.valid, false)
+  assert.ok(missingTime.errors.dailyTime)
+
+  assert.equal(canManageScanSchedule('planner'), true)
+  assert.equal(canManageScanSchedule('buyer'), false)
+  assert.equal(canManageScanSchedule('viewer'), false)
+  assert.equal(canManageScanSchedule('finance'), false)
+
+  assert.equal(canRetryFailedScan('planner', { failedCount: 2 }), true)
+  assert.equal(canRetryFailedScan('buyer', { failedCount: 1 }), true)
+  assert.equal(canRetryFailedScan('viewer', { failedCount: 2 }), false)
+  assert.equal(canRetryFailedScan('planner', { failedCount: 0 }), false)
+  assert.equal(canRetryFailedScan('planner', null), false)
 })

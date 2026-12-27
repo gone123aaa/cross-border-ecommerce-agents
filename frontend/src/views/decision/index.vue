@@ -44,6 +44,7 @@
             <strong>待补货 SKU 推荐</strong>
           </div>
           <div class="candidate-actions">
+            <el-button @click="openHistory">扫描历史</el-button>
             <el-button :loading="candidatesLoading" :disabled="scanning" @click="loadCandidates">
               刷新
             </el-button>
@@ -59,6 +60,26 @@
           </div>
         </div>
       </template>
+      <div class="schedule-bar">
+        <div class="schedule-info">
+          <span class="schedule-title">定时扫描</span>
+          <template v-if="scheduleError">
+            <span class="schedule-error">定时配置加载失败：{{ scheduleError }}</span>
+            <el-button link type="primary" size="small" @click="loadSchedule">重新加载</el-button>
+          </template>
+          <template v-else-if="scheduleView">
+            <el-tag :type="scheduleView.statusTagType" size="small">{{ scheduleView.statusLabel }}</el-tag>
+            <span>每日 {{ scheduleView.dailyTime }}</span>
+            <span>观察日：{{ scheduleView.asOfLabel }}</span>
+            <span>下次执行：{{ scheduleView.nextRunAtLabel }}</span>
+            <span class="schedule-updated">
+              最近修改：{{ scheduleView.updatedBy }} · {{ scheduleView.updatedAt }}
+            </span>
+          </template>
+          <span v-else class="candidate-hint">正在读取定时扫描配置...</span>
+        </div>
+        <el-button v-if="canManageSchedule" size="small" @click="openScheduleDialog">设置</el-button>
+      </div>
       <div v-if="candidateError" class="inline-error" role="alert">
         <span>获取待补货 SKU 失败：{{ candidateError }}</span>
         <el-button size="small" @click="loadCandidates">重新加载</el-button>
@@ -76,15 +97,27 @@
           <el-table-column prop="dailyAvg" label="日均销量" min-width="90" align="right" />
           <el-table-column prop="netGap" label="净缺口" min-width="90" align="right" />
           <el-table-column prop="cargoValue" label="货值" min-width="100" align="right" />
-          <el-table-column prop="riskLevel" label="风险等级" min-width="80" />
-          <el-table-column prop="approvalRoute" label="审批路由" min-width="100" />
-          <el-table-column prop="recommendedSupplier" label="推荐供应商" min-width="100" />
-          <el-table-column prop="urgency" label="紧急度" min-width="80" />
-          <el-table-column prop="statusText" label="ERP 状态" min-width="100" />
-          <el-table-column prop="suggestedPurchaseDate" label="建议补货日期" min-width="120" />
-          <el-table-column label="操作" min-width="130" fixed="right">
+          <el-table-column prop="riskLevel" label="风险等级" min-width="80" show-overflow-tooltip />
+          <el-table-column prop="approvalRoute" label="审批路由" min-width="100" show-overflow-tooltip />
+          <el-table-column
+            prop="recommendedSupplier"
+            label="推荐供应商"
+            min-width="120"
+            show-overflow-tooltip
+          />
+          <el-table-column prop="urgency" label="紧急度" min-width="80" show-overflow-tooltip />
+          <el-table-column prop="statusText" label="ERP 状态" min-width="100" show-overflow-tooltip />
+          <el-table-column
+            prop="suggestedPurchaseDate"
+            label="建议补货日期"
+            min-width="120"
+            show-overflow-tooltip
+          />
+          <el-table-column label="操作" min-width="72" align="center">
             <template #default="{ row }">
-              <el-button link type="primary" @click="fillCandidate(row)">填入 SKU 与观察日</el-button>
+              <el-button link type="primary" title="填入 SKU 与观察日" @click="fillCandidate(row)">
+                填入
+              </el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -101,12 +134,28 @@
           }}
         </p>
         <p v-else class="candidate-hint">页面打开后自动读取最近一次成功扫描结果。</p>
-        <p v-if="candidateScan" class="candidate-meta">
-          最近成功扫描：{{ candidateScan.finishedAt }}（观察日 {{ candidateScan.asOf }}）；扫描
-          {{ candidateScan.scannedCount }} 个 SKU，生成建议 {{ candidateScan.suggestedCount }} 个，无补货
-          {{ candidateScan.noReplenishmentCount }} 个，停止 {{ candidateScan.stoppedCount }} 个，失败
-          {{ candidateScan.failedCount }} 个
-        </p>
+        <div v-if="candidateScan" class="candidate-meta-row">
+          <p class="candidate-meta">
+            最近成功扫描：{{ candidateScan.finishedAt }}（观察日 {{ candidateScan.asOf }}）；扫描
+            {{ candidateScan.scannedCount }} 个 SKU，生成建议 {{ candidateScan.suggestedCount }} 个，无补货
+            {{ candidateScan.noReplenishmentCount }} 个，停止 {{ candidateScan.stoppedCount }} 个，失败
+            {{ candidateScan.failedCount }} 个
+          </p>
+          <div class="candidate-meta-actions">
+            <el-button link type="primary" size="small" @click="openHistory">查看历史</el-button>
+            <el-button
+              v-if="canRun && candidateScan.failedCount > 0"
+              link
+              type="warning"
+              size="small"
+              :disabled="scanning"
+              :loading="scanning && retryingScanId === candidateScan.scanId"
+              @click="retryFailedScan(candidateScan)"
+            >
+              重试失败项
+            </el-button>
+          </div>
+        </div>
         <p v-if="scanning && activeScan" class="candidate-meta">
           当前扫描批次 {{ activeScan.scanId }}（观察日 {{ activeScan.asOf }}，{{
             activeScan.statusLabel
@@ -114,6 +163,177 @@
         </p>
       </template>
     </el-card>
+
+    <el-drawer v-model="historyVisible" title="补货扫描历史" size="75%" class="scan-history-drawer">
+      <div class="history-toolbar">
+        <el-button size="small" :loading="historyLoading" @click="loadHistory">刷新</el-button>
+      </div>
+      <div v-if="historyError" class="inline-error" role="alert">
+        <span>加载扫描历史失败：{{ historyError }}</span>
+        <el-button size="small" @click="loadHistory">重新加载</el-button>
+      </div>
+      <template v-else>
+        <el-table
+          v-if="historyRows.length"
+          v-loading="historyLoading"
+          :data="historyRows"
+          size="small"
+          stripe
+        >
+          <el-table-column prop="asOf" label="观察日" min-width="100" />
+          <el-table-column prop="finishedAt" label="时间" min-width="160" />
+          <el-table-column prop="triggerLabel" label="触发来源" min-width="90" />
+          <el-table-column label="状态" min-width="80">
+            <template #default="{ row }">
+              <el-tag :type="row.statusTagType" size="small">{{ row.statusLabel }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="scannedCount" label="扫描" min-width="60" align="right" />
+          <el-table-column prop="suggestedCount" label="建议" min-width="60" align="right" />
+          <el-table-column prop="noReplenishmentCount" label="无补货" min-width="70" align="right" />
+          <el-table-column prop="stoppedCount" label="停止" min-width="60" align="right" />
+          <el-table-column prop="failedCount" label="失败" min-width="60" align="right" />
+          <el-table-column label="操作" min-width="170">
+            <template #default="{ row }">
+              <el-button link type="primary" @click="viewScanItems(row)">查看明细</el-button>
+              <el-button
+                v-if="canRun && row.failedCount > 0"
+                link
+                type="warning"
+                :disabled="scanning"
+                :loading="scanning && retryingScanId === row.scanId"
+                @click="retryFailedScan(row)"
+              >
+                重试失败项
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <el-empty v-else-if="!historyLoading" description="暂无扫描批次" :image-size="56" />
+        <div v-if="historyTotal > 0" class="pagination-bar">
+          <el-pagination
+            :current-page="historyPage"
+            :page-size="historyPageSize"
+            :total="historyTotal"
+            layout="total, prev, pager, next"
+            background
+            @current-change="handleHistoryPageChange"
+          />
+        </div>
+      </template>
+
+      <div v-if="selectedScan" class="history-detail">
+        <div class="history-detail-header">
+          <div>
+            <strong>批次明细：{{ selectedScan.scanId }}</strong>
+            <p class="candidate-meta">
+              观察日 {{ selectedScan.asOf }} · 触发 {{ selectedScan.triggerLabel }} · 失败
+              {{ selectedScan.failedCount }} 个
+            </p>
+          </div>
+          <div class="history-detail-actions">
+            <el-select
+              v-model="itemStatusFilter"
+              size="small"
+              class="item-status-select"
+              placeholder="全部状态"
+              @change="handleItemStatusChange"
+            >
+              <el-option
+                v-for="option in SCAN_ITEM_STATUS_OPTIONS"
+                :key="option.value"
+                :label="option.label"
+                :value="option.value"
+              />
+            </el-select>
+            <el-button
+              v-if="canRun && selectedScan.failedCount > 0"
+              size="small"
+              type="warning"
+              :disabled="scanning"
+              :loading="scanning && retryingScanId === selectedScan.scanId"
+              @click="retryFailedScan(selectedScan)"
+            >
+              重试失败项
+            </el-button>
+            <el-button size="small" :loading="itemsLoading" @click="loadScanItems">刷新</el-button>
+          </div>
+        </div>
+        <div v-if="itemsError" class="inline-error" role="alert">
+          <span>加载明细失败：{{ itemsError }}</span>
+          <el-button size="small" @click="loadScanItems">重新加载</el-button>
+        </div>
+        <template v-else>
+          <el-table v-if="itemRows.length" v-loading="itemsLoading" :data="itemRows" size="small" stripe>
+            <el-table-column prop="sku" label="商品 SKU" min-width="140" show-overflow-tooltip />
+            <el-table-column label="状态" min-width="100">
+              <template #default="{ row }">
+                <el-tag :type="row.statusTagType" size="small">{{ row.statusLabel }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="suggestedQty" label="建议补货量" min-width="90" align="right" />
+            <el-table-column
+              prop="recommendedSupplier"
+              label="推荐供应商"
+              min-width="120"
+              show-overflow-tooltip
+            />
+            <el-table-column prop="reasonText" label="停止/失败原因" min-width="240" show-overflow-tooltip />
+          </el-table>
+          <p v-else-if="!itemsLoading" class="candidate-hint">该筛选条件下暂无明细。</p>
+          <div v-if="itemsTotal > 0" class="pagination-bar">
+            <el-pagination
+              :current-page="itemsPage"
+              :page-size="itemsPageSize"
+              :total="itemsTotal"
+              layout="total, prev, pager, next"
+              background
+              @current-change="handleItemsPageChange"
+            />
+          </div>
+        </template>
+      </div>
+    </el-drawer>
+
+    <el-dialog v-model="scheduleDialogVisible" title="定时扫描设置" width="480px">
+      <el-form label-position="top" class="schedule-form" @submit.prevent="saveSchedule">
+        <el-form-item label="启用定时扫描">
+          <el-switch
+            v-model="scheduleForm.enabled"
+            active-text="启用"
+            inactive-text="暂停"
+            inline-prompt
+          />
+        </el-form-item>
+        <el-form-item label="每日执行时间" :error="scheduleErrors.dailyTime">
+          <el-input
+            v-model="scheduleForm.dailyTime"
+            placeholder="HH:MM，如 08:00"
+            maxlength="5"
+            clearable
+          />
+        </el-form-item>
+        <el-form-item label="定时扫描观察日" :error="scheduleErrors.asOf">
+          <el-date-picker
+            v-model="scheduleForm.asOf"
+            type="date"
+            value-format="YYYY-MM-DD"
+            format="YYYY-MM-DD"
+            placeholder="留空使用配置默认观察日"
+            clearable
+            class="full-width"
+          />
+        </el-form-item>
+        <p class="hint">暂停期间定时触发会自动跳过且不调用 ERP；手动「立即扫描」不受影响。</p>
+        <div v-if="scheduleErrorText" class="inline-error" role="alert">
+          <span>{{ scheduleErrorText }}</span>
+        </div>
+      </el-form>
+      <template #footer>
+        <el-button @click="scheduleDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="scheduleSaving" @click="saveSchedule">保存</el-button>
+      </template>
+    </el-dialog>
 
     <div v-loading="loading" class="result-area">
       <div v-if="errorMessage && !loading" class="inline-error">
@@ -220,7 +440,12 @@ import {
   createReplenishmentScan,
   fetchDemoDecision,
   fetchReplenishmentCandidates,
-  fetchReplenishmentScan
+  fetchReplenishmentScan,
+  fetchReplenishmentScanItems,
+  fetchReplenishmentScans,
+  fetchReplenishmentScanSchedule,
+  retryFailedReplenishmentScan,
+  updateReplenishmentScanSchedule
 } from '@/api/supplyChain'
 import { useUserStore } from '@/stores/user'
 import DecisionDetail from '@/components/DecisionDetail.vue'
@@ -232,12 +457,18 @@ import {
   canRunDecision
 } from '@/utils/supplyChain'
 import {
+  SCAN_ITEM_STATUS_OPTIONS,
   buildCandidateRows,
   buildPolicySummary,
+  buildScanHistoryRows,
+  buildScanItemRows,
+  buildScanScheduleView,
   buildScanSummary,
   buildStopAlert,
   buildSupplierPanel,
-  resolveCandidateFill
+  canManageScanSchedule,
+  resolveCandidateFill,
+  validateScanScheduleForm
 } from '@/utils/decision'
 
 /** 扫描状态轮询间隔（毫秒）。 */
@@ -263,11 +494,39 @@ const candidateScan = ref(null)
 // 手动扫描：后台异步执行，轮询批次详情直到完成或失败
 const scanning = ref(false)
 const activeScan = ref(null)
+const retryingScanId = ref('')
+// 扫描历史抽屉：批次列表 + 批次明细分页
+const historyVisible = ref(false)
+const historyLoading = ref(false)
+const historyError = ref('')
+const historyRows = ref([])
+const historyPage = ref(1)
+const historyPageSize = 10
+const historyTotal = ref(0)
+const selectedScan = ref(null)
+const itemsLoading = ref(false)
+const itemsError = ref('')
+const itemRows = ref([])
+const itemStatusFilter = ref('')
+const itemsPage = ref(1)
+const itemsPageSize = 100
+const itemsTotal = ref(0)
+// 定时扫描配置（GET/PUT）
+const schedule = ref(null)
+const scheduleLoading = ref(false)
+const scheduleError = ref('')
+const scheduleDialogVisible = ref(false)
+const scheduleSaving = ref(false)
+const scheduleForm = reactive({ enabled: false, dailyTime: '08:00', asOf: '' })
+const scheduleErrors = ref({})
+const scheduleErrorText = ref('')
 let unmounted = false
 // 记录最近一次试算参数，供失败重试复用
 let lastParams = {}
 
 const canRun = computed(() => canRunDecision(store.role))
+const canManageSchedule = computed(() => canManageScanSchedule(store.role))
+const scheduleView = computed(() => buildScanScheduleView(schedule.value))
 const stopAlert = computed(() => buildStopAlert(preview.value?.stopCondition))
 const policySummary = computed(() => buildPolicySummary(preview.value))
 const supplierPanel = computed(() => buildSupplierPanel(preview.value))
@@ -349,12 +608,14 @@ async function waitForScan(scanId) {
       if (detail?.status === 'completed') {
         ElMessage.success('补货扫描完成，已刷新推荐列表')
         await loadCandidates()
+        await refreshHistoryAfterScan()
         return
       }
       if (detail?.status === 'failed') {
         ElMessage.error(
           detail?.errorMessage ? `补货扫描失败：${detail.errorMessage}` : '补货扫描失败'
         )
+        await refreshHistoryAfterScan()
         return
       }
       await new Promise((resolve) => setTimeout(resolve, SCAN_POLL_INTERVAL_MS))
@@ -364,6 +625,213 @@ async function waitForScan(scanId) {
   } finally {
     scanning.value = false
     activeScan.value = null
+  }
+}
+
+/**
+ * 扫描/重试完成后刷新已打开的历史抽屉与批次明细。
+ *
+ * @returns {Promise<void>} 无返回值。
+ */
+async function refreshHistoryAfterScan() {
+  if (historyVisible.value) await loadHistory()
+  if (selectedScan.value) await loadScanItems()
+}
+
+/**
+ * 重试指定扫描批次的失败 SKU：新建 retry 批次并轮询直至完成，随后刷新推荐/历史。
+ *
+ * @param {{ scanId?: string, failedCount?: number }|null|undefined} scan 来源扫描批次摘要。
+ * @returns {Promise<void>} 无返回值。
+ */
+async function retryFailedScan(scan) {
+  if (!canRun.value || scanning.value) return
+  if (!scan || !scan.scanId || !(Number(scan.failedCount) > 0)) {
+    ElMessage.info('该扫描批次没有失败 SKU')
+    return
+  }
+  scanning.value = true
+  retryingScanId.value = scan.scanId
+  try {
+    const created = await retryFailedReplenishmentScan(scan.scanId, { silent: true })
+    activeScan.value = buildScanSummary(created)
+    ElMessage.info('已开始重试失败 SKU，正在后台执行...')
+    await waitForScan(created?.scanId)
+  } catch (err) {
+    ElMessage.error(err?.message || '重试失败项失败')
+    scanning.value = false
+    activeScan.value = null
+  } finally {
+    retryingScanId.value = ''
+  }
+}
+
+/**
+ * 加载扫描批次历史分页列表。
+ *
+ * @returns {Promise<void>} 无返回值。
+ */
+async function loadHistory() {
+  if (historyLoading.value) return
+  historyLoading.value = true
+  historyError.value = ''
+  try {
+    const data = await fetchReplenishmentScans(
+      { page: historyPage.value, pageSize: historyPageSize },
+      { silent: true }
+    )
+    historyRows.value = buildScanHistoryRows(data)
+    historyTotal.value = Number(data?.total) || 0
+  } catch (err) {
+    historyRows.value = []
+    historyTotal.value = 0
+    historyError.value = err?.message || '请稍后重试'
+  } finally {
+    historyLoading.value = false
+  }
+}
+
+/**
+ * 打开扫描历史抽屉并加载最新批次列表。
+ *
+ * @returns {void}
+ */
+function openHistory() {
+  historyVisible.value = true
+  selectedScan.value = null
+  itemRows.value = []
+  itemStatusFilter.value = ''
+  itemsPage.value = 1
+  itemsTotal.value = 0
+  itemsError.value = ''
+  historyPage.value = 1
+  loadHistory()
+}
+
+/**
+ * 扫描历史列表翻页。
+ *
+ * @param {number} nextPage 目标页码。
+ * @returns {void}
+ */
+function handleHistoryPageChange(nextPage) {
+  historyPage.value = nextPage
+  loadHistory()
+}
+
+/**
+ * 查看指定扫描批次的明细（重置筛选与分页后加载）。
+ *
+ * @param {{ scanId?: string }} row 历史批次行。
+ * @returns {void}
+ */
+function viewScanItems(row) {
+  selectedScan.value = row
+  itemStatusFilter.value = ''
+  itemsPage.value = 1
+  loadScanItems()
+}
+
+/**
+ * 加载当前选中批次的明细分页（支持状态筛选）。
+ *
+ * @returns {Promise<void>} 无返回值。
+ */
+async function loadScanItems() {
+  if (!selectedScan.value?.scanId || itemsLoading.value) return
+  itemsLoading.value = true
+  itemsError.value = ''
+  try {
+    const data = await fetchReplenishmentScanItems(
+      selectedScan.value.scanId,
+      { page: itemsPage.value, pageSize: itemsPageSize, status: itemStatusFilter.value },
+      { silent: true }
+    )
+    itemRows.value = buildScanItemRows(data)
+    itemsTotal.value = Number(data?.total) || 0
+  } catch (err) {
+    itemRows.value = []
+    itemsTotal.value = 0
+    itemsError.value = err?.message || '请稍后重试'
+  } finally {
+    itemsLoading.value = false
+  }
+}
+
+/**
+ * 明细状态筛选变化：回到第一页重新加载。
+ *
+ * @returns {void}
+ */
+function handleItemStatusChange() {
+  itemsPage.value = 1
+  loadScanItems()
+}
+
+/**
+ * 批次明细翻页。
+ *
+ * @param {number} nextPage 目标页码。
+ * @returns {void}
+ */
+function handleItemsPageChange(nextPage) {
+  itemsPage.value = nextPage
+  loadScanItems()
+}
+
+/**
+ * 加载应用内定时扫描配置（只读）。
+ *
+ * @returns {Promise<void>} 无返回值。
+ */
+async function loadSchedule() {
+  if (scheduleLoading.value) return
+  scheduleLoading.value = true
+  scheduleError.value = ''
+  try {
+    schedule.value = await fetchReplenishmentScanSchedule({ silent: true })
+  } catch (err) {
+    scheduleError.value = err?.message || '请稍后重试'
+  } finally {
+    scheduleLoading.value = false
+  }
+}
+
+/**
+ * 打开定时扫描设置弹窗（仅 planner）并回填当前配置。
+ *
+ * @returns {void}
+ */
+function openScheduleDialog() {
+  if (!canManageSchedule.value) return
+  scheduleErrors.value = {}
+  scheduleErrorText.value = ''
+  scheduleForm.enabled = Boolean(schedule.value?.enabled)
+  scheduleForm.dailyTime = formatText(schedule.value?.dailyTime, '08:00')
+  scheduleForm.asOf = typeof schedule.value?.asOf === 'string' ? schedule.value.asOf : ''
+  scheduleDialogVisible.value = true
+}
+
+/**
+ * 校验并保存定时扫描配置（仅 planner）。
+ *
+ * @returns {Promise<void>} 无返回值。
+ */
+async function saveSchedule() {
+  if (!canManageSchedule.value || scheduleSaving.value) return
+  const checked = validateScanScheduleForm(scheduleForm)
+  scheduleErrors.value = checked.errors
+  if (!checked.valid) return
+  scheduleSaving.value = true
+  scheduleErrorText.value = ''
+  try {
+    schedule.value = await updateReplenishmentScanSchedule(checked.payload, { silent: true })
+    scheduleDialogVisible.value = false
+    ElMessage.success('定时扫描设置已保存')
+  } catch (err) {
+    scheduleErrorText.value = err?.message || '保存定时扫描设置失败'
+  } finally {
+    scheduleSaving.value = false
   }
 }
 
@@ -441,8 +909,11 @@ function handleRunCreated(detail) {
   router.push({ path: '/runs', query: { runId: String(runId) } })
 }
 
-// 页面打开时自动读取最近一次成功扫描结果（纯 DB 秒开）。
-onMounted(loadCandidates)
+// 页面打开时自动读取最近一次成功扫描结果（纯 DB 秒开）与定时扫描配置。
+onMounted(() => {
+  loadCandidates()
+  loadSchedule()
+})
 onBeforeUnmount(() => {
   unmounted = true
 })
@@ -603,6 +1074,91 @@ onBeforeUnmount(() => {
   color: #697483;
   font-size: 12px;
   line-height: 1.6;
+}
+.schedule-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid #eceff4;
+  border-radius: 10px;
+  background: #fafbfc;
+}
+.schedule-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+  color: #24292f;
+  font-size: 13px;
+}
+.schedule-title {
+  color: #697483;
+  font-size: 12px;
+}
+.schedule-updated,
+.schedule-error {
+  color: #697483;
+  font-size: 12px;
+}
+.schedule-error {
+  color: #c45656;
+}
+.candidate-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.candidate-meta-row .candidate-meta {
+  margin-top: 0;
+}
+.candidate-meta-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.history-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 10px;
+}
+.history-detail {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid #eceff4;
+}
+.history-detail-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.history-detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.item-status-select {
+  width: 150px;
+}
+.pagination-bar {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+.schedule-form :deep(.el-form-item) {
+  margin-bottom: 14px;
 }
 @media (max-width: 1100px) {
   .query-form {

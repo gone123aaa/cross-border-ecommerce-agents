@@ -247,3 +247,16 @@ class ReplenishmentScanItemModel(Base):
     status_text: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     suggested_purchase_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+
+class ReplenishmentScanScheduleModel(Base):
+    """补货定时扫描配置表（单行）：启用/暂停、每日执行时间与观察日。"""
+
+    __tablename__ = "replenishment_scan_schedule"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    daily_time: Mapped[str] = mapped_column(String(5), nullable=False, default="08:00")
+    as_of: Mapped[date | None] = mapped_column(Date, nullable=True)
+    updated_by: Mapped[str] = mapped_column(String(64), nullable=False, default="system")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)

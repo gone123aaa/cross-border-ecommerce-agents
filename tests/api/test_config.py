@@ -407,3 +407,29 @@ def test_ads_operations_settings_defaults_and_validation() -> None:
             jwt_secret="unit-test-jwt-secret",
             ads_traffic_max_pages=0,
         )
+
+
+def test_replenishment_scheduler_settings_defaults_and_validation() -> None:
+    """补货定时扫描配置：时区默认 Asia/Shanghai、调度线程默认开启，非法时区拒绝。"""
+    cfg = Settings(
+        _env_file=None,
+        database_url="sqlite:///:memory:",
+        jwt_secret="unit-test-jwt-secret",
+    )
+    assert cfg.replenishment_scan_timezone == "Asia/Shanghai"
+    assert cfg.replenishment_scheduler_enabled is True
+
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            database_url="sqlite:///:memory:",
+            jwt_secret="unit-test-jwt-secret",
+            replenishment_scan_timezone="Not/AZone",
+        )
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            database_url="sqlite:///:memory:",
+            jwt_secret="unit-test-jwt-secret",
+            replenishment_scan_timezone="   ",
+        )

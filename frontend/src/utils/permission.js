@@ -23,7 +23,8 @@ export const PERMISSIONS = Object.freeze({
   CONFIGURE_AUTONOMY: 'configure_autonomy',
   MANAGE_CACHE: 'manage_cache',
   CONFIRM: 'confirm',
-  MANAGE_VERSIONS: 'manage_versions'
+  MANAGE_VERSIONS: 'manage_versions',
+  MANAGE_SCAN_SCHEDULE: 'manage_scan_schedule'
 })
 
 /** 角色权限矩阵：只读冻结，避免运行时被误改。 */
@@ -58,7 +59,8 @@ export const PERMISSION_LABELS = Object.freeze({
   [PERMISSIONS.CONFIGURE_AUTONOMY]: '配置自治档',
   [PERMISSIONS.MANAGE_CACHE]: '管理调研缓存',
   [PERMISSIONS.CONFIRM]: '财务确认',
-  [PERMISSIONS.MANAGE_VERSIONS]: '管理口径版本'
+  [PERMISSIONS.MANAGE_VERSIONS]: '管理口径版本',
+  [PERMISSIONS.MANAGE_SCAN_SCHEDULE]: '配置定时扫描'
 })
 
 /**

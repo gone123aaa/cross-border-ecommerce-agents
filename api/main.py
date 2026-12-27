@@ -14,6 +14,7 @@ from contexts.ads_operations.interface.dependencies import AdsOperationsContaine
 from contexts.platform_control.interface.dependencies import PlatformControlContainer
 from contexts.profit_recon.interface.dependencies import ProfitReconContainer
 from contexts.supply_chain.interface.dependencies import (
+    build_replenishment_scan_scheduler,
     cleanup_interrupted_replenishment_scans,
 )
 from shared.infrastructure.config import Settings, get_settings
@@ -24,15 +25,37 @@ from shared.infrastructure.security.auth_service import AuthService
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """应用启动：把遗留运行中的补货扫描批次标记为失败，避免阻塞后续扫描。"""
+    """应用启动：清理遗留运行中扫描批次，并按配置启动应用内定时扫描调度器。"""
     factory = getattr(app.state, "session_factory", None)
+    settings = getattr(app.state, "settings", None)
     if factory is not None:
         try:
             cleanup_interrupted_replenishment_scans(factory)
         except Exception:
             # 数据表尚未迁移时跳过清理，不阻塞应用启动。
             pass
-    yield
+    scheduler = None
+    if (
+        factory is not None
+        and isinstance(settings, Settings)
+        and settings.replenishment_scheduler_enabled
+    ):
+        try:
+            scheduler = build_replenishment_scan_scheduler(
+                settings,
+                factory,
+                container=getattr(app.state, "supply_chain", None),
+            )
+            app.state.scan_scheduler = scheduler
+            scheduler.start()
+        except Exception:
+            # 调度器初始化失败不阻塞应用启动。
+            scheduler = None
+    try:
+        yield
+    finally:
+        if scheduler is not None:
+            scheduler.stop()
 
 
 def create_app(

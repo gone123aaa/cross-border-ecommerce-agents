@@ -12,6 +12,7 @@ from decimal import Decimal
 from fastapi import Depends, Request
 from sqlalchemy.orm import Session, sessionmaker
 
+from contexts.supply_chain.application.scan_scheduler import ReplenishmentScanScheduler
 from contexts.supply_chain.application.services import SupplyChainService
 from contexts.supply_chain.domain.models import (
     DataSourceError,
@@ -19,6 +20,7 @@ from contexts.supply_chain.domain.models import (
     IllegalTransitionError,
     Permission,
     PermissionDenied,
+    ReplenishmentScanSchedule,
     Role,
     ScanInProgressError,
     StopConditionError,
@@ -35,6 +37,7 @@ from contexts.supply_chain.infrastructure.repositories import (
     SqlPolicyVersionRepository,
     SqlPurchaseOrderRepository,
     SqlReplenishmentScanRepository,
+    SqlReplenishmentScanScheduleRepository,
     SqlRunRepository,
 )
 from shared.common.exception.base import (
@@ -143,8 +146,10 @@ class SupplyChainContainer:
             replenishment_source=master,  # type: ignore[arg-type]
             scan_data=master,  # type: ignore[arg-type]
             scans=SqlReplenishmentScanRepository(session),
+            schedules=SqlReplenishmentScanScheduleRepository(session),
             scan_concurrency=self._settings.replenishment_scan_concurrency,
             scan_default_as_of=self._settings.replenishment_scan_default_as_of,
+            scan_timezone=self._settings.replenishment_scan_timezone,
             erp=erp,  # type: ignore[arg-type]
             drafts=SqlDraftRepository(session),
             purchase_orders=SqlPurchaseOrderRepository(session),
@@ -307,3 +312,44 @@ def cleanup_interrupted_replenishment_scans(
         return SqlReplenishmentScanRepository(session).mark_running_scans_failed(
             "服务重启，扫描被中断"
         )
+
+
+def build_replenishment_scan_scheduler(
+    settings: Settings,
+    session_factory: sessionmaker[Session],
+    *,
+    container: SupplyChainContainer | None = None,
+) -> ReplenishmentScanScheduler:
+    """构造应用内补货定时扫描调度器（不启动线程、不触网）。
+
+    Args:
+        settings: 应用配置（读取时区与调度开关）。
+        session_factory: 控制面数据库会话工厂。
+        container: 可选已有供应链容器（复用其主数据适配器与写适配器）；缺省按配置新建。
+
+    Returns:
+        已注入配置读取与到期执行回调的调度器实例。
+    """
+    active = container
+    if (
+        active is None
+        or not hasattr(active, "service")
+        or not hasattr(active, "session_factory")
+    ):
+        active = build_supply_chain_container(settings, session_factory)
+
+    def _load_schedule() -> ReplenishmentScanSchedule | None:
+        """用独立会话读取定时扫描配置。"""
+        with active.session_factory() as session:
+            return SqlReplenishmentScanScheduleRepository(session).get_schedule()
+
+    def _run_due() -> None:
+        """用独立会话执行一次定时扫描（暂停/冲突时由服务层跳过）。"""
+        with active.session_factory() as session:
+            active.service(session).run_scheduled_scan()
+
+    return ReplenishmentScanScheduler(
+        load_schedule=_load_schedule,
+        run_due=_run_due,
+        timezone=settings.replenishment_scan_timezone,
+    )

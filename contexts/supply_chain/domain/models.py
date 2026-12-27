@@ -81,6 +81,7 @@ class Permission(StrEnum):
     REJECT = "reject"
     ROLLBACK_POLICY = "rollback_policy"
     CONFIGURE_AUTONOMY = "configure_autonomy"
+    MANAGE_SCAN_SCHEDULE = "manage_scan_schedule"
 
 
 class ApprovalStatus(StrEnum):
@@ -128,10 +129,12 @@ class RunStatus(StrEnum):
 
 
 class ScanTrigger(StrEnum):
-    """补货扫描触发来源：前端手动触发或命令行脚本（含系统定时任务）。"""
+    """补货扫描触发来源：前端手动、命令行脚本、应用内定时调度或失败重试。"""
 
     MANUAL = "manual"
     SCRIPT = "script"
+    SCHEDULE = "schedule"
+    RETRY = "retry"
 
 
 class ReplenishmentScanStatus(StrEnum):
@@ -661,3 +664,32 @@ class ReplenishmentScanItem:
             raise ValueError("scan_id and sku are required")
         if not isinstance(self.status, ReplenishmentItemStatus):
             raise ValueError("status must be a ReplenishmentItemStatus")
+
+
+@dataclass(frozen=True)
+class ReplenishmentScanSchedule:
+    """补货定时扫描配置（单行）：启用/暂停、每日执行时间与观察日。"""
+
+    schedule_id: str = "default"
+    enabled: bool = False
+    daily_time: str = "08:00"
+    as_of: date | None = None
+    updated_by: str = "system"
+    updated_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        if not str(self.schedule_id).strip():
+            raise ValueError("schedule_id is required")
+        text = str(self.daily_time or "").strip()
+        parts = text.split(":")
+        if (
+            len(parts) != 2
+            or len(parts[0]) != 2
+            or len(parts[1]) != 2
+            or not parts[0].isdigit()
+            or not parts[1].isdigit()
+        ):
+            raise ValueError("daily_time must be HH:MM")
+        hour, minute = int(parts[0]), int(parts[1])
+        if hour > 23 or minute > 59:
+            raise ValueError("daily_time must be HH:MM")
