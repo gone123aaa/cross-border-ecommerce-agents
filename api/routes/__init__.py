@@ -4,6 +4,7 @@ from fastapi import FastAPI
 
 from api.routes.auth import router as auth_router
 from api.routes.health import router as health_router
+from contexts.ads_operations.interface.routes import router as ads_operations_router
 from contexts.platform_control.interface.routes import router as platform_control_router
 from contexts.product_research.interface.routes import router as product_research_router
 from contexts.profit_recon.interface.routes import router as profit_recon_router
@@ -17,6 +18,7 @@ def register_routes(app: FastAPI) -> None:
         app: 待注册的 FastAPI 应用。
     """
     app.include_router(health_router)
+    app.include_router(ads_operations_router)
     app.include_router(auth_router)
     app.include_router(supply_chain_router)
     app.include_router(product_research_router)

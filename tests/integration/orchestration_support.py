@@ -19,6 +19,7 @@ from contexts.supply_chain.domain.models import (
     LedgerFilter,
     ReplenishmentReferenceItem,
     ReplenishmentRule,
+    ReplenishmentScanContext,
     SupplierQuote,
 )
 from contexts.supply_chain.infrastructure.fake_erp_write import FakeErpWriteAdapter
@@ -29,6 +30,7 @@ from contexts.supply_chain.infrastructure.repositories import (
     SqlIdempotencyKeyRepository,
     SqlPolicyVersionRepository,
     SqlPurchaseOrderRepository,
+    SqlReplenishmentScanRepository,
     SqlRunRepository,
 )
 from shared.infrastructure.db.session import create_db_engine, create_session_factory
@@ -98,13 +100,17 @@ class FakeMasterData:
             )
         ]
         self.errors: dict[str, Exception] = {}
+        self.sku_errors: dict[tuple[str, str], Exception] = {}
+        self.scan_context_calls = 0
 
     def _maybe_raise(self, name: str) -> None:
         if name in self.errors:
             raise self.errors[name]
 
     def daily_avg(self, sku: str, as_of: date) -> Decimal | None:
-        """返回预设日均销量，可注入异常。"""
+        """返回预设日均销量，可按方法或 (方法, SKU) 注入异常。"""
+        if ("daily_avg", sku) in self.sku_errors:
+            raise self.sku_errors[("daily_avg", sku)]
         self._maybe_raise("daily_avg")
         return self.sales.get((sku, as_of))
 
@@ -145,6 +151,26 @@ class FakeMasterData:
                 break
         return result
 
+    def load_scan_context(self) -> ReplenishmentScanContext:
+        """返回由预设数据组装的扫描批量主数据快照（可注入异常）。"""
+        self.scan_context_calls += 1
+        self._maybe_raise("load_scan_context")
+        reference_items: list[ReplenishmentReferenceItem] = []
+        seen: set[str] = set()
+        for item in self.replenishment_items:
+            sku = str(item.sku or "").strip()
+            if not sku or sku in seen or item.suggested_qty <= 0:
+                continue
+            seen.add(sku)
+            reference_items.append(item)
+        return ReplenishmentScanContext(
+            reference_items=reference_items,
+            rules=dict(self.rules),
+            inventories=dict(self.inventory),
+            transfers=dict(self.transfers),
+            suppliers=dict(self.suppliers),
+        )
+
 
 class Harness:
     """一次集成测试的数据库、主数据、ERP 与可按需新建的服务实例。"""
@@ -182,6 +208,10 @@ class Harness:
             rule=self.master,
             supplier=self.master,
             replenishment_source=self.master,
+            scan_data=self.master,
+            scans=SqlReplenishmentScanRepository(session),
+            scan_concurrency=1,
+            scan_default_as_of=AS_OF,
             erp=self.erp,
             drafts=SqlDraftRepository(session),
             purchase_orders=SqlPurchaseOrderRepository(session),
@@ -227,3 +257,7 @@ class Harness:
 
     def policy_repo(self) -> SqlPolicyVersionRepository:
         return SqlPolicyVersionRepository(self.session())
+
+    def scan_repo(self) -> SqlReplenishmentScanRepository:
+        """返回绑定独立测试会话的补货扫描仓储。"""
+        return SqlReplenishmentScanRepository(self.session())

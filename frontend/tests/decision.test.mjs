@@ -4,8 +4,10 @@ import test from 'node:test'
 import {
   buildCandidateRows,
   buildPolicySummary,
+  buildScanSummary,
   buildStopAlert,
-  buildSupplierPanel
+  buildSupplierPanel,
+  resolveCandidateFill
 } from '../src/utils/decision.js'
 
 test('buildStopAlert 识别停止条件并映射中文名与标签色', () => {
@@ -142,38 +144,135 @@ test('buildSupplierPanel 格式化运行详情中的候选供应商评分表', (
   assert.equal(second.totalScore, '70')
 })
 
-test('buildCandidateRows 格式化 ERP 补货参考清单条目并安全回退', () => {
+test('buildCandidateRows 格式化扫描建议行并安全回退', () => {
   const rows = buildCandidateRows({
     items: [
       {
         sku: 'TEE-RD-S',
         suggestedQty: 72,
-        dailySales: 4,
+        dailyAvg: 4,
+        netGap: 51,
+        cargoValue: 2808,
+        currency: 'CNY',
+        riskLevel: 'low',
+        approvalRoute: 'auto',
+        recommendedSupplier: 'SUP-B',
         urgency: '高',
         statusText: '待处理',
         suggestedPurchaseDate: '2026-01-31'
       },
       null,
       { sku: '  ' },
-      { sku: 'ODD-SKU', suggestedQty: 'x', dailySales: 'bad' }
+      {
+        sku: 'ODD-SKU',
+        suggestedQty: 'x',
+        dailyAvg: 'bad',
+        riskLevel: 'future',
+        approvalRoute: 'unknown'
+      }
     ]
   })
   assert.equal(rows.length, 2)
   assert.deepEqual(rows[0], {
     sku: 'TEE-RD-S',
     suggestedQty: '72',
-    dailySales: '4',
+    dailyAvg: '4',
+    netGap: '51',
+    cargoValue: '¥2,808.00',
+    riskLevel: '低',
+    approvalRoute: '自动执行',
+    recommendedSupplier: 'SUP-B',
     urgency: '高',
     statusText: '待处理',
     suggestedPurchaseDate: '2026-01-31'
   })
   assert.equal(rows[1].sku, 'ODD-SKU')
   assert.equal(rows[1].suggestedQty, '—')
-  assert.equal(rows[1].dailySales, '—')
+  assert.equal(rows[1].dailyAvg, '—')
+  assert.equal(rows[1].netGap, '—')
+  assert.equal(rows[1].cargoValue, '—')
+  assert.equal(rows[1].riskLevel, '—')
+  assert.equal(rows[1].approvalRoute, '—')
+  assert.equal(rows[1].recommendedSupplier, '—')
   assert.equal(rows[1].urgency, '—')
   assert.equal(rows[1].statusText, '—')
   assert.equal(rows[1].suggestedPurchaseDate, '—')
 
   assert.deepEqual(buildCandidateRows(null), [])
   assert.deepEqual(buildCandidateRows({ items: 'bad' }), [])
+})
+
+test('buildScanSummary 整理最近成功扫描摘要并安全回退', () => {
+  assert.equal(buildScanSummary(null), null)
+  assert.equal(buildScanSummary(undefined), null)
+  assert.equal(buildScanSummary('bad'), null)
+
+  const summary = buildScanSummary({
+    scanId: 'scan-1',
+    status: 'completed',
+    asOf: '2026-01-31',
+    finishedAt: '2026-12-26T08:00:00+00:00',
+    scannedCount: 50,
+    suggestedCount: 4,
+    noReplenishmentCount: 6,
+    stoppedCount: 38,
+    failedCount: 2,
+    errorMessage: null
+  })
+  assert.equal(summary.scanId, 'scan-1')
+  assert.equal(summary.status, 'completed')
+  assert.equal(summary.statusLabel, '已完成')
+  assert.equal(summary.asOf, '2026-01-31')
+  assert.equal(summary.finishedAt, '2026-12-26 16:00:00')
+  assert.equal(summary.scannedCount, 50)
+  assert.equal(summary.suggestedCount, 4)
+  assert.equal(summary.noReplenishmentCount, 6)
+  assert.equal(summary.stoppedCount, 38)
+  assert.equal(summary.failedCount, 2)
+  assert.equal(summary.errorMessage, '')
+
+  const failed = buildScanSummary({
+    scanId: 'scan-2',
+    status: 'failed',
+    startedAt: '2026-12-26T08:00:00+00:00',
+    scannedCount: 'bad',
+    errorMessage: '外部 ERP 数据读取失败'
+  })
+  assert.equal(failed.statusLabel, '失败')
+  assert.equal(failed.finishedAt, '2026-12-26 16:00:00')
+  assert.equal(failed.scannedCount, 0)
+  assert.equal(failed.errorMessage, '外部 ERP 数据读取失败')
+})
+
+test('resolveCandidateFill 填入扫描批次观察日而不是 ERP 建议补货日期', () => {
+  // 回归：UAT-LAX-20261116-A 无建议补货日期，不能残留旧日期；观察日取扫描批次观察日
+  assert.deepEqual(
+    resolveCandidateFill(
+      { sku: 'UAT-LAX-20261116-A', suggestedPurchaseDate: '—' },
+      { asOf: '2026-11-19' }
+    ),
+    { sku: 'UAT-LAX-20261116-A', asOf: '2026-11-19' }
+  )
+  // ERP 建议补货日期与扫描观察日不同时，仍填扫描观察日
+  assert.deepEqual(
+    resolveCandidateFill(
+      { sku: 'RA10-20261113-01-TEE-BK-XS', suggestedPurchaseDate: '2026-11-08' },
+      { asOf: '2026-11-19' }
+    ),
+    { sku: 'RA10-20261113-01-TEE-BK-XS', asOf: '2026-11-19' }
+  )
+  // 扫描缺少或非法观察日时只填 SKU
+  assert.deepEqual(
+    resolveCandidateFill({ sku: 'SKU-1' }, { asOf: '—' }),
+    { sku: 'SKU-1', asOf: '' }
+  )
+  assert.deepEqual(resolveCandidateFill({ sku: 'SKU-1' }, null), {
+    sku: 'SKU-1',
+    asOf: ''
+  })
+  assert.deepEqual(resolveCandidateFill({ sku: '  ' }, { asOf: '2026-11-19' }), {
+    sku: '',
+    asOf: '2026-11-19'
+  })
+  assert.deepEqual(resolveCandidateFill(null, undefined), { sku: '', asOf: '' })
 })

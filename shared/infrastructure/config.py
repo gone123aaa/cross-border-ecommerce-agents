@@ -1,9 +1,10 @@
 """应用配置：通过环境变量或本地 .env 注入，敏感值不写入代码与日志。"""
 
+from datetime import date
 from functools import lru_cache
 from typing import Literal, Self
 
-from pydantic import AliasChoices, Field, model_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -37,6 +38,15 @@ class Settings(BaseSettings):
     erp_demo_as_of: str = "2026-03-31"
     erp_safety_days: int = 14
     erp_budget_cny: int = 10000
+
+    # 补货扫描：未显式传观察日时的默认观察日（为空回退 ERP_DEMO_AS_OF）；销量查询并发数。
+    replenishment_scan_as_of: str = ""
+    replenishment_scan_concurrency: int = Field(default=4, ge=1, le=8)
+
+    # 广告与经营（模块四）：可选 LLM 解释默认关闭；广告事实分页上限防一次拉取过大。
+    ads_llm_explanation_enabled: bool = False
+    ads_llm_max_calls_per_run: int = Field(default=1, ge=1, le=5)
+    ads_traffic_max_pages: int = Field(default=20, ge=1, le=50)
 
     # 选品调研 LLM 配置：OpenAI 兼容协议；凭据默认空，仅由本地环境注入。
     llm_base_url: str = "https://api.openai.com/v1"
@@ -108,6 +118,25 @@ class Settings(BaseSettings):
         if self.profit_bridge_default_days > self.profit_bridge_max_days:
             raise ValueError("profit_bridge_default_days cannot exceed profit_bridge_max_days")
         return self
+
+    @field_validator("replenishment_scan_as_of")
+    @classmethod
+    def _validate_scan_as_of(cls, value: str) -> str:
+        """补货扫描默认观察日允许为空，否则必须是合法 ISO 日期。"""
+        text = (value or "").strip()
+        if not text:
+            return ""
+        try:
+            date.fromisoformat(text)
+        except ValueError as exc:
+            raise ValueError("replenishment_scan_as_of must be an ISO date") from exc
+        return text
+
+    @property
+    def replenishment_scan_default_as_of(self) -> date:
+        """返回补货扫描默认观察日：配置项优先，为空回退 ERP_DEMO_AS_OF。"""
+        raw = self.replenishment_scan_as_of.strip() or self.erp_demo_as_of.strip()
+        return date.fromisoformat(raw)
 
     @property
     def profit_max_pages(self) -> int:

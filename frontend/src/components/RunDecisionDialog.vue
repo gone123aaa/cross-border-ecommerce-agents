@@ -21,13 +21,13 @@
       <el-form-item label="商品 SKU" :error="errors.sku">
         <el-input v-model="form.sku" placeholder="请输入商品 SKU" clearable />
       </el-form-item>
-      <el-form-item label="决策日期" :error="errors.asOf">
+      <el-form-item label="观察日" :error="errors.asOf">
         <el-date-picker
           v-model="form.asOf"
           type="date"
           value-format="YYYY-MM-DD"
           format="YYYY-MM-DD"
-          placeholder="选择决策日期"
+          placeholder="选择观察日"
           clearable
           class="full-width"
         />
@@ -79,7 +79,7 @@ const props = defineProps({
   modelValue: { type: Boolean, default: false },
   /** 当前用户角色，用于判断是否有 run 权限 */
   role: { type: String, default: '' },
-  /** 打开时的默认值（如当前演示 SKU 与决策日期） */
+  /** 打开时的默认值（如当前演示 SKU 与观察日） */
   defaults: { type: Object, default: () => ({}) }
 })
 

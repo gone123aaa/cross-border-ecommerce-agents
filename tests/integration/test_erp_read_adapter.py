@@ -709,3 +709,254 @@ def test_http_error_does_not_leak_credentials_or_token():
     message = str(excinfo.value)
     assert "super-secret-password" not in message
     assert "tok-secret" not in message
+
+
+def test_list_replenishment_items_parses_safety_days():
+    """补货参考条目解析 safety_days；缺失或非法时保持 None。"""
+    rows = [
+        {"sku": "SKU-A", "suggested_qty": 5, "safety_days": 14},
+        {"sku": "SKU-B", "suggested_qty": 3, "safety_days": "bad"},
+        {"sku": "SKU-C", "suggested_qty": 2},
+    ]
+    routes = {"/api/v1/replenishment": _paginated(rows)}
+    handler, _calls, _token_calls = _make_server(routes)
+    adapter = _adapter(handler)
+
+    items = adapter.list_replenishment_items()
+
+    assert [item.safety_days for item in items] == [14, None, None]
+
+
+def test_load_scan_context_preloads_all_master_data_once():
+    """批量扫描预读：每个接口整表分页读取一次，按 SKU 组装规则/库存/在途/供应商。"""
+    replenishment = [
+        {
+            "sku": "SKU-A",
+            "suggested_qty": 5,
+            "safety_days": 14,
+            "daily_sales": "2.5",
+            "urgency": "高",
+            "status_text": "待处理",
+            "suggested_purchase_date": "2026-01-31",
+        },
+        {"sku": "SKU-ZERO", "suggested_qty": 0, "safety_days": 7},
+        {"sku": "SKU-B", "suggested_qty": "3", "status_text": "待采购"},
+        {"sku": "SKU-A", "suggested_qty": 4, "safety_days": 14},
+    ]
+    products = [
+        {
+            "sku": "SKU-A",
+            "procurement_lead_days": 20,
+            "moq": 24,
+            "default_carton_qty": 24,
+            "cost": 39,
+        },
+        {
+            "sku": "SKU-B",
+            "procurement_lead_days": 10,
+            "moq": 1,
+            "default_carton_qty": 1,
+            "cost": "2",
+        },
+        {
+            "sku": "SKU-ZERO",
+            "procurement_lead_days": 30,
+            "moq": 2,
+            "default_carton_qty": 2,
+            "cost": "5",
+        },
+        {
+            "sku": "SKU-INVALID",
+            "procurement_lead_days": "bad",
+            "moq": 1,
+            "default_carton_qty": 1,
+            "cost": 1,
+        },
+    ]
+    # 真实 ERP 库存行不携带 inventory_scope 字段，范围由请求参数决定。
+    local_inventory = [
+        {"sku": "SKU-A", "quantity": 20, "available": 15},
+        {"sku": "SKU-A", "quantity": 10},
+        {"sku": "SKU-B", "quantity": 5, "available": 5},
+    ]
+    fba_inventory = [{"sku": "SKU-A", "quantity": 80, "available": 70}]
+
+    def inventory_route(request: httpx.Request) -> httpx.Response:
+        scope = request.url.params.get("inventory_scope")
+        rows = local_inventory if scope == "local" else fba_inventory if scope == "fba" else []
+        return _paginated(rows)(request)
+
+    balance_rows = [
+        {"sku": "SKU-A", "defective": 4, "unavailable_other": 110},
+        {"sku": "SKU-B", "defective": 1, "unavailable_other": 2},
+    ]
+    transfers = [
+        {
+            "order_sn": "SHIP-1",
+            "state": "在途",
+            "item_list": [
+                {"sku": "SKU-A", "quantity": 30, "in_transit_quantity": 24},
+                {"sku": "OTHER", "quantity": 5},
+            ],
+        },
+        {
+            "order_sn": "SHIP-2",
+            "state": "confirmed",
+            "sku": "SKU-B",
+            "quantity": 12,
+            "in_transit_quantity": 12,
+        },
+    ]
+    shipments = [
+        {"shipment_id": "SHIP-1", "expected_arrival_date": "2026-04-10"},
+        {"shipment_id": "SHIP-2", "expected_arrival_date": "2026-04-12"},
+    ]
+    suppliers = [
+        {"supplier_code": "SUP-A", "status_text": "正常"},
+        {"supplier_code": "SUP-B", "status_text": "停用"},
+    ]
+    quotes = [
+        {
+            "sku": "SKU-A",
+            "supplier_code": "SUP-A",
+            "version": 1,
+            "enabled": True,
+            "unit_price": "38.00",
+            "lead_days": 25,
+            "minimum_quantity": 24,
+            "status": "effective",
+        },
+        {
+            "sku": "SKU-A",
+            "supplier_code": "SUP-A",
+            "version": 2,
+            "enabled": True,
+            "unit_price": "36.50",
+            "lead_days": 22,
+            "minimum_quantity": 24,
+            "status": "effective",
+        },
+        {
+            "sku": "SKU-A",
+            "supplier_code": "SUP-B",
+            "version": 1,
+            "enabled": True,
+            "unit_price": "30.00",
+            "lead_days": 18,
+            "minimum_quantity": 24,
+            "status": "effective",
+        },
+        {
+            "sku": "SKU-B",
+            "supplier_code": "SUP-A",
+            "version": 1,
+            "enabled": True,
+            "unit_price": "2.00",
+            "lead_days": 5,
+            "minimum_quantity": 1,
+            "status": "effective",
+        },
+    ]
+    routes = {
+        "/api/v1/replenishment": _paginated(replenishment),
+        "/api/v1/products": _paginated(products),
+        "/api/v1/inventory": inventory_route,
+        "/api/v1/stock/balances": _paginated(balance_rows),
+        "/api/v1/stock/transfers": _paginated(transfers),
+        "/api/v1/shipments": _paginated(shipments),
+        "/api/v1/suppliers": _paginated(suppliers),
+        "/api/v1/supplier-quotes": _paginated(quotes),
+    }
+    handler, calls, _token_calls = _make_server(routes)
+    adapter = _adapter(handler, page_size=100, safety_days=21)
+
+    context = adapter.load_scan_context()
+
+    assert [item.sku for item in context.reference_items] == ["SKU-A", "SKU-B"]
+    assert context.reference_items[0].suggested_qty == Decimal("5")
+    assert context.reference_items[0].daily_sales == Decimal("2.5")
+    assert context.reference_items[0].urgency == "高"
+    assert context.reference_items[0].status_text == "待处理"
+    assert context.reference_items[0].suggested_purchase_date == date(2026, 1, 31)
+    assert context.reference_items[0].safety_days == 14
+    assert context.reference_items[1].suggested_qty == Decimal("3")
+    assert context.reference_items[1].safety_days is None
+
+    assert context.rules["SKU-A"] == ReplenishmentRule(
+        lead_time_days=20,
+        safety_days=14,
+        moq=24,
+        carton_qty=24,
+        unit_cost=Decimal("39"),
+    )
+    assert context.rules["SKU-B"] == ReplenishmentRule(
+        lead_time_days=10,
+        safety_days=21,
+        moq=1,
+        carton_qty=1,
+        unit_cost=Decimal("2"),
+    )
+    assert "SKU-INVALID" not in context.rules
+    assert "SKU-ZERO" in context.rules and context.rules["SKU-ZERO"].safety_days == 7
+
+    assert context.inventories["SKU-A"] == InventorySnapshot(
+        on_hand_available=25, fba_available=70, reserved=15, unavailable=114
+    )
+    assert context.inventories["SKU-B"] == InventorySnapshot(
+        on_hand_available=5, fba_available=0, reserved=0, unavailable=3
+    )
+    assert context.transfers["SKU-A"] == [
+        InTransitItem("SHIP-1", "confirmed", date(2026, 4, 10), 24)
+    ]
+    assert context.transfers["SKU-B"] == [
+        InTransitItem("SHIP-2", "confirmed", date(2026, 4, 12), 12)
+    ]
+    assert [quote.supplier_id for quote in context.suppliers["SKU-A"]] == ["SUP-A", "SUP-B"]
+    by_id = {quote.supplier_id: quote for quote in context.suppliers["SKU-A"]}
+    assert by_id["SUP-A"].unit_price == Decimal("36.50")
+    assert by_id["SUP-A"].compliance == "ok"
+    assert by_id["SUP-B"].compliance == "inactive"
+    assert [quote.supplier_id for quote in context.suppliers["SKU-B"]] == ["SUP-A"]
+
+    # 每个整表接口只读取一次（不逐 SKU 携带 sku 参数）。
+    bulk_paths = {
+        "/api/v1/replenishment",
+        "/api/v1/products",
+        "/api/v1/inventory",
+        "/api/v1/stock/balances",
+        "/api/v1/stock/transfers",
+        "/api/v1/shipments",
+        "/api/v1/suppliers",
+        "/api/v1/supplier-quotes",
+    }
+    business_calls = [call for call in calls if call["path"] in bulk_paths]
+    assert {call["path"] for call in business_calls} == bulk_paths
+    # 库存需分别按 local / fba scope 读取一次，其余整表接口各一次。
+    assert len(business_calls) == len(bulk_paths) + 1
+    inventory_calls = [call for call in calls if call["path"] == "/api/v1/inventory"]
+    assert [call["params"].get("inventory_scope") for call in inventory_calls] == [
+        "local",
+        "fba",
+    ]
+    assert all("sku" not in call["params"] for call in business_calls)
+
+
+def test_load_scan_context_raises_on_data_source_failure():
+    """任一主数据接口失败时抛出适配器异常，不返回残缺快照。"""
+    routes = {
+        "/api/v1/replenishment": _paginated([{"sku": "SKU-A", "suggested_qty": 5}]),
+        "/api/v1/products": lambda request: httpx.Response(
+            500, json={"code": 500, "message": "boom"}
+        ),
+        "/api/v1/inventory": _paginated([]),
+        "/api/v1/stock/balances": _paginated([]),
+        "/api/v1/stock/transfers": _paginated([]),
+        "/api/v1/shipments": _paginated([]),
+        "/api/v1/suppliers": _paginated([]),
+        "/api/v1/supplier-quotes": _paginated([]),
+    }
+    handler, _calls, _token_calls = _make_server(routes)
+    adapter = _adapter(handler)
+
+    with pytest.raises(ErpResponseError):
+        adapter.load_scan_context()

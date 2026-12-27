@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import date
 from decimal import Decimal
 
 import pytest
@@ -177,97 +176,165 @@ class TestDecisionPreview:
 
 
 class TestReplenishmentCandidates:
-    """GET /replenishment-candidates 待补货 SKU 清单（只读、不落库）。"""
+    """GET /replenishment-candidates：读取最近一次成功扫描批次的建议（纯 DB，不调用 ERP）。"""
 
-    def test_returns_erp_replenishment_items(
+    def test_no_completed_scan_returns_empty(
         self, api: ApiHarness, leader: dict[str, str]
     ) -> None:
-        from decimal import Decimal
+        api.master.errors["load_scan_context"] = RuntimeError("should not be called")
+        resp = api.client.get(f"{BASE}/replenishment-candidates", headers=leader)
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["data"] == {"scan": None, "limit": 10, "items": []}
+        assert api.master.scan_context_calls == 0
 
-        from contexts.supply_chain.domain.models import ReplenishmentReferenceItem
+    def test_manual_scan_runs_in_background_and_candidates_read_db(
+        self, api: ApiHarness, leader: dict[str, str]
+    ) -> None:
+        resp = api.client.post(
+            f"{BASE}/replenishment-scans",
+            json={"asOf": "2026-03-31"},
+            headers=leader,
+        )
+        assert resp.status_code == 200, resp.text
+        created = resp.json()["data"]
+        assert created["status"] == "running"
+        assert created["asOf"] == "2026-03-31"
+        assert created["trigger"] == "manual"
+        assert created["triggeredBy"] == "planner"
+        assert created["scanId"].startswith("scan-")
+        assert created["scannedCount"] == 0
+        assert created["finishedAt"] is None
 
-        api.master.sales[(SKU, date(2026, 1, 31))] = Decimal("4")
-        api.master.replenishment_items = [
-            ReplenishmentReferenceItem(
-                sku=SKU,
-                suggested_qty=Decimal("72"),
-                daily_sales=Decimal("4"),
-                urgency="高",
-                status_text="待处理",
-                suggested_purchase_date=date(2026, 1, 31),
-            ),
-            ReplenishmentReferenceItem(
-                sku="SKU-2",
-                suggested_qty=Decimal("24"),
-                daily_sales=None,
-                urgency="中",
-                status_text="待采购",
-            ),
-        ]
-        resp = api.client.get(
+        detail = api.client.get(
+            f"{BASE}/replenishment-scans/{created['scanId']}", headers=leader
+        )
+        assert detail.status_code == 200, detail.text
+        finished = detail.json()["data"]
+        assert finished["status"] == "completed"
+        assert finished["scannedCount"] == 1
+        assert finished["suggestedCount"] == 1
+        assert finished["stoppedCount"] == 0
+        assert finished["failedCount"] == 0
+        assert finished["finishedAt"] is not None
+
+        # 后续 ERP 数据读取失败不影响读库接口。
+        from contexts.supply_chain.domain.models import DataSourceError
+
+        api.master.errors["load_scan_context"] = DataSourceError("erp down")
+        api.master.errors["daily_avg"] = DataSourceError("erp down")
+        candidates = api.client.get(
             f"{BASE}/replenishment-candidates",
             params={"limit": 10},
             headers=leader,
         )
-        assert resp.status_code == 200, resp.text
-        data = resp.json()["data"]
-        assert data == {
-            "limit": 10,
-            "items": [
-                {
-                    "sku": SKU,
-                    "suggestedQty": 72,
-                    "dailySales": 4,
-                    "urgency": "高",
-                    "statusText": "待处理",
-                    "suggestedPurchaseDate": "2026-01-31",
-                },
-            ],
-        }
+        assert candidates.status_code == 200, candidates.text
+        data = candidates.json()["data"]
+        assert data["scan"]["scanId"] == created["scanId"]
+        assert data["scan"]["status"] == "completed"
+        assert data["scan"]["suggestedCount"] == 1
+        assert data["limit"] == 10
+        assert data["items"] == [
+            {
+                "sku": SKU,
+                "suggestedQty": 72,
+                "dailyAvg": 4,
+                "netGap": 51,
+                "cargoValue": 2808,
+                "currency": "CNY",
+                "riskLevel": "low",
+                "approvalRoute": "auto",
+                "recommendedSupplier": "SUP-B",
+                "urgency": "中",
+                "statusText": "待处理",
+                "suggestedPurchaseDate": "2026-03-31",
+            }
+        ]
+        # 不写运行/草稿/账本。
         assert api.client.get(f"{BASE}/runs", headers=leader).json()["data"]["total"] == 0
         assert api.client.get(f"{BASE}/drafts", headers=leader).json()["data"]["total"] == 0
         assert api.client.get(f"{BASE}/ledger", headers=leader).json()["data"]["total"] == 0
 
-    def test_limit_and_viewer_read(
-        self, api: ApiHarness, viewer: dict[str, str]
-    ) -> None:
-        resp = api.client.get(
-            f"{BASE}/replenishment-candidates",
-            params={"limit": 1},
-            headers=viewer,
-        )
-        assert resp.status_code == 200, resp.text
-        data = resp.json()["data"]
-        assert data["limit"] == 1
-        assert [item["sku"] for item in data["items"]] == [SKU]
-
-    def test_list_source_erp_error_returns_500(
+    def test_scan_request_validation_and_conflict(
         self, api: ApiHarness, leader: dict[str, str]
     ) -> None:
-        from contexts.supply_chain.domain.models import DataSourceError
+        from contexts.supply_chain.domain.models import Role
 
-        api.master.errors["list_replenishment_items"] = DataSourceError("list down")
-        resp = api.client.get(
-            f"{BASE}/replenishment-candidates",
-            params={"limit": 10},
-            headers=leader,
+        for payload in (
+            {"limit": 0},
+            {"limit": 501},
+            {"asOf": "not-a-date"},
+            {"skus": []},
+            {"unknown": True},
+        ):
+            resp = api.client.post(
+                f"{BASE}/replenishment-scans", json=payload, headers=leader
+            )
+            assert resp.status_code == 400, (payload, resp.text)
+            assert resp.json()["code"] == 40000
+
+        with api.service() as service:
+            running = service.start_replenishment_scan(as_of=AS_OF, role=Role.PLANNER)
+        resp = api.client.post(
+            f"{BASE}/replenishment-scans", json={}, headers=leader
         )
-        assert resp.status_code == 500
-        assert resp.json()["code"] == 50000
-        assert resp.json()["message"] == "外部 ERP 服务异常"
+        assert resp.status_code == 409
+        assert resp.json()["code"] == 40900
+        assert resp.json()["message"] == "已有补货扫描正在执行"
+        # 清理遗留 running 后不再冲突。
+        with api.service() as service:
+            service.mark_interrupted_scans_failed()
+        retry = api.client.post(f"{BASE}/replenishment-scans", json={}, headers=leader)
+        assert retry.status_code == 200, retry.text
+        assert retry.json()["data"]["status"] == "running"
+        assert api.client.get(
+            f"{BASE}/replenishment-scans/{running.scan_id}", headers=leader
+        ).json()["data"]["status"] == "failed"
 
-    @pytest.mark.parametrize(
-        "params",
-        [{"limit": 0}, {"limit": 51}, {"limit": "abc"}],
-    )
-    def test_invalid_params_return_400(
-        self, api: ApiHarness, leader: dict[str, str], params: dict
+    def test_scan_detail_not_found_and_auth(
+        self, api: ApiHarness, leader: dict[str, str], viewer: dict[str, str]
     ) -> None:
-        resp = api.client.get(
-            f"{BASE}/replenishment-candidates", params=params, headers=leader
+        missing = api.client.get(
+            f"{BASE}/replenishment-scans/scan-missing", headers=leader
         )
-        assert resp.status_code == 400
-        assert resp.json()["code"] == 40000
+        assert missing.status_code == 404
+        assert missing.json()["code"] == 40400
+
+        assert (
+            api.client.get(f"{BASE}/replenishment-scans/scan-missing").status_code == 401
+        )
+        assert (
+            api.client.post(f"{BASE}/replenishment-scans", json={}).status_code == 401
+        )
+        # viewer 只读：不可触发扫描。
+        forbidden = api.client.post(
+            f"{BASE}/replenishment-scans", json={}, headers=viewer
+        )
+        assert forbidden.status_code == 403
+        assert forbidden.json()["code"] == 40300
+        # buyer 具备 run 权限：可触发扫描并读取详情。
+        buyer = api.login_headers("buyer")
+        created = api.client.post(
+            f"{BASE}/replenishment-scans",
+            json={"asOf": "2026-03-31", "limit": 1},
+            headers=buyer,
+        )
+        assert created.status_code == 200, created.text
+        scan_id = created.json()["data"]["scanId"]
+        detail = api.client.get(
+            f"{BASE}/replenishment-scans/{scan_id}", headers=viewer
+        )
+        assert detail.status_code == 200, detail.text
+        assert detail.json()["data"]["status"] == "completed"
+
+    def test_invalid_limit_param_returns_400(
+        self, api: ApiHarness, leader: dict[str, str]
+    ) -> None:
+        for params in ({"limit": 0}, {"limit": 51}, {"limit": "abc"}):
+            resp = api.client.get(
+                f"{BASE}/replenishment-candidates", params=params, headers=leader
+            )
+            assert resp.status_code == 400
+            assert resp.json()["code"] == 40000
 
 
 class TestReadAuth:
@@ -692,3 +759,30 @@ class TestPolicyVersionsApi:
             "approvalLimit": 200000,
         }
         assert by_version["v2"]["autonomyLevel"] == "semi_auto"
+
+
+class TestReplenishmentScanStartupCleanup:
+    """应用启动生命周期：遗留 running 扫描批次标记为 failed。"""
+
+    def test_startup_marks_running_scan_failed(
+        self, api: ApiHarness, leader: dict[str, str]
+    ) -> None:
+        from fastapi.testclient import TestClient
+
+        from contexts.supply_chain.domain.models import (
+            ReplenishmentScanStatus,
+            Role,
+        )
+
+        with api.service() as service:
+            running = service.start_replenishment_scan(as_of=AS_OF, role=Role.PLANNER)
+        assert running.status is ReplenishmentScanStatus.RUNNING
+
+        with TestClient(api.app):
+            pass
+
+        with api.service() as service:
+            cleaned = service.get_replenishment_scan(running.scan_id)
+        assert cleaned is not None
+        assert cleaned.status is ReplenishmentScanStatus.FAILED
+        assert cleaned.error_message is not None and "扫描被中断" in cleaned.error_message

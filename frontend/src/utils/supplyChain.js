@@ -333,7 +333,7 @@ function isValidDateOnly(raw) {
 
 /**
  * 校验运行补货决策表单并生成 camelCase 请求载荷（对应 POST /runs）。
- * 规则：SKU、决策日期（YYYY-MM-DD）、幂等键必填；自治档可选且需为合法枚举值。
+ * 规则：SKU、观察日（YYYY-MM-DD）、幂等键必填；自治档可选且需为合法枚举值。
  *
  * @param {{ sku?: string, asOf?: string, idempotencyKey?: string, autonomyLevel?: string }|null|undefined} form 表单值。
  * @returns {{ valid: boolean, errors: Record<string, string>, payload: Record<string, string> }} 校验结果与规范化载荷。
@@ -348,9 +348,9 @@ export function validateRunForm(form) {
 
   if (!sku) errors.sku = '请输入商品 SKU'
   if (!asOf) {
-    errors.asOf = '请选择决策日期'
+    errors.asOf = '请选择观察日'
   } else if (!isValidDateOnly(asOf)) {
-    errors.asOf = '决策日期格式应为 YYYY-MM-DD'
+    errors.asOf = '观察日格式应为 YYYY-MM-DD'
   }
   if (!idempotencyKey) errors.idempotencyKey = '请输入幂等键'
   if (
@@ -407,6 +407,34 @@ export const CANDIDATE_RESULT_LIMIT = 10
 export function buildReplenishmentCandidateQuery(params = {}) {
   const source = params && typeof params === 'object' ? params : {}
   return { limit: toPositiveInt(source.limit, CANDIDATE_RESULT_LIMIT, 50) }
+}
+
+/**
+ * 构建手动补货扫描请求体：仅保留非空参数，limit 限制在 1~500，skus 去空去重。
+ *
+ * @param {{ asOf?: unknown, limit?: unknown, skus?: unknown }} [params] 扫描参数。
+ * @returns {{ asOf?: string, limit?: number, skus?: string[] }} 请求体载荷。
+ */
+export function buildReplenishmentScanPayload(params = {}) {
+  const source = params && typeof params === 'object' ? params : {}
+  const payload = {}
+  const asOf = cleanQueryValue(source.asOf)
+  if (asOf) payload.asOf = asOf
+  if (source.limit !== undefined && source.limit !== null && source.limit !== '') {
+    const parsed = Number(source.limit)
+    if (Number.isFinite(parsed) && parsed >= 1) {
+      payload.limit = Math.min(Math.floor(parsed), 500)
+    }
+  }
+  if (Array.isArray(source.skus)) {
+    const skus = []
+    for (const raw of source.skus) {
+      const sku = cleanQueryValue(raw)
+      if (sku && !skus.includes(sku)) skus.push(sku)
+    }
+    if (skus.length) payload.skus = skus
+  }
+  return payload
 }
 
 /**
@@ -544,7 +572,7 @@ export function buildDecisionItems(decision) {
   const riskValue = labelOf(RISK_LEVEL_LABELS, decision.riskLevel, EMPTY_TEXT)
   return [
     { key: 'sku', label: '商品 SKU', value: formatText(decision.sku) },
-    { key: 'asOf', label: '决策日期', value: formatDate(decision.asOf) },
+    { key: 'asOf', label: '观察日', value: formatDate(decision.asOf) },
     { key: 'dailyAvg', label: '日均销量', value: formatNumber(decision.dailyAvg) },
     { key: 'leadTimeDays', label: '采购提前期', value: daysText(decision.leadTimeDays) },
     { key: 'safetyDays', label: '安全库存天数', value: daysText(decision.safetyDays) },

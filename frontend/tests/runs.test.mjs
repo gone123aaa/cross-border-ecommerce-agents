@@ -187,7 +187,7 @@ test('buildRunSummaryItems 处理空输入与未知枚举回退', () => {
   assert.deepEqual(buildRunSummaryItems({}), [
     { key: 'runId', label: '运行 ID', value: '—' },
     { key: 'sku', label: '商品 SKU', value: '—' },
-    { key: 'asOf', label: '决策日期', value: '—' },
+    { key: 'asOf', label: '观察日', value: '—' },
     { key: 'status', label: '状态', value: '—' },
     { key: 'stopReason', label: '停止原因', value: '—' },
     { key: 'approvalRoute', label: '审批路由', value: '—' },

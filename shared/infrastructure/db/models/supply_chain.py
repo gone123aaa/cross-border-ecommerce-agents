@@ -8,7 +8,18 @@ approvals、purchase_orders、action_ledger、idempotency_keys。
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import (
+    Boolean,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from shared.infrastructure.db.base import Base, utcnow
@@ -170,4 +181,69 @@ class IdempotencyKeyModel(Base):
     payload_hash: Mapped[str] = mapped_column(String(128), nullable=False)
     ref_type: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     ref_id: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+
+class ReplenishmentScanModel(Base):
+    """补货扫描批次表：观察日、状态、触发来源、参数与各类扫描计数。"""
+
+    __tablename__ = "replenishment_scans"
+    __table_args__ = (
+        Index("ix_replenishment_scans_status_created", "status", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    as_of: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    trigger: Mapped[str] = mapped_column(String(32), nullable=False)
+    triggered_by: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    params_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    scanned_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    suggested_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    no_replenishment_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    stopped_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    failed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+
+class ReplenishmentScanItemModel(Base):
+    """补货扫描明细表：单个 SKU 的结果状态、完整决策快照与 ERP 补货参考字段。"""
+
+    __tablename__ = "replenishment_scan_items"
+    __table_args__ = (
+        UniqueConstraint("scan_id", "sku", name="uq_replenishment_scan_items_scan_sku"),
+        Index("ix_replenishment_scan_items_scan_status", "scan_id", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    scan_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("replenishment_scans.id"), nullable=False, index=True
+    )
+    sku: Mapped[str] = mapped_column(String(64), nullable=False)
+    as_of: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    stop_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    explanation: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    decision_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    supplier_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    policy_decision: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    autonomy_level: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    policy_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    risk_level: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    approval_route: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    recommended_supplier: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    suggested_qty: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    reference_suggested_qty: Mapped[Decimal | None] = mapped_column(
+        Numeric(18, 4), nullable=True
+    )
+    reference_daily_sales: Mapped[Decimal | None] = mapped_column(
+        Numeric(18, 4), nullable=True
+    )
+    urgency: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    status_text: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    suggested_purchase_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)

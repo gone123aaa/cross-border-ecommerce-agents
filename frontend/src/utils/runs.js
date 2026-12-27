@@ -145,7 +145,7 @@ export function buildRunSummaryItems(detail) {
   return [
     { key: 'runId', label: '运行 ID', value: formatText(detail.runId) },
     { key: 'sku', label: '商品 SKU', value: formatText(detail.sku) },
-    { key: 'asOf', label: '决策日期', value: formatDate(detail.asOf) },
+    { key: 'asOf', label: '观察日', value: formatDate(detail.asOf) },
     buildTaggedItem('status', '状态', status, RUN_STATUS_LABELS, RUN_STATUS_TAG_TYPES),
     buildTaggedItem('stopReason', '停止原因', stopReason, STOP_REASON_LABELS, STOP_REASON_TAG_TYPES),
     buildTaggedItem(

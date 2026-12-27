@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterable
 from datetime import UTC, date, datetime
 from typing import Any, TypeVar
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
 
 from contexts.supply_chain.application.services import SupplyChainService
 from contexts.supply_chain.domain.models import (
@@ -21,14 +21,18 @@ from contexts.supply_chain.domain.models import (
     Permission,
     RiskLevel,
     Role,
+    ScanTrigger,
 )
 from contexts.supply_chain.interface.dependencies import (
+    SupplyChainContainer,
     get_service,
+    get_supply_chain,
     require_permission,
     translate_domain_errors,
 )
 from contexts.supply_chain.interface.schemas import (
     ControlPlaneRouteRequest,
+    ReplenishmentScanCreateRequest,
     ResumeRequest,
     RunCreateRequest,
     paginate,
@@ -43,6 +47,7 @@ from contexts.supply_chain.interface.schemas import (
     serialize_preview,
     serialize_purchase_order,
     serialize_replenishment_candidates,
+    serialize_replenishment_scan,
     serialize_run_detail,
     serialize_run_summary,
 )
@@ -158,23 +163,97 @@ def list_replenishment_candidates(
     _role: Role = _READ,
     service: SupplyChainService = Depends(get_service),
 ) -> dict[str, Any]:
-    """从 ERP 补货参考清单读取建议补货量大于 0 的待补货 SKU（只读不落库）。
+    """读取最近一次成功补货扫描批次的成功建议（纯数据库查询，不调用 ERP）。
 
     Args:
-        limit: 最多返回的待补货 SKU 数量（1~50，默认 10）。
+        limit: 最多返回的待补货建议数量（1~50，默认 10）。
         _role: 通过只读权限校验的角色（未使用）。
         service: 请求级供应链应用服务。
 
     Returns:
-        统一响应包装的待补货 SKU 列表（`limit` 与 `items`）。
+        统一响应包装的待补货推荐（`scan` 批次摘要、`limit` 与 `items`）。
 
     Raises:
         BadRequestError: limit 非法。
-        InternalError: ERP 适配器异常。
     """
     with translate_domain_errors():
         scan = service.list_replenishment_candidates(limit=limit)
     return ok(serialize_replenishment_candidates(scan))
+
+
+@router.post("/replenishment-scans")
+def create_replenishment_scan(
+    background_tasks: BackgroundTasks,
+    body: ReplenishmentScanCreateRequest | None = None,
+    role: Role = _RUN,
+    container: SupplyChainContainer = Depends(get_supply_chain),
+    service: SupplyChainService = Depends(get_service),
+) -> dict[str, Any]:
+    """手动触发补货扫描：创建 running 批次并后台异步执行，立即返回批次摘要。
+
+    Args:
+        background_tasks: FastAPI 后台任务集合。
+        body: 可选扫描参数 `{asOf?, limit?, skus?}`。
+        role: 通过 run 权限校验的角色（planner/buyer）。
+        container: 供应链容器（后台任务用独立会话执行扫描）。
+        service: 请求级供应链应用服务。
+
+    Returns:
+        统一响应包装的新建扫描批次摘要（`status=running`）。
+
+    Raises:
+        BadRequestError: 参数非法。
+        ConflictError: 已有扫描正在执行。
+        InternalError: 未预期异常。
+    """
+    request_body = body or ReplenishmentScanCreateRequest()
+    with translate_domain_errors():
+        scan = service.start_replenishment_scan(
+            as_of=request_body.as_of,
+            limit=request_body.limit,
+            skus=request_body.skus,
+            role=role,
+            trigger=ScanTrigger.MANUAL,
+            triggered_by=role.value,
+        )
+    scan_id = scan.scan_id
+
+    def _execute_scan() -> None:
+        """后台任务：使用独立会话执行扫描并把结果落库。"""
+        with container.session_factory() as session:
+            try:
+                container.service(session).execute_replenishment_scan(scan_id)
+            except ValueError:
+                # 批次已被清理或不存在时忽略后台错误，响应已返回。
+                return
+
+    background_tasks.add_task(_execute_scan)
+    return ok(serialize_replenishment_scan(scan))
+
+
+@router.get("/replenishment-scans/{scanId}")
+def get_replenishment_scan(
+    scanId: str,
+    _role: Role = _READ,
+    service: SupplyChainService = Depends(get_service),
+) -> dict[str, Any]:
+    """查询补货扫描批次详情（供前端轮询状态与统计）。
+
+    Args:
+        scanId: 扫描批次 ID。
+        _role: 通过只读权限校验的角色（未使用）。
+        service: 请求级供应链应用服务。
+
+    Returns:
+        统一响应包装的扫描批次摘要。
+
+    Raises:
+        NotFoundError: 扫描批次不存在。
+    """
+    scan = service.get_replenishment_scan(scanId)
+    if scan is None:
+        raise NotFoundError("扫描批次不存在")
+    return ok(serialize_replenishment_scan(scan))
 
 
 @router.get("/dashboard/overview")

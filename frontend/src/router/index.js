@@ -170,6 +170,17 @@ const routes = [
           hidden: true
         }
       },
+      {
+        path: '/ads-operations',
+        name: 'AdsOperations',
+        component: () => import('@/views/ads-operations/index.vue'),
+        meta: {
+          title: '广告与经营',
+          requiresAuth: true,
+          permission: PERMISSIONS.READ,
+          roles: BUSINESS_ROLES
+        }
+      },
     ]
   },
   { path: '/:pathMatch(.*)*', redirect: '/home' }

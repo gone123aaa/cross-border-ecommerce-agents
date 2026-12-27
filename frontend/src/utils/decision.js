@@ -6,15 +6,18 @@ import {
   EMPTY_TEXT,
   formatCurrency,
   formatDate,
+  formatDateTime,
   formatInteger,
   formatNumber,
   formatText
 } from './format.js'
 import {
+  APPROVAL_ROUTE_LABELS,
   AUTONOMY_LEVEL_LABELS,
   AUTONOMY_LEVEL_TAG_TYPES,
   POLICY_DECISION_LABELS,
   POLICY_DECISION_TAG_TYPES,
+  RISK_LEVEL_LABELS,
   STOP_REASON_LABELS,
   STOP_REASON_TAG_TYPES,
   labelOf,
@@ -127,8 +130,15 @@ export function buildSupplierPanel(data) {
   }
 }
 
+/** 补货扫描批次状态中文名。 */
+const SCAN_STATUS_LABELS = Object.freeze({
+  running: '扫描中',
+  completed: '已完成',
+  failed: '失败'
+})
+
 /**
- * 整理 ERP 补货参考清单条目为推荐表格行：格式化建议补货量与日均销量，保留紧急度与状态。
+ * 整理最近成功扫描批次的建议为推荐表格行：格式化决策指标与参考字段。
  *
  * @param {{ items?: Array<object> }|null|undefined} data 待补货 SKU 接口响应。
  * @returns {Array<Record<string, string>>} 推荐行列表；非法项被过滤。
@@ -141,12 +151,66 @@ export function buildCandidateRows(data) {
       (item) =>
         item && typeof item === 'object' && !Array.isArray(item) && formatText(item.sku) !== EMPTY_TEXT
     )
-    .map((item) => ({
-      sku: formatText(item.sku),
-      suggestedQty: formatInteger(item.suggestedQty),
-      dailySales: formatNumber(item.dailySales),
-      urgency: formatText(item.urgency),
-      statusText: formatText(item.statusText),
-      suggestedPurchaseDate: formatDate(item.suggestedPurchaseDate)
-    }))
+    .map((item) => {
+      const currency =
+        typeof item.currency === 'string' && item.currency.trim() ? item.currency.trim() : 'CNY'
+      return {
+        sku: formatText(item.sku),
+        suggestedQty: formatInteger(item.suggestedQty),
+        dailyAvg: formatNumber(item.dailyAvg),
+        netGap: formatInteger(item.netGap),
+        cargoValue: formatCurrency(item.cargoValue, currency),
+        riskLevel: labelOf(RISK_LEVEL_LABELS, item.riskLevel, EMPTY_TEXT),
+        approvalRoute: labelOf(APPROVAL_ROUTE_LABELS, item.approvalRoute, EMPTY_TEXT),
+        recommendedSupplier: formatText(item.recommendedSupplier),
+        urgency: formatText(item.urgency),
+        statusText: formatText(item.statusText),
+        suggestedPurchaseDate: formatDate(item.suggestedPurchaseDate)
+      }
+    })
+}
+
+/**
+ * 整理补货扫描批次摘要为展示字段；无批次返回 null。
+ *
+ * @param {Record<string, unknown>|null|undefined} scan 扫描批次摘要。
+ * @returns {{ scanId: string, status: string, statusLabel: string, asOf: string, finishedAt: string, scannedCount: number, suggestedCount: number, noReplenishmentCount: number, stoppedCount: number, failedCount: number, errorMessage: string }|null} 摘要。
+ */
+export function buildScanSummary(scan) {
+  if (!scan || typeof scan !== 'object' || Array.isArray(scan)) return null
+  const count = (value) => {
+    const parsed = Number(value)
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 0
+  }
+  const status = typeof scan.status === 'string' ? scan.status.trim() : ''
+  return {
+    scanId: formatText(scan.scanId),
+    status,
+    statusLabel: labelOf(SCAN_STATUS_LABELS, status, EMPTY_TEXT),
+    asOf: formatDate(scan.asOf),
+    finishedAt: formatDateTime(scan.finishedAt || scan.startedAt),
+    scannedCount: count(scan.scannedCount),
+    suggestedCount: count(scan.suggestedCount),
+    noReplenishmentCount: count(scan.noReplenishmentCount),
+    stoppedCount: count(scan.stoppedCount),
+    failedCount: count(scan.failedCount),
+    errorMessage: formatText(scan.errorMessage, '')
+  }
+}
+
+/**
+ * 确定点击推荐行「填入」时的 SKU 与观察日：观察日取扫描批次观察日，
+ * 而不是 ERP 建议补货日期（两者语义不同，填错会导致销量窗口错位）。
+ *
+ * @param {Record<string, unknown>|null|undefined} row 推荐表格行。
+ * @param {{ asOf?: string }|null|undefined} scan 扫描批次摘要。
+ * @returns {{ sku: string, asOf: string }} 填入表单的 SKU 与合法观察日（缺失/非法为空串）。
+ */
+export function resolveCandidateFill(row, scan) {
+  const sourceRow = row && typeof row === 'object' ? row : {}
+  const sourceScan = scan && typeof scan === 'object' ? scan : {}
+  const sku = formatText(sourceRow.sku, '')
+  const rawAsOf = typeof sourceScan.asOf === 'string' ? sourceScan.asOf.trim() : ''
+  const asOf = /^\d{4}-\d{2}-\d{2}$/.test(rawAsOf) ? rawAsOf : ''
+  return { sku, asOf }
 }

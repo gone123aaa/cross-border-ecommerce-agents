@@ -8,6 +8,7 @@ ORM 行使用普通字符串存储枚举，本层负责领域枚举与字符串�
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 
@@ -31,15 +32,21 @@ from contexts.supply_chain.domain.models import (
     LedgerFilter,
     Permission,
     PermissionDenied,
+    PolicyDecision,
     PolicyThresholds,
     PolicyVersion,
     PurchaseOrder,
     PurchaseOrderStatus,
+    ReplenishmentItemStatus,
+    ReplenishmentScan,
+    ReplenishmentScanItem,
+    ReplenishmentScanStatus,
     RiskLevel,
     Role,
     Run,
     RunCheckpoint,
     RunStatus,
+    ScanTrigger,
     StopReason,
     User,
 )
@@ -52,6 +59,8 @@ from shared.infrastructure.db.models.supply_chain import (
     IdempotencyKeyModel,
     PolicyVersionModel,
     PurchaseOrderModel,
+    ReplenishmentScanItemModel,
+    ReplenishmentScanModel,
     RunCheckpointModel,
     RunModel,
     UserModel,
@@ -731,6 +740,199 @@ class SqlPolicyVersionRepository:
         return _policy_to_domain(row)
 
 
+# ---------------------------------------------------------------------------
+# 补货扫描批次与明细
+# ---------------------------------------------------------------------------
+
+
+def _scan_to_domain(row: ReplenishmentScanModel) -> ReplenishmentScan:
+    """把扫描批次 ORM 行还原为领域对象。"""
+    return ReplenishmentScan(
+        scan_id=row.id,
+        as_of=row.as_of,
+        status=ReplenishmentScanStatus(row.status),
+        trigger=ScanTrigger(row.trigger),
+        triggered_by=row.triggered_by,
+        params_json=row.params_json,
+        scanned_count=row.scanned_count,
+        suggested_count=row.suggested_count,
+        no_replenishment_count=row.no_replenishment_count,
+        stopped_count=row.stopped_count,
+        failed_count=row.failed_count,
+        error_message=row.error_message,
+        started_at=_as_utc(row.started_at),
+        finished_at=_as_utc(row.finished_at),
+        created_at=_as_utc(row.created_at),
+    )
+
+
+def _scan_item_to_domain(row: ReplenishmentScanItemModel) -> ReplenishmentScanItem:
+    """把扫描明细 ORM 行还原为领域对象（空枚举列保持 None）。"""
+    return ReplenishmentScanItem(
+        scan_id=row.scan_id,
+        sku=row.sku,
+        as_of=row.as_of,
+        status=ReplenishmentItemStatus(row.status),
+        stop_reason=StopReason(row.stop_reason) if row.stop_reason else None,
+        error_message=row.error_message,
+        explanation=row.explanation,
+        decision_json=row.decision_json,
+        supplier_json=row.supplier_json,
+        policy_decision=PolicyDecision(row.policy_decision) if row.policy_decision else None,
+        autonomy_level=AutonomyLevel(row.autonomy_level) if row.autonomy_level else None,
+        policy_version=row.policy_version,
+        risk_level=RiskLevel(row.risk_level) if row.risk_level else None,
+        approval_route=ApprovalRoute(row.approval_route) if row.approval_route else None,
+        recommended_supplier=row.recommended_supplier,
+        suggested_qty=row.suggested_qty,
+        reference_suggested_qty=row.reference_suggested_qty,
+        reference_daily_sales=row.reference_daily_sales,
+        urgency=row.urgency,
+        status_text=row.status_text,
+        suggested_purchase_date=row.suggested_purchase_date,
+        item_id=row.id,
+        created_at=_as_utc(row.created_at),
+    )
+
+
+class SqlReplenishmentScanRepository:
+    """补货扫描仓储：批次保存/查询、明细批量保存与查询、遗留运行批次清理。"""
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def get_scan(self, scan_id: str) -> ReplenishmentScan | None:
+        """按扫描 ID 查询批次，不存在返回 None。"""
+        row = self._session.get(ReplenishmentScanModel, scan_id)
+        return _scan_to_domain(row) if row is not None else None
+
+    def get_latest_completed_scan(self) -> ReplenishmentScan | None:
+        """返回最近一次成功批次（按完成时间、创建时间与 ID 倒序）。"""
+        row = self._session.scalar(
+            select(ReplenishmentScanModel)
+            .where(ReplenishmentScanModel.status == ReplenishmentScanStatus.COMPLETED.value)
+            .order_by(
+                ReplenishmentScanModel.finished_at.desc(),
+                ReplenishmentScanModel.created_at.desc(),
+                ReplenishmentScanModel.id.desc(),
+            )
+            .limit(1)
+        )
+        return _scan_to_domain(row) if row is not None else None
+
+    def get_running_scan(self) -> ReplenishmentScan | None:
+        """返回当前运行中批次（按开始时间与 ID 倒序），不存在返回 None。"""
+        row = self._session.scalar(
+            select(ReplenishmentScanModel)
+            .where(ReplenishmentScanModel.status == ReplenishmentScanStatus.RUNNING.value)
+            .order_by(
+                ReplenishmentScanModel.started_at.desc(),
+                ReplenishmentScanModel.id.desc(),
+            )
+            .limit(1)
+        )
+        return _scan_to_domain(row) if row is not None else None
+
+    def save_scan(self, scan: ReplenishmentScan) -> ReplenishmentScan:
+        """新增或覆盖保存扫描批次并返回持久化结果。"""
+        row = self._session.get(ReplenishmentScanModel, scan.scan_id)
+        if row is None:
+            row = ReplenishmentScanModel(
+                id=scan.scan_id,
+                created_at=scan.created_at or utcnow(),
+            )
+            self._session.add(row)
+        row.as_of = scan.as_of
+        row.status = scan.status.value
+        row.trigger = scan.trigger.value
+        row.triggered_by = scan.triggered_by
+        row.params_json = scan.params_json
+        row.scanned_count = scan.scanned_count
+        row.suggested_count = scan.suggested_count
+        row.no_replenishment_count = scan.no_replenishment_count
+        row.stopped_count = scan.stopped_count
+        row.failed_count = scan.failed_count
+        row.error_message = scan.error_message
+        row.started_at = scan.started_at or utcnow()
+        row.finished_at = scan.finished_at
+        _commit(self._session)
+        self._session.refresh(row)
+        return _scan_to_domain(row)
+
+    def save_items(self, items: Sequence[ReplenishmentScanItem]) -> None:
+        """批量保存扫描明细；同批次 SKU 重复触发唯一约束并转换为 ValueError。"""
+        now = utcnow()
+        for item in items:
+            self._session.add(
+                ReplenishmentScanItemModel(
+                    scan_id=item.scan_id,
+                    sku=item.sku,
+                    as_of=item.as_of,
+                    status=item.status.value,
+                    stop_reason=item.stop_reason.value if item.stop_reason else None,
+                    error_message=item.error_message,
+                    explanation=item.explanation,
+                    decision_json=item.decision_json,
+                    supplier_json=item.supplier_json,
+                    policy_decision=(
+                        item.policy_decision.value if item.policy_decision else None
+                    ),
+                    autonomy_level=(
+                        item.autonomy_level.value if item.autonomy_level else None
+                    ),
+                    policy_version=item.policy_version,
+                    risk_level=item.risk_level.value if item.risk_level else None,
+                    approval_route=(
+                        item.approval_route.value if item.approval_route else None
+                    ),
+                    recommended_supplier=item.recommended_supplier,
+                    suggested_qty=item.suggested_qty,
+                    reference_suggested_qty=item.reference_suggested_qty,
+                    reference_daily_sales=item.reference_daily_sales,
+                    urgency=item.urgency,
+                    status_text=item.status_text,
+                    suggested_purchase_date=item.suggested_purchase_date,
+                    created_at=item.created_at or now,
+                )
+            )
+        _commit(self._session)
+
+    def list_items(
+        self,
+        scan_id: str,
+        *,
+        status: ReplenishmentItemStatus | None = None,
+        limit: int | None = None,
+    ) -> list[ReplenishmentScanItem]:
+        """按批次列出明细（按写入顺序），可按状态过滤并限制条数。"""
+        statement = select(ReplenishmentScanItemModel).where(
+            ReplenishmentScanItemModel.scan_id == scan_id
+        )
+        if status is not None:
+            statement = statement.where(ReplenishmentScanItemModel.status == status.value)
+        statement = statement.order_by(ReplenishmentScanItemModel.id)
+        if limit is not None:
+            statement = statement.limit(max(0, limit))
+        rows = self._session.scalars(statement).all()
+        return [_scan_item_to_domain(row) for row in rows]
+
+    def mark_running_scans_failed(self, message: str) -> int:
+        """把遗留运行中批次标记为失败并记录原因，返回受影响批次数。"""
+        rows = self._session.scalars(
+            select(ReplenishmentScanModel).where(
+                ReplenishmentScanModel.status == ReplenishmentScanStatus.RUNNING.value
+            )
+        ).all()
+        now = utcnow()
+        for row in rows:
+            row.status = ReplenishmentScanStatus.FAILED.value
+            row.error_message = message
+            row.finished_at = now
+        if rows:
+            _commit(self._session)
+        return len(rows)
+
+
 __all__ = [
     "SqlActionLedgerRepository",
     "SqlApprovalRepository",
@@ -738,6 +940,7 @@ __all__ = [
     "SqlIdempotencyKeyRepository",
     "SqlPolicyVersionRepository",
     "SqlPurchaseOrderRepository",
+    "SqlReplenishmentScanRepository",
     "SqlRunRepository",
     "SqlUserRepository",
     "PermissionDenied",

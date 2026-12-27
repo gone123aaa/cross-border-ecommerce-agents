@@ -31,6 +31,10 @@ EXPECTED_TABLES = {
     "platform_modules",
     "platform_policy_versions",
     "platform_action_ledger",
+    "replenishment_scans",
+    "replenishment_scan_items",
+    "ads_analysis_runs",
+    "ads_experiments",
 }
 
 
@@ -225,7 +229,7 @@ def test_profit_migration_preserves_existing_tables_and_supports_snapshot_versio
         } == {("analysis_type", "business_date"), ("created_by",)}
         with engine.connect() as conn:
             assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-                "0004_platform_control"
+                "0006_ads_operations"
             )
             assert conn.execute(text("SELECT is_active FROM policy_versions")).scalar_one() == 0
 
@@ -277,6 +281,10 @@ def test_profit_migration_preserves_existing_tables_and_supports_snapshot_versio
                 "platform_modules",
                 "platform_policy_versions",
                 "platform_action_ledger",
+                "replenishment_scans",
+                "replenishment_scan_items",
+                "ads_analysis_runs",
+                "ads_experiments",
             }
             | {"alembic_version"}
         )

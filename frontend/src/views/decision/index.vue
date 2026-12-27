@@ -20,13 +20,13 @@
         <el-form-item label="商品 SKU">
           <el-input v-model="form.sku" placeholder="留空使用后端默认 SKU" clearable />
         </el-form-item>
-        <el-form-item label="决策日期">
+        <el-form-item label="观察日">
           <el-date-picker
             v-model="form.asOf"
             type="date"
             value-format="YYYY-MM-DD"
             format="YYYY-MM-DD"
-            placeholder="选择决策日期（可选历史日期）"
+            placeholder="选择观察日（可选历史日期）"
             clearable
             class="full-width"
           />
@@ -42,24 +42,26 @@
         <div class="card-header candidate-header">
           <div class="candidate-heading">
             <strong>待补货 SKU 推荐</strong>
-            <span class="candidate-sub">
-              从 ERP 补货参考清单读取建议补货量大于 0 的商品，并提前校验其在建议日期可查到销量，最多展示
-              {{ CANDIDATE_RESULT_LIMIT }} 个（只读不落库）；填入 SKU 与建议日期后可点击「试算」查看决策明细
-            </span>
           </div>
-          <el-button
-            type="primary"
-            plain
-            :loading="candidatesLoading"
-            @click="loadCandidates"
-          >
-            获取待补货 SKU
-          </el-button>
+          <div class="candidate-actions">
+            <el-button :loading="candidatesLoading" :disabled="scanning" @click="loadCandidates">
+              刷新
+            </el-button>
+            <el-button
+              v-if="canRun"
+              type="primary"
+              :loading="scanning"
+              :disabled="scanning || candidatesLoading"
+              @click="startScan"
+            >
+              立即扫描
+            </el-button>
+          </div>
         </div>
       </template>
       <div v-if="candidateError" class="inline-error" role="alert">
         <span>获取待补货 SKU 失败：{{ candidateError }}</span>
-        <el-button size="small" @click="loadCandidates">重新获取</el-button>
+        <el-button size="small" @click="loadCandidates">重新加载</el-button>
       </div>
       <template v-else>
         <el-table
@@ -69,35 +71,46 @@
           size="small"
           stripe
         >
-          <el-table-column prop="sku" label="商品 SKU" min-width="150" show-overflow-tooltip />
-          <el-table-column prop="suggestedQty" label="建议补货量" min-width="110" align="right" />
-          <el-table-column prop="dailySales" label="日均销量" min-width="100" align="right" />
-          <el-table-column prop="urgency" label="紧急度" min-width="90" />
-          <el-table-column prop="statusText" label="状态" min-width="110" />
-          <el-table-column
-            prop="suggestedPurchaseDate"
-            label="建议补货日期"
-            min-width="120"
-          />
+          <el-table-column prop="sku" label="商品 SKU" min-width="140" show-overflow-tooltip />
+          <el-table-column prop="suggestedQty" label="建议补货量" min-width="100" align="right" />
+          <el-table-column prop="dailyAvg" label="日均销量" min-width="90" align="right" />
+          <el-table-column prop="netGap" label="净缺口" min-width="90" align="right" />
+          <el-table-column prop="cargoValue" label="货值" min-width="100" align="right" />
+          <el-table-column prop="riskLevel" label="风险等级" min-width="80" />
+          <el-table-column prop="approvalRoute" label="审批路由" min-width="100" />
+          <el-table-column prop="recommendedSupplier" label="推荐供应商" min-width="100" />
+          <el-table-column prop="urgency" label="紧急度" min-width="80" />
+          <el-table-column prop="statusText" label="ERP 状态" min-width="100" />
+          <el-table-column prop="suggestedPurchaseDate" label="建议补货日期" min-width="120" />
           <el-table-column label="操作" min-width="130" fixed="right">
             <template #default="{ row }">
-              <el-button link type="primary" @click="fillCandidate(row)">填入 SKU 与日期</el-button>
+              <el-button link type="primary" @click="fillCandidate(row)">填入 SKU 与观察日</el-button>
             </template>
           </el-table-column>
         </el-table>
         <el-empty
-          v-else-if="candidatesLoaded && !candidatesLoading"
-          description="暂无满足销量校验的待补货 SKU"
+          v-else-if="candidatesLoaded && !candidatesLoading && !scanning"
+          :description="candidateEmptyText"
           :image-size="60"
         />
-        <p v-else-if="candidatesLoading" class="candidate-hint">
-          正在读取 ERP 补货参考清单并校验销量，最多可能需要 1–2 分钟...
+        <p v-else-if="candidatesLoading || scanning" class="candidate-hint">
+          {{
+            scanning
+              ? '正在执行补货扫描，后台可能需要数分钟，请稍候...'
+              : '正在读取最近一次扫描结果...'
+          }}
         </p>
-        <p v-else class="candidate-hint">
-          点击「获取待补货 SKU」后才会读取 ERP 补货参考清单。
+        <p v-else class="candidate-hint">页面打开后自动读取最近一次成功扫描结果。</p>
+        <p v-if="candidateScan" class="candidate-meta">
+          最近成功扫描：{{ candidateScan.finishedAt }}（观察日 {{ candidateScan.asOf }}）；扫描
+          {{ candidateScan.scannedCount }} 个 SKU，生成建议 {{ candidateScan.suggestedCount }} 个，无补货
+          {{ candidateScan.noReplenishmentCount }} 个，停止 {{ candidateScan.stoppedCount }} 个，失败
+          {{ candidateScan.failedCount }} 个
         </p>
-        <p v-if="candidatesLoaded && !candidatesLoading" class="candidate-meta">
-          共读取 {{ candidateMeta.count }} 个待补货 SKU（最多展示 {{ candidateMeta.limit }} 个）
+        <p v-if="scanning && activeScan" class="candidate-meta">
+          当前扫描批次 {{ activeScan.scanId }}（观察日 {{ activeScan.asOf }}，{{
+            activeScan.statusLabel
+          }}）
         </p>
       </template>
     </el-card>
@@ -200,21 +213,35 @@
  * 策略判定、推荐供应商与理由、决策解释与停止条件高亮；
  * 有 run 权限时可发起实际运行（落库），成功后跳转运行记录页携带 runId。
  */
-import { computed, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { fetchDemoDecision, fetchReplenishmentCandidates } from '@/api/supplyChain'
+import {
+  createReplenishmentScan,
+  fetchDemoDecision,
+  fetchReplenishmentCandidates,
+  fetchReplenishmentScan
+} from '@/api/supplyChain'
 import { useUserStore } from '@/stores/user'
 import DecisionDetail from '@/components/DecisionDetail.vue'
 import RunDecisionDialog from '@/components/RunDecisionDialog.vue'
 import { formatText, todayDateString } from '@/utils/format'
-import { CANDIDATE_RESULT_LIMIT, canRunDecision } from '@/utils/supplyChain'
+import {
+  CANDIDATE_RESULT_LIMIT,
+  buildReplenishmentScanPayload,
+  canRunDecision
+} from '@/utils/supplyChain'
 import {
   buildCandidateRows,
   buildPolicySummary,
+  buildScanSummary,
   buildStopAlert,
-  buildSupplierPanel
+  buildSupplierPanel,
+  resolveCandidateFill
 } from '@/utils/decision'
+
+/** 扫描状态轮询间隔（毫秒）。 */
+const SCAN_POLL_INTERVAL_MS = 2000
 
 const router = useRouter()
 const store = useUserStore()
@@ -227,12 +254,16 @@ const preview = ref(null)
 const loading = ref(false)
 const errorMessage = ref('')
 const dialogVisible = ref(false)
-// 待补货 SKU 推荐：手动点击后加载，不在页面打开时自动请求 ERP
+// 待补货 SKU 推荐：读取最近一次成功扫描批次（纯数据库查询，页面打开即加载）
 const candidatesLoading = ref(false)
 const candidateError = ref('')
 const candidateRows = ref([])
 const candidatesLoaded = ref(false)
-const candidateMeta = ref({ count: 0, limit: CANDIDATE_RESULT_LIMIT })
+const candidateScan = ref(null)
+// 手动扫描：后台异步执行，轮询批次详情直到完成或失败
+const scanning = ref(false)
+const activeScan = ref(null)
+let unmounted = false
 // 记录最近一次试算参数，供失败重试复用
 let lastParams = {}
 
@@ -241,13 +272,18 @@ const stopAlert = computed(() => buildStopAlert(preview.value?.stopCondition))
 const policySummary = computed(() => buildPolicySummary(preview.value))
 const supplierPanel = computed(() => buildSupplierPanel(preview.value))
 const explanationText = computed(() => formatText(preview.value?.explanation))
+const candidateEmptyText = computed(() =>
+  candidateScan.value
+    ? '最近一次成功扫描未生成补货建议'
+    : '暂无成功扫描批次，点击「立即扫描」生成补货建议'
+)
 const runDefaults = computed(() => ({
   sku: preview.value?.sku || '',
   asOf: preview.value?.asOf || ''
 }))
 
 /**
- * 手动扫描 ERP 商品目录并加载待补货 SKU 推荐；静默请求，失败时内联展示错误。
+ * 读取最近一次成功扫描批次的待补货建议（纯数据库查询，秒开）；失败时内联展示错误。
  *
  * @returns {Promise<void>} 无返回值。
  */
@@ -258,19 +294,14 @@ async function loadCandidates() {
   try {
     const data = await fetchReplenishmentCandidates(
       { limit: CANDIDATE_RESULT_LIMIT },
-      // 逐 SKU 预校验销量耗时较长，单独放宽请求超时（默认 30s）
-      { silent: true, timeout: 180000 }
+      { silent: true }
     )
     candidateRows.value = buildCandidateRows(data)
-    candidateMeta.value = {
-      count: candidateRows.value.length,
-      limit: Number.isFinite(Number(data?.limit))
-        ? Number(data.limit)
-        : CANDIDATE_RESULT_LIMIT
-    }
+    candidateScan.value = buildScanSummary(data?.scan)
     candidatesLoaded.value = true
   } catch (err) {
     candidateRows.value = []
+    candidateScan.value = null
     candidatesLoaded.value = false
     candidateError.value = err?.message || '请稍后重试'
   } finally {
@@ -279,25 +310,78 @@ async function loadCandidates() {
 }
 
 /**
- * 把推荐行中的 SKU 填入试算表单，等待用户点击「试算」。
+ * 以当前观察日手动触发补货扫描（planner/buyer）；创建成功后轮询批次状态并在完成后刷新推荐列表。
+ *
+ * @returns {Promise<void>} 无返回值。
+ */
+async function startScan() {
+  if (!canRun.value || scanning.value) return
+  scanning.value = true
+  candidateError.value = ''
+  try {
+    const payload = buildReplenishmentScanPayload({ asOf: form.asOf })
+    const created = await createReplenishmentScan(payload, { silent: true })
+    activeScan.value = buildScanSummary(created)
+    ElMessage.info('已开始补货扫描，正在后台执行...')
+    await waitForScan(created?.scanId)
+  } catch (err) {
+    candidateError.value = err?.message || '启动扫描失败'
+    scanning.value = false
+    activeScan.value = null
+  }
+}
+
+/**
+ * 轮询补货扫描批次直到完成或失败；完成后刷新推荐列表。
+ *
+ * @param {string|undefined} scanId 扫描批次 ID。
+ * @returns {Promise<void>} 无返回值。
+ */
+async function waitForScan(scanId) {
+  if (!scanId) {
+    scanning.value = false
+    return
+  }
+  try {
+    while (!unmounted) {
+      const detail = await fetchReplenishmentScan(scanId, { silent: true })
+      activeScan.value = buildScanSummary(detail)
+      if (detail?.status === 'completed') {
+        ElMessage.success('补货扫描完成，已刷新推荐列表')
+        await loadCandidates()
+        return
+      }
+      if (detail?.status === 'failed') {
+        ElMessage.error(
+          detail?.errorMessage ? `补货扫描失败：${detail.errorMessage}` : '补货扫描失败'
+        )
+        return
+      }
+      await new Promise((resolve) => setTimeout(resolve, SCAN_POLL_INTERVAL_MS))
+    }
+  } catch (err) {
+    ElMessage.error(err?.message || '获取扫描状态失败')
+  } finally {
+    scanning.value = false
+    activeScan.value = null
+  }
+}
+
+/**
+ * 把推荐行的 SKU 与扫描批次观察日填入试算表单，等待用户点击「试算」。
  *
  * @param {{ sku?: string }} row 推荐行。
  * @returns {void}
  */
 function fillCandidate(row) {
-  const sku = typeof row?.sku === 'string' ? row.sku : ''
+  const { sku, asOf } = resolveCandidateFill(row, candidateScan.value)
   if (!sku) return
-  const date =
-    typeof row?.suggestedPurchaseDate === 'string' &&
-    /^\d{4}-\d{2}-\d{2}$/.test(row.suggestedPurchaseDate)
-      ? row.suggestedPurchaseDate
-      : ''
   form.sku = sku
-  if (date) form.asOf = date
+  if (asOf) form.asOf = asOf
   ElMessage.success(
-    date
-      ? `已填入 SKU ${sku} 与建议补货日期 ${date}，点击「试算」查看补货决策`
-      : `已填入 SKU ${sku}（该推荐无建议补货日期）`
+    asOf
+      ? `已填入 SKU ${sku} 与观察日 ${asOf}，点击「试算」查看补货决策`
+      : `已填入 SKU ${sku}（当前扫描未提供观察日）`
   )
 }
 
@@ -356,6 +440,12 @@ function handleRunCreated(detail) {
   }
   router.push({ path: '/runs', query: { runId: String(runId) } })
 }
+
+// 页面打开时自动读取最近一次成功扫描结果（纯 DB 秒开）。
+onMounted(loadCandidates)
+onBeforeUnmount(() => {
+  unmounted = true
+})
 </script>
 
 <style scoped>
@@ -395,6 +485,11 @@ function handleRunCreated(detail) {
 }
 .candidate-header {
   align-items: flex-start;
+}
+.candidate-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
 }
 .candidate-heading {
   display: flex;

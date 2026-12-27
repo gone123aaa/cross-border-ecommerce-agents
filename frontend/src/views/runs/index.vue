@@ -37,7 +37,7 @@
         >
           <el-table-column prop="runId" label="运行 ID" min-width="180" show-overflow-tooltip />
           <el-table-column prop="sku" label="商品 SKU" min-width="120" show-overflow-tooltip />
-          <el-table-column prop="asOf" label="决策日期" min-width="110" />
+          <el-table-column prop="asOf" label="观察日" min-width="110" />
           <el-table-column label="状态" min-width="110">
             <template #default="{ row }">
               <StatusTag kind="runStatus" :value="row.status" fallback="—" size="small" />

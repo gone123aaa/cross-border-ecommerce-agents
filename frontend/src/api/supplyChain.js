@@ -1,9 +1,13 @@
 /**
  * 供应链接口封装（对应后端 /api/v1/supply-chain）。
- * 只读接口 11 个、写接口 6 个，路径与查询/请求体字段严格遵循冻结契约。
+ * 路径与查询/请求体字段严格遵循冻结契约。
  */
 import request from './request'
-import { buildDemoDecisionQuery, buildReplenishmentCandidateQuery } from '@/utils/supplyChain'
+import {
+  buildDemoDecisionQuery,
+  buildReplenishmentCandidateQuery,
+  buildReplenishmentScanPayload
+} from '@/utils/supplyChain'
 
 const BASE = '/supply-chain'
 
@@ -33,11 +37,11 @@ export function fetchDemoDecision(params = {}, config = {}) {
 }
 
 /**
- * 获取待补货 SKU 推荐：直接读取 ERP 补货参考清单（只读不落库）。
+ * 获取待补货 SKU 推荐：读取最近一次成功补货扫描批次的建议（纯数据库查询，不调用 ERP）。
  *
  * @param {{ limit?: number }} [params] 查询参数（驼峰）
  * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方内联展示错误）
- * @returns {Promise<{ limit: number, items: Array<Record<string, unknown>> }>} 待补货 SKU 列表
+ * @returns {Promise<{ scan: Record<string, unknown>|null, limit: number, items: Array<Record<string, unknown>> }>} 最近成功扫描摘要与待补货建议
  * @throws {Error} 请求失败时 reject
  */
 export function fetchReplenishmentCandidates(params = {}, config = {}) {
@@ -45,6 +49,34 @@ export function fetchReplenishmentCandidates(params = {}, config = {}) {
     ...config,
     params: buildReplenishmentCandidateQuery(params)
   })
+}
+
+/**
+ * 手动触发补货扫描：创建 running 批次并后台异步执行，立即返回批次摘要。
+ *
+ * @param {{ asOf?: string, limit?: number, skus?: Array<string> }} [payload] 扫描参数（驼峰）
+ * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方内联展示错误）
+ * @returns {Promise<Record<string, unknown>>} 新建扫描批次摘要（含 scanId 与 status）
+ * @throws {Error} 请求失败时 reject（如已有扫描正在执行返回 409）
+ */
+export function createReplenishmentScan(payload = {}, config = {}) {
+  return request.post(
+    `${BASE}/replenishment-scans`,
+    buildReplenishmentScanPayload(payload),
+    config
+  )
+}
+
+/**
+ * 查询补货扫描批次详情（供前端轮询状态与统计）。
+ *
+ * @param {string} scanId 扫描批次 ID
+ * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方内联展示错误）
+ * @returns {Promise<Record<string, unknown>>} 扫描批次摘要
+ * @throws {Error} 请求失败时 reject
+ */
+export function fetchReplenishmentScan(scanId, config = {}) {
+  return request.get(`${BASE}/replenishment-scans/${encodePath(scanId)}`, config)
 }
 
 /**

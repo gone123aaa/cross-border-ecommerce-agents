@@ -30,6 +30,8 @@ from contexts.supply_chain.domain.models import (
     PolicyVersion,
     PurchaseOrder,
     ReplenishmentDecision,
+    ReplenishmentScan,
+    ReplenishmentScanItem,
     Run,
     RunCheckpoint,
 )
@@ -52,6 +54,16 @@ class ResumeRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     as_of: date | None = Field(default=None, alias="asOf")
+
+
+class ReplenishmentScanCreateRequest(BaseModel):
+    """POST /replenishment-scans 请求体（camelCase 别名，拒绝未知字段）。"""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    as_of: date | None = Field(default=None, alias="asOf")
+    limit: int | None = Field(default=None, ge=1, le=500)
+    skus: list[str] | None = None
 
 
 class ControlPlaneRouteRequest(BaseModel):
@@ -278,22 +290,63 @@ def serialize_preview(preview: DecisionPreview) -> dict[str, Any]:
     return payload
 
 
+def serialize_replenishment_scan(scan: ReplenishmentScan) -> dict[str, Any]:
+    """把补货扫描批次转为 camelCase 摘要字典。"""
+    return {
+        "scanId": scan.scan_id,
+        "asOf": _iso(scan.as_of),
+        "status": scan.status.value,
+        "trigger": scan.trigger.value,
+        "triggeredBy": scan.triggered_by,
+        "scannedCount": scan.scanned_count,
+        "suggestedCount": scan.suggested_count,
+        "noReplenishmentCount": scan.no_replenishment_count,
+        "stoppedCount": scan.stopped_count,
+        "failedCount": scan.failed_count,
+        "errorMessage": scan.error_message,
+        "startedAt": _iso(scan.started_at),
+        "finishedAt": _iso(scan.finished_at),
+    }
+
+
+def serialize_replenishment_suggestion_item(item: ReplenishmentScanItem) -> dict[str, Any]:
+    """把扫描明细中的成功补货建议转为 camelCase 字典（数值取自决策快照）。"""
+    decision = serialize_decision_json(item.decision_json) or {}
+    return {
+        "sku": item.sku,
+        "suggestedQty": item.suggested_qty,
+        "dailyAvg": decision.get("dailyAvg"),
+        "netGap": decision.get("netGap"),
+        "cargoValue": decision.get("cargoValue"),
+        "currency": decision.get("currency"),
+        "riskLevel": (
+            item.risk_level.value
+            if item.risk_level is not None
+            else decision.get("riskLevel")
+        ),
+        "approvalRoute": (
+            item.approval_route.value
+            if item.approval_route is not None
+            else decision.get("approvalRoute")
+        ),
+        "recommendedSupplier": item.recommended_supplier,
+        "urgency": item.urgency,
+        "statusText": item.status_text,
+        "suggestedPurchaseDate": _iso(item.suggested_purchase_date),
+    }
+
+
 def serialize_replenishment_candidates(
     scan: ReplenishmentCandidateScan,
 ) -> dict[str, Any]:
-    """把待补货 SKU 扫描结果转为 camelCase 响应字典。"""
-    items = [
-        {
-            "sku": item.sku,
-            "suggestedQty": _number(item.suggested_qty),
-            "dailySales": _number(item.daily_sales),
-            "urgency": item.urgency,
-            "statusText": item.status_text,
-            "suggestedPurchaseDate": _iso(item.suggested_purchase_date),
-        }
-        for item in scan.items
-    ]
-    return {"limit": scan.limit, "items": items}
+    """把待补货 SKU 推荐结果转为 camelCase 响应字典（含最近成功批次摘要）。"""
+    return {
+        "scan": serialize_replenishment_scan(scan.scan) if scan.scan is not None else None,
+        "limit": scan.limit,
+        "items": [
+            serialize_replenishment_suggestion_item(item) for item in scan.items
+        ],
+    }
 
 
 def serialize_run_summary(run: Run) -> dict[str, Any]:

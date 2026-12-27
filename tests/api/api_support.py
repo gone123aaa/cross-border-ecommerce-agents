@@ -18,6 +18,10 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from alembic import command
 from api.main import create_app
+from contexts.ads_operations.infrastructure.fake_ad_adapter import FakeAdTrafficRepository
+from contexts.ads_operations.interface.dependencies import (
+    build_ads_operations_container,
+)
 from contexts.product_research.infrastructure.fake_data_adapters import (
     FakeAmazonProductAdapter,
     FakeCategoryAdapter,
@@ -88,6 +92,8 @@ class ApiHarness:
         keyword: Any | None = None,
         supplier: Any | None = None,
         okdata: Any | None = None,
+        ads_traffic: Any | None = None,
+        ads_explainer: Any | None = None,
         **settings_overrides: object,
     ) -> None:
         self.settings = make_settings(tmp_path, **settings_overrides)
@@ -102,6 +108,15 @@ class ApiHarness:
             self.session_factory,
             master_data=self.master,
             erp=self.erp,
+        )
+        self.ads_traffic = (
+            ads_traffic if ads_traffic is not None else FakeAdTrafficRepository()
+        )
+        self.ads_operations = build_ads_operations_container(
+            self.settings,
+            self.session_factory,
+            traffic=self.ads_traffic,
+            explainer=ads_explainer,
         )
         self.product_research = (
             product_research
@@ -124,6 +139,7 @@ class ApiHarness:
             session_factory=self.session_factory,
             supply_chain=self.supply_chain,
             product_research=self.product_research,
+            ads_operations=self.ads_operations,
         )
         self.client = TestClient(self.app)
 

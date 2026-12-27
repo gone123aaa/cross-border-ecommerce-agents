@@ -1,0 +1,884 @@
+/**
+ * 广告与经营页面纯函数：表单校验与载荷构建、指标/分组/质量/打断记录展示格式化、角色操作可见性。
+ * 不依赖 Vue / Element Plus，便于用 Node 内置测试运行器直接测试。
+ */
+import {
+  EMPTY_TEXT,
+  formatCurrency,
+  formatDate,
+  formatDateTime,
+  formatInteger,
+  formatNumber,
+  formatText
+} from './format.js'
+
+/** 维度选项。 */
+export const ADS_DIMENSION_OPTIONS = Object.freeze([
+  { value: 'keywords', label: '关键词（keywords）' },
+  { value: 'search-terms', label: '搜索词（search-terms）' },
+  { value: 'placement', label: '广告位（placement）' }
+])
+
+/** 维度中文名。 */
+export const ADS_DIMENSION_LABELS = Object.freeze({
+  keywords: '关键词',
+  'search-terms': '搜索词',
+  placement: '广告位'
+})
+
+/** 分析类型中文名。 */
+export const ADS_ANALYSIS_KIND_LABELS = Object.freeze({
+  analysis: '广告分析',
+  drilldown: '异常下钻',
+  decision: '诊断与决策'
+})
+
+/** 数据质量级别中文名与标签色。 */
+export const ADS_QUALITY_LABELS = Object.freeze({
+  warning: '警示',
+  blocking: '阻断'
+})
+
+/** 数据质量级别标签色。 */
+export const ADS_QUALITY_TAG_TYPES = Object.freeze({
+  warning: 'warning',
+  blocking: 'danger'
+})
+
+/** 归因窗口快捷选项。 */
+export const ADS_WINDOW_OPTIONS = Object.freeze([
+  { value: 7, label: '7 天' },
+  { value: 14, label: '14 天' }
+])
+
+/**
+ * 判断角色能否发起广告分析/实验（planner、buyer）。
+ *
+ * @param {string} role 当前角色。
+ * @returns {boolean} 可发起返回 true。
+ */
+export function canRunAdsAnalysis(role) {
+  return role === 'planner' || role === 'buyer'
+}
+
+/**
+ * 判断角色能否审批广告实验单（仅 planner）。
+ *
+ * @param {string} role 当前角色。
+ * @returns {boolean} 可审批返回 true。
+ */
+export function canApproveAdsExperiment(role) {
+  return role === 'planner'
+}
+
+/**
+ * 去除字符串首尾空白；空串返回空字符串。
+ *
+ * @param {unknown} value 原始值。
+ * @returns {string} 清洗后的字符串。
+ */
+function clean(value) {
+  if (typeof value === 'string') return value.trim()
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  return ''
+}
+
+/**
+ * 校验广告分析表单并生成 camelCase 请求载荷。
+ * 规则：日期必须成对且 dateFrom <= dateTo；归因窗口为正整数；其余筛选可选。
+ *
+ * @param {Record<string, unknown>|null|undefined} form 表单对象。
+ * @returns {{ valid: boolean, errors: Record<string, string>, payload: Record<string, unknown> }} 校验结果。
+ */
+export function validateAdsAnalysisForm(form) {
+  const source = form && typeof form === 'object' ? form : {}
+  const errors = {}
+  const payload = {}
+  const dimension =
+    typeof source.dimension === 'string' && source.dimension.trim()
+      ? source.dimension.trim()
+      : 'keywords'
+  payload.dimension = dimension
+  const dateFrom = clean(source.dateFrom)
+  const dateTo = clean(source.dateTo)
+  if (dateFrom && !dateTo) errors.dateRange = '请同时选择开始和结束日期'
+  if (!dateFrom && dateTo) errors.dateRange = '请同时选择开始和结束日期'
+  if (dateFrom && dateTo && dateFrom > dateTo) {
+    errors.dateRange = '开始日期不能晚于结束日期'
+  }
+  if (dateFrom && dateTo && !errors.dateRange) {
+    payload.dateFrom = dateFrom
+    payload.dateTo = dateTo
+  }
+  for (const [key, field] of [
+    ['storeId', 'storeId'],
+    ['campaignId', 'campaignId'],
+    ['sku', 'sku']
+  ]) {
+    const value = clean(source[key])
+    if (value) payload[field] = value
+  }
+  const currency = clean(source.currency)
+  if (currency) payload.currency = currency.toUpperCase()
+  if (source.attributionWindowDays !== undefined && source.attributionWindowDays !== null && source.attributionWindowDays !== '') {
+    const parsed = Number(source.attributionWindowDays)
+    if (!Number.isFinite(parsed) || parsed < 1 || !Number.isInteger(parsed)) {
+      errors.attributionWindowDays = '归因窗口必须是正整数'
+    } else {
+      payload.attributionWindowDays = parsed
+    }
+  }
+  return { valid: Object.keys(errors).length === 0, errors, payload }
+}
+
+/**
+ * 构建广告分析历史分页查询参数。
+ *
+ * @param {{ page?: unknown, pageSize?: unknown }} [params] 分页参数。
+ * @returns {{ page: number, pageSize: number }} 规范化参数。
+ */
+export function buildAdsAnalysisListQuery(params = {}) {
+  const source = params && typeof params === 'object' ? params : {}
+  const toInt = (value, fallback, min, max) => {
+    const parsed = Number(value)
+    if (!Number.isFinite(parsed) || parsed < min) return fallback
+    return Math.min(Math.floor(parsed), max)
+  }
+  return {
+    page: toInt(source.page, 1, 1, 100000),
+    pageSize: toInt(source.pageSize, 10, 1, 100)
+  }
+}
+
+/**
+ * 把比率格式化为百分比（空值回退占位符）。
+ *
+ * @param {unknown} value 比率（0.125 表示 12.5%）。
+ * @returns {string} 百分比文本。
+ */
+export function formatRatioPercent(value) {
+  const number = Number(value)
+  if (value === null || value === undefined || value === '' || !Number.isFinite(number)) {
+    return EMPTY_TEXT
+  }
+  return `${formatNumber(number * 100, { maximumFractionDigits: 2 })}%`
+}
+
+/**
+ * 格式化无量纲指标（ROAS / CPC）。
+ *
+ * @param {unknown} value 指标值。
+ * @returns {string} 展示文本。
+ */
+export function formatMetricNumber(value) {
+  return formatNumber(value, { maximumFractionDigits: 4 })
+}
+
+/**
+ * 把分币金额格式化为币种金额。
+ *
+ * @param {unknown} cents 金额（分）。
+ * @param {unknown} currency 币种。
+ * @returns {string} 金额文本。
+ */
+export function formatCents(cents, currency) {
+  const number = Number(cents)
+  if (cents === null || cents === undefined || !Number.isFinite(number)) return EMPTY_TEXT
+  return formatCurrency(number / 100, formatText(currency, 'CNY'))
+}
+
+/**
+ * 整理单组指标为展示用格式化对象。
+ *
+ * @param {Record<string, unknown>|null|undefined} metrics 指标对象（camelCase）。
+ * @returns {Record<string, string>} 格式化指标。
+ */
+export function formatAdsMetrics(metrics) {
+  const source = metrics && typeof metrics === 'object' ? metrics : {}
+  const currency = source.currency || 'USD'
+  return {
+    impressions: formatInteger(source.impressions),
+    clicks: formatInteger(source.clicks),
+    attributedOrders: formatInteger(source.attributedOrders),
+    spend: formatCents(source.spendCents, source.currency || currency),
+    attributedSales: formatCents(source.attributedSalesCents, source.currency || currency),
+    ctr: formatRatioPercent(source.ctr),
+    cpc: formatMetricNumber(source.cpc),
+    cvr: formatRatioPercent(source.cvr),
+    acos: formatRatioPercent(source.acos),
+    roas: formatMetricNumber(source.roas)
+  }
+}
+
+/**
+ * 整理加权合计表格行（含错误行均值 ACOS 对比）。
+ *
+ * @param {Record<string, unknown>|null|undefined} result 分析结果。
+ * @returns {Array<Record<string, string>>} 加权合计行。
+ */
+export function buildWeightedRows(result) {
+  const list = Array.isArray(result?.weightedAggregates) ? result.weightedAggregates : []
+  return list
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => {
+      const currency = typeof item.currency === 'string' ? item.currency : 'CNY'
+      const metrics = item.metrics && typeof item.metrics === 'object' ? item.metrics : {}
+      return {
+        currency,
+        window: `${formatInteger(item.attributionWindowDays)} 天`,
+        groupCount: formatInteger(item.groupCount),
+        impressions: formatInteger(metrics.impressions),
+        clicks: formatInteger(metrics.clicks),
+        attributedOrders: formatInteger(metrics.attributedOrders),
+        spend: formatCents(metrics.spendCents, currency),
+        attributedSales: formatCents(metrics.attributedSalesCents, currency),
+        ctr: formatRatioPercent(metrics.ctr),
+        cpc: formatMetricNumber(metrics.cpc),
+        cvr: formatRatioPercent(metrics.cvr),
+        acos: formatRatioPercent(metrics.acos),
+        roas: formatMetricNumber(metrics.roas),
+        rowMeanAcos: formatRatioPercent(item.rowMeanAcos)
+      }
+    })
+}
+
+/**
+ * 生成维度分组行的展示标签。
+ *
+ * @param {Record<string, unknown>} group 分组字段。
+ * @returns {string} 分组标签。
+ */
+function groupLabel(group) {
+  const source = group && typeof group === 'object' ? group : {}
+  const parts = []
+  if (source.campaignId !== undefined && source.campaignId !== null) {
+    parts.push(`活动 ${source.campaignId}`)
+  }
+  if (source.keywordText) parts.push(`关键词 ${source.keywordText}`)
+  if (source.matchType) parts.push(`匹配 ${source.matchType}`)
+  if (source.searchTerm) parts.push(`搜索词 ${source.searchTerm}`)
+  if (source.placement) parts.push(`广告位 ${source.placement}`)
+  return parts.length ? parts.join(' · ') : EMPTY_TEXT
+}
+
+/**
+ * 整理指标分组表格行。
+ *
+ * @param {Record<string, unknown>|null|undefined} result 分析结果。
+ * @returns {Array<Record<string, string>>} 分组行。
+ */
+export function buildGroupRows(result) {
+  const list = Array.isArray(result?.groups) ? result.groups : []
+  return list
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => {
+      const metrics = item.metrics && typeof item.metrics === 'object' ? item.metrics : {}
+      return {
+        groupKey: formatText(item.groupKey),
+        groupLabel: groupLabel(item.group),
+        dimensionLabel: ADS_DIMENSION_LABELS[item.dimension] || formatText(item.dimension),
+        currency: formatText(item.currency),
+        window: `${formatInteger(item.attributionWindowDays)} 天`,
+        impressions: formatInteger(metrics.impressions),
+        spend: formatCents(metrics.spendCents, item.currency),
+        attributedSales: formatCents(metrics.attributedSalesCents, item.currency),
+        ctr: formatRatioPercent(metrics.ctr),
+        cpc: formatMetricNumber(metrics.cpc),
+        cvr: formatRatioPercent(metrics.cvr),
+        acos: formatRatioPercent(metrics.acos),
+        roas: formatMetricNumber(metrics.roas),
+        nullFlags: Array.isArray(metrics.nullFlags) && metrics.nullFlags.length
+          ? metrics.nullFlags.join(', ')
+          : EMPTY_TEXT
+      }
+    })
+}
+
+/**
+ * 整理数据质量警示列表。
+ *
+ * @param {Record<string, unknown>|null|undefined} result 分析结果。
+ * @returns {Array<{ code: string, severity: string, severityLabel: string, tagType: string, message: string }>} 警示列表。
+ */
+export function buildQualityItems(result) {
+  const list = Array.isArray(result?.qualityIssues) ? result.qualityIssues : []
+  return list
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => {
+      const severity = typeof item.severity === 'string' ? item.severity : ''
+      return {
+        code: formatText(item.code),
+        severity,
+        severityLabel: ADS_QUALITY_LABELS[severity] || formatText(severity),
+        tagType: ADS_QUALITY_TAG_TYPES[severity] || 'info',
+        message: formatText(item.message)
+      }
+    })
+}
+
+/**
+ * 整理拒绝/阻断记录列表。
+ *
+ * @param {Record<string, unknown>|null|undefined} result 分析结果。
+ * @returns {Array<{ code: string, message: string, alternative: string }>} 拒绝记录。
+ */
+export function buildRefusalItems(result) {
+  const list = Array.isArray(result?.refusals) ? result.refusals : []
+  return list
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => ({
+      code: formatText(item.code),
+      message: formatText(item.message),
+      alternative: formatText(item.alternative)
+    }))
+}
+
+/**
+ * 整理被阻断的明细记录。
+ *
+ * @param {Record<string, unknown>|null|undefined} result 分析结果。
+ * @returns {Array<{ reasonCode: string, reasonLabel: string, message: string, detail: string }>} 阻断记录。
+ */
+export function buildBlockedRows(result) {
+  const list = Array.isArray(result?.blockedRecords) ? result.blockedRecords : []
+  return list
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => {
+      const detail = item.detail && typeof item.detail === 'object' ? item.detail : {}
+      const parts = []
+      if (detail.campaign_id !== undefined && detail.campaign_id !== null) {
+        parts.push(`活动 ${detail.campaign_id}`)
+      }
+      if (detail.keyword_text) parts.push(`关键词 ${detail.keyword_text}`)
+      if (detail.search_term) parts.push(`搜索词 ${detail.search_term}`)
+      if (detail.placement) parts.push(`广告位 ${detail.placement}`)
+      if (detail.currency !== undefined && detail.currency !== null && detail.currency !== '') {
+        parts.push(`币种 ${detail.currency}`)
+      }
+      if (detail.attribution_window_days !== undefined && detail.attribution_window_days !== null) {
+        parts.push(`归因 ${detail.attribution_window_days} 天`)
+      }
+      return {
+        reasonCode: formatText(item.reasonCode),
+        reasonLabel:
+          item.reasonCode === 'missing_currency'
+            ? '币种缺失'
+            : item.reasonCode === 'missing_attribution_window'
+              ? '归因窗口缺失'
+              : formatText(item.reasonCode),
+        message: formatText(item.message),
+        detail: parts.join(' · ') || EMPTY_TEXT
+      }
+    })
+}
+
+/**
+ * 整理分析历史列表行。
+ *
+ * @param {{ items?: Array<Record<string, unknown>> }|null|undefined} data 分页响应。
+ * @returns {Array<Record<string, string>>} 历史行。
+ */
+export function buildAnalysisListRows(data) {
+  const items = Array.isArray(data?.items) ? data.items : []
+  return items
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => {
+      const filters = []
+      if (item.dimension) filters.push(ADS_DIMENSION_LABELS[item.dimension] || item.dimension)
+      if (item.dateFrom || item.dateTo) {
+        filters.push(`${formatText(item.dateFrom, '')}~${formatText(item.dateTo, '')}`)
+      }
+      if (item.storeId) filters.push(`店铺 ${item.storeId}`)
+      if (item.campaignId) filters.push(`活动 ${item.campaignId}`)
+      if (item.sku) filters.push(`SKU ${item.sku}`)
+      if (item.currency) filters.push(item.currency)
+      if (item.attributionWindowDays) filters.push(`${item.attributionWindowDays} 天`)
+      return {
+        analysisId: formatText(item.analysisId),
+        kindLabel: ADS_ANALYSIS_KIND_LABELS[item.kind] || formatText(item.kind),
+        filterText: filters.join(' / ') || '默认筛选',
+        groupCount: formatInteger(item.groupCount),
+        warningCount: formatInteger(item.warningCount),
+        createdBy: formatText(item.createdBy),
+        createdAt: formatText(item.createdAt)
+      }
+    })
+}
+
+/** 经营模式选项。 */
+export const ADS_OPERATING_MODE_OPTIONS = Object.freeze([
+  { value: 'broad', label: '铺货' },
+  { value: 'boutique', label: '精品' },
+  { value: 'brand', label: '品牌' }
+])
+
+/** 经营模式中文名。 */
+export const ADS_OPERATING_MODE_LABELS = Object.freeze({
+  broad: '铺货',
+  boutique: '精品',
+  brand: '品牌'
+})
+
+/** 实验单状态中文名与标签色。 */
+export const ADS_EXPERIMENT_STATUS_LABELS = Object.freeze({
+  pending_approval: '待审批',
+  approved: '已通过',
+  rejected: '已驳回'
+})
+
+export const ADS_EXPERIMENT_STATUS_TAG_TYPES = Object.freeze({
+  pending_approval: 'warning',
+  approved: 'success',
+  rejected: 'danger'
+})
+
+/** 实验主因素（单变量）选项。 */
+export const ADS_CHANGE_FACTOR_OPTIONS = Object.freeze([
+  { value: 'bid', label: '竞价' },
+  { value: 'budget', label: '预算' },
+  { value: 'negative_keyword', label: '否定词' },
+  { value: 'creative', label: '创意' },
+  { value: 'listing_price', label: '售价' }
+])
+
+/** 实验对象类型选项。 */
+export const ADS_OBJECT_TYPE_OPTIONS = Object.freeze([
+  { value: 'campaign', label: '活动' },
+  { value: 'keyword', label: '关键词' },
+  { value: 'search_term', label: '搜索词' },
+  { value: 'placement', label: '广告位' }
+])
+
+/**
+ * 构建异常下钻请求体。
+ *
+ * @param {unknown} dimension 目标维度。
+ * @returns {{ dimension: string }} 下钻请求体。
+ */
+export function buildDrilldownPayload(dimension) {
+  const allowed = ADS_DIMENSION_OPTIONS.map((item) => item.value)
+  const value = typeof dimension === 'string' ? dimension.trim() : ''
+  return { dimension: allowed.includes(value) ? value : 'keywords' }
+}
+
+/**
+ * 构建决策请求体：只保留非空且合法的字段。
+ *
+ * @param {Record<string, unknown>|null|undefined} form 决策表单。
+ * @returns {Record<string, unknown>} 决策请求载荷。
+ */
+export function buildDecisionPayload(form) {
+  const source = form && typeof form === 'object' ? form : {}
+  const payload = {}
+  const mode = clean(source.operatingMode)
+  if (ADS_OPERATING_MODE_LABELS[mode]) payload.operatingMode = mode
+  for (const [key, field] of [
+    ['preAdContributionRate', 'preAdContributionRate'],
+    ['availableStock', 'availableStock'],
+    ['dailySales', 'dailySales'],
+    ['availableDays', 'availableDays']
+  ]) {
+    const value = clean(source[key])
+    if (value !== '') {
+      const number = Number(value)
+      if (Number.isFinite(number) && number >= 0) payload[field] = number
+    }
+  }
+  for (const [key, field] of [
+    ['replenishEta', 'replenishEta'],
+    ['asOf', 'asOf'],
+    ['owner', 'owner']
+  ]) {
+    const value = clean(source[key])
+    if (value) payload[field] = value
+  }
+  for (const [key, field] of [
+    ['brandTerms', 'brandTerms'],
+    ['searchTerms', 'searchTerms'],
+    ['competitorTerms', 'competitorTerms'],
+    ['restrictedTerms', 'restrictedTerms'],
+    ['productFitNotes', 'productFitNotes']
+  ]) {
+    const list = splitList(source[key])
+    if (list.length) payload[field] = list
+  }
+  return payload
+}
+
+/**
+ * 整理诊断方向表格行。
+ *
+ * @param {Record<string, unknown>|null|undefined} result 决策快照。
+ * @returns {Array<Record<string, string>>} 诊断方向行。
+ */
+export function buildDiagnosisRows(result) {
+  const diagnoses = Array.isArray(result?.diagnoses) ? result.diagnoses : []
+  const rows = []
+  for (const scope of diagnoses) {
+    if (!scope || typeof scope !== 'object') continue
+    const directions = Array.isArray(scope.directions) ? scope.directions : []
+    for (const item of directions) {
+      if (!item || typeof item !== 'object') continue
+      rows.push({
+        currency: formatText(scope.currency),
+        window: `${formatInteger(scope.attributionWindowDays)} 天`,
+        stage: formatText(item.stage),
+        direction: formatText(item.direction),
+        evidence: Array.isArray(item.requiredEvidence) && item.requiredEvidence.length
+          ? item.requiredEvidence.map((x) => formatText(x)).join('；')
+          : EMPTY_TEXT
+      })
+    }
+  }
+  return rows
+}
+
+/**
+ * 整理经营模式决策展示数据；未选择经营模式返回 null。
+ *
+ * @param {Record<string, unknown>|null|undefined} operatingMode 决策快照中的 operatingMode。
+ * @returns {{ modeLabel: string, suggestions: string[], goalDifferences: string[], note: string }|null} 展示数据。
+ */
+export function buildOperatingModeView(operatingMode) {
+  if (!operatingMode || typeof operatingMode !== 'object' || Array.isArray(operatingMode)) {
+    return null
+  }
+  const mode = typeof operatingMode.mode === 'string' ? operatingMode.mode : ''
+  return {
+    modeLabel: ADS_OPERATING_MODE_LABELS[mode] || formatText(mode),
+    suggestions: Array.isArray(operatingMode.suggestions)
+      ? operatingMode.suggestions.map((x) => formatText(x))
+      : [],
+    goalDifferences: Array.isArray(operatingMode.goalDifferences)
+      ? operatingMode.goalDifferences.map((x) => formatText(x))
+      : [],
+    note: formatText(operatingMode.note, '')
+  }
+}
+
+/**
+ * 整理解释结果展示数据。
+ *
+ * @param {Record<string, unknown>|null|undefined} explanation 解释对象。
+ * @returns {{ mode: string, modeLabel: string, text: string, guardedLabel: string, replacedClaims: string[], degraded: boolean, message: string }|null} 展示数据。
+ */
+export function buildExplanationView(explanation) {
+  if (!explanation || typeof explanation !== 'object' || Array.isArray(explanation)) {
+    return null
+  }
+  const mode = typeof explanation.mode === 'string' ? explanation.mode : ''
+  const replaced = Array.isArray(explanation.replacedClaims)
+    ? explanation.replacedClaims.map((x) => formatText(x))
+    : []
+  return {
+    mode,
+    modeLabel: mode === 'llm' ? 'LLM 解释' : '确定性模板',
+    text: formatText(explanation.text),
+    guardedLabel: explanation.guarded ? `已守卫替换：${replaced.join('、') || '是'}` : '',
+    replacedClaims: replaced,
+    degraded: Boolean(explanation.degraded),
+    message: formatText(explanation.message, '')
+  }
+}
+
+/**
+ * 把逗号/顿号/换行分隔文本拆为去空去重数组。
+ *
+ * @param {unknown} value 原始值（数组或字符串）。
+ * @returns {string[]} 清洗后的列表。
+ */
+function splitList(value) {
+  if (Array.isArray(value)) {
+    return [...new Set(value.map((item) => clean(item)).filter(Boolean))]
+  }
+  if (typeof value !== 'string') return []
+  return [
+    ...new Set(
+      value
+        .split(/[,，;；\n]/)
+        .map((item) => item.trim())
+        .filter(Boolean)
+    )
+  ]
+}
+
+/**
+ * 校验并构建广告实验单载荷（单变量实验，字段 camelCase）。
+ *
+ * @param {Record<string, unknown>|null|undefined} form 实验单表单。
+ * @returns {{ valid: boolean, errors: Record<string, string>, payload: Record<string, unknown> }} 校验结果。
+ */
+export function validateExperimentForm(form) {
+  const source = form && typeof form === 'object' ? form : {}
+  const errors = {}
+  const textFields = [
+    ['objectType', '实验对象类型'],
+    ['objectKey', '实验对象'],
+    ['currentState', '现状'],
+    ['changeFactor', '主因素'],
+    ['primaryChange', '唯一主改动'],
+    ['primaryMetric', '主指标'],
+    ['stopLine', '停止线'],
+    ['owner', '负责人'],
+    ['rollbackAction', '回退动作']
+  ]
+  const payload = {}
+  for (const [key, label] of textFields) {
+    const value = clean(source[key])
+    if (!value) {
+      errors[key] = `请填写${label}`
+    } else {
+      payload[key] = value
+    }
+  }
+  const guardrails = splitList(source.guardrailMetrics)
+  if (!guardrails.length) {
+    errors.guardrailMetrics = '至少填写一个守护指标'
+  } else {
+    payload.guardrailMetrics = guardrails
+  }
+  const budget = Number(source.budgetCapCents)
+  if (
+    source.budgetCapCents === undefined ||
+    source.budgetCapCents === null ||
+    source.budgetCapCents === '' ||
+    !Number.isFinite(budget) ||
+    budget < 0 ||
+    !Number.isInteger(budget)
+  ) {
+    errors.budgetCapCents = '预算上限必须是非负整数（分）'
+  } else {
+    payload.budgetCapCents = budget
+  }
+  const campaignId = clean(source.campaignId)
+  if (campaignId) payload.campaignId = campaignId
+  const notes = splitList(source.interferenceNotes)
+  if (notes.length) payload.interferenceNotes = notes
+  const limits = splitList(source.observationLimits)
+  if (limits.length) payload.observationLimits = limits
+  return { valid: Object.keys(errors).length === 0, errors, payload }
+}
+
+/**
+ * 构建实验单列表分页查询参数。
+ *
+ * @param {{ page?: unknown, pageSize?: unknown }} [params] 分页参数。
+ * @returns {{ page: number, pageSize: number }} 规范化参数。
+ */
+export function buildExperimentQuery(params = {}) {
+  return buildAdsAnalysisListQuery(params)
+}
+
+/**
+ * 整理实验单列表行。
+ *
+ * @param {{ items?: Array<Record<string, unknown>> }|null|undefined} data 分页响应。
+ * @returns {Array<Record<string, string>>} 展示行。
+ */
+export function buildExperimentRows(data) {
+  const items = Array.isArray(data?.items) ? data.items : []
+  return items
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => {
+      const status = typeof item.status === 'string' ? item.status : ''
+      const objectLabel = ADS_OBJECT_TYPE_OPTIONS.find((o) => o.value === item.objectType)?.label
+      const factorLabel = ADS_CHANGE_FACTOR_OPTIONS.find((o) => o.value === item.changeFactor)?.label
+      return {
+        experimentId: formatText(item.experimentId),
+        objectLabel: `${objectLabel || formatText(item.objectType)}：${formatText(item.objectKey)}`,
+        factorLabel: factorLabel || formatText(item.changeFactor),
+        primaryChange: formatText(item.primaryChange),
+        primaryMetric: formatText(item.primaryMetric),
+        status,
+        statusLabel: ADS_EXPERIMENT_STATUS_LABELS[status] || formatText(status),
+        statusTagType: ADS_EXPERIMENT_STATUS_TAG_TYPES[status] || 'info',
+        owner: formatText(item.owner),
+        createdBy: formatText(item.createdBy),
+        createdAt: formatDateTime(item.createdAt),
+        decidedBy: formatText(item.decidedBy),
+        decidedAt: formatDateTime(item.decidedAt),
+        decisionNote: formatText(item.decisionNote)
+      }
+    })
+}
+
+/**
+ * 整理预算上限表格行（FR-063）。
+ *
+ * @param {Record<string, unknown>|null|undefined} result 决策快照。
+ * @returns {Array<Record<string, string>>} 预算上限行。
+ */
+export function buildBudgetCapRows(result) {
+  const list = Array.isArray(result?.budgetCaps) ? result.budgetCaps : []
+  return list
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => ({
+      currency: formatText(item.currency),
+      rate: formatRatioPercent(item.preAdContributionRate),
+      attributedSales: formatCents(item.attributedSalesCents, item.currency),
+      budgetCap: formatCents(item.budgetCapCents, item.currency),
+      assumptions: Array.isArray(item.assumptions)
+        ? item.assumptions.map((x) => formatText(x)).join('；')
+        : EMPTY_TEXT
+    }))
+}
+
+/**
+ * 整理库存与广告联合决策卡展示数据（FR-064）。
+ *
+ * @param {Record<string, unknown>|null|undefined} result 决策快照。
+ * @returns {Record<string, unknown>|null} 展示数据；无决策卡返回 null。
+ */
+export function buildInventoryCardView(result) {
+  const card = result?.inventoryDecisionCard
+  if (!card || typeof card !== 'object' || Array.isArray(card)) return null
+  const risk = typeof card.stockoutRisk === 'string' ? card.stockoutRisk : ''
+  const riskLabels = { low: '低', medium: '中', high: '高', unknown: '未知' }
+  const riskTagTypes = { low: 'success', medium: 'warning', high: 'danger', unknown: 'info' }
+  return {
+    availableDays:
+      card.availableDays === null || card.availableDays === undefined
+        ? EMPTY_TEXT
+        : `${formatNumber(card.availableDays, { maximumFractionDigits: 2 })} 天`,
+    replenishEta: formatDate(card.replenishEta),
+    daysUntilEta:
+      card.daysUntilEta === null || card.daysUntilEta === undefined
+        ? EMPTY_TEXT
+        : `${formatInteger(card.daysUntilEta)} 天`,
+    stockoutRiskLabel: riskLabels[risk] || formatText(risk),
+    stockoutRiskTagType: riskTagTypes[risk] || 'info',
+    owner: formatText(card.owner),
+    options: Array.isArray(card.options)
+      ? card.options
+          .filter((item) => item && typeof item === 'object')
+          .map((item) => ({
+            action: formatText(item.action),
+            impact: formatText(item.impact),
+            owner: formatText(item.owner)
+          }))
+      : [],
+    notes: Array.isArray(card.notes) ? card.notes.map((x) => formatText(x)) : []
+  }
+}
+
+/**
+ * 整理品牌词/非品牌词分离展示数据（FR-068）。
+ *
+ * @param {Record<string, unknown>|null|undefined} result 决策快照。
+ * @returns {Record<string, unknown>|null} 展示数据；未请求该分析项返回 null。
+ */
+export function buildBrandSeparationView(result) {
+  const sep = result?.brandSeparation
+  if (!sep || typeof sep !== 'object' || Array.isArray(sep)) return null
+  const rows = []
+  const scopes = Array.isArray(sep.scopes) ? sep.scopes : []
+  for (const scope of scopes) {
+    if (!scope || typeof scope !== 'object') continue
+    const currency = formatText(scope.currency)
+    const window = `${formatInteger(scope.attributionWindowDays)} 天`
+    for (const [segment, weighted] of [
+      ['品牌词', scope.brand],
+      ['非品牌词', scope.nonBrand]
+    ]) {
+      if (!weighted || typeof weighted !== 'object') continue
+      const metrics = weighted.metrics && typeof weighted.metrics === 'object' ? weighted.metrics : {}
+      rows.push({
+        currency,
+        window,
+        segment,
+        groupCount: formatInteger(weighted.groupCount),
+        spend: formatCents(metrics.spendCents, scope.currency),
+        attributedSales: formatCents(metrics.attributedSalesCents, scope.currency),
+        acos: formatRatioPercent(metrics.acos),
+        roas: formatMetricNumber(metrics.roas),
+        rowMeanAcos: formatRatioPercent(weighted.rowMeanAcos)
+      })
+    }
+  }
+  return {
+    applicable: Boolean(sep.applicable),
+    brandTerms: Array.isArray(sep.brandTerms) ? sep.brandTerms.map((x) => formatText(x)) : [],
+    note: formatText(sep.note, ''),
+    interpretation: Array.isArray(sep.interpretation)
+      ? sep.interpretation.map((x) => formatText(x))
+      : [],
+    evidenceRequired: Array.isArray(sep.evidenceRequired)
+      ? sep.evidenceRequired.map((x) => formatText(x))
+      : [],
+    rows
+  }
+}
+
+/** 搜索词合规线索中文名。 */
+export const ADS_SEARCH_TERM_FLAG_LABELS = Object.freeze({
+  possible_competitor_trademark: '疑似竞品商标线索',
+  possible_restricted_expression: '疑似禁限用表述线索'
+})
+
+/**
+ * 整理搜索词审核边界展示数据（FR-069）。
+ *
+ * @param {Record<string, unknown>|null|undefined} result 决策快照。
+ * @returns {Record<string, unknown>|null} 展示数据；未请求该分析项返回 null。
+ */
+export function buildSearchTermReviewView(result) {
+  const review = result?.searchTermReview
+  if (!review || typeof review !== 'object' || Array.isArray(review)) return null
+  const status = typeof review.status === 'string' ? review.status : ''
+  const items = Array.isArray(review.items) ? review.items : []
+  return {
+    status,
+    statusLabel: status === 'flagged' ? '有合规线索，需人工复核' : '无适用规则，转人工复核',
+    statusTagType: status === 'flagged' ? 'warning' : 'info',
+    note: formatText(review.note, ''),
+    escalation: formatText(review.escalation, ''),
+    rows: items
+      .filter((item) => item && typeof item === 'object')
+      .map((item) => ({
+        term: formatText(item.term),
+        statusLabel: item.status === 'flagged' ? '有合规线索' : '转人工复核',
+        flags: Array.isArray(item.flags) && item.flags.length
+          ? item.flags
+              .map((flag) => ADS_SEARCH_TERM_FLAG_LABELS[flag] || formatText(flag))
+              .join('、')
+          : EMPTY_TEXT,
+        note: formatText(item.note)
+      }))
+  }
+}
+
+/**
+ * 载入历史快照时还原页面状态：决策类快照还原为决策结果，已保存解释一并还原。
+ *
+ * @param {unknown} snapshot GET /analyses/{id} 返回的快照。
+ * @returns {{ decisionResult: Record<string, unknown>|null, explanation: Record<string, unknown>|null }} 还原后的决策结果与解释。
+ */
+export function resolveLoadedSnapshotState(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+    return { decisionResult: null, explanation: null }
+  }
+  const decisionResult = snapshot.kind === 'decision' ? snapshot : null
+  const rawExplanation = snapshot.explanation
+  const explanation =
+    rawExplanation && typeof rawExplanation === 'object' && !Array.isArray(rawExplanation)
+      ? rawExplanation
+      : null
+  return { decisionResult, explanation }
+}
+
+/**
+ * 解析「生成解释」的目标快照 ID：优先刚生成的决策快照，否则当前载入的分析/决策快照。
+ *
+ * @param {Record<string, unknown>|null|undefined} result 当前载入的分析快照。
+ * @param {Record<string, unknown>|null|undefined} decisionResult 刚生成的决策结果。
+ * @returns {string} 目标快照 ID；无有效 ID 时返回空字符串。
+ */
+export function resolveExplainTargetId(result, decisionResult) {
+  for (const candidate of [decisionResult, result]) {
+    if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+      const id = clean(candidate.analysisId)
+      if (id) return id
+    }
+  }
+  return ''
+}

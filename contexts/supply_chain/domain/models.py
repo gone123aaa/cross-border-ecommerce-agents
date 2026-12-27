@@ -127,6 +127,30 @@ class RunStatus(StrEnum):
     FAILED = "failed"
 
 
+class ScanTrigger(StrEnum):
+    """补货扫描触发来源：前端手动触发或命令行脚本（含系统定时任务）。"""
+
+    MANUAL = "manual"
+    SCRIPT = "script"
+
+
+class ReplenishmentScanStatus(StrEnum):
+    """补货扫描批次状态。"""
+
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class ReplenishmentItemStatus(StrEnum):
+    """补货扫描单个 SKU 的结果状态。"""
+
+    SUGGESTED = "suggested"
+    NO_REPLENISHMENT = "no_replenishment"
+    STOPPED = "stopped"
+    FAILED = "failed"
+
+
 class DomainError(Exception):
     """领域异常基类。"""
 
@@ -165,6 +189,13 @@ class IdempotencyConflictError(DomainError):
         super().__init__(f"idempotency conflict: {key}")
 
 
+class ScanInProgressError(DomainError):
+    """已有补货扫描正在执行，同一时刻只允许一个扫描批次。"""
+
+    def __init__(self) -> None:
+        super().__init__("已有补货扫描正在执行")
+
+
 class DataSourceError(RuntimeError):
     """下游数据源（如 ERP）读取或响应异常；批量场景可按数据项隔离。"""
 
@@ -179,12 +210,24 @@ class ReplenishmentReferenceItem:
     urgency: str = ""
     status_text: str = ""
     suggested_purchase_date: date | None = None
+    safety_days: int | None = None
 
     def __post_init__(self) -> None:
         if not self.sku.strip():
             raise ValueError("sku is required")
         if self.suggested_qty <= 0:
             raise ValueError("suggested_qty must be positive")
+
+
+@dataclass(frozen=True)
+class ReplenishmentScanContext:
+    """补货扫描批量预读的主数据快照：补货清单条目、规则、库存、在途与供应商。"""
+
+    reference_items: list[ReplenishmentReferenceItem] = field(default_factory=list)
+    rules: dict[str, ReplenishmentRule] = field(default_factory=dict)
+    inventories: dict[str, InventorySnapshot] = field(default_factory=dict)
+    transfers: dict[str, list[InTransitItem]] = field(default_factory=dict)
+    suppliers: dict[str, list[SupplierQuote]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -545,3 +588,76 @@ class IdempotencyRecord:
             raise ValueError("key and payload_hash are required")
         if not self.ref_type.strip() or not self.ref_id.strip():
             raise ValueError("ref_type and ref_id are required")
+
+
+@dataclass(frozen=True)
+class ReplenishmentScan:
+    """补货扫描批次：观察日、状态、触发来源、参数与各类计数统计。"""
+
+    scan_id: str
+    as_of: date
+    status: ReplenishmentScanStatus
+    trigger: ScanTrigger
+    triggered_by: str = ""
+    params_json: str | None = None
+    scanned_count: int = 0
+    suggested_count: int = 0
+    no_replenishment_count: int = 0
+    stopped_count: int = 0
+    failed_count: int = 0
+    error_message: str | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    created_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        if not self.scan_id.strip():
+            raise ValueError("scan_id is required")
+        if not isinstance(self.status, ReplenishmentScanStatus):
+            raise ValueError("status must be a ReplenishmentScanStatus")
+        if not isinstance(self.trigger, ScanTrigger):
+            raise ValueError("trigger must be a ScanTrigger")
+        counts = (
+            self.scanned_count,
+            self.suggested_count,
+            self.no_replenishment_count,
+            self.stopped_count,
+            self.failed_count,
+        )
+        if any(count < 0 for count in counts):
+            raise ValueError("scan counts must not be negative")
+
+
+@dataclass(frozen=True)
+class ReplenishmentScanItem:
+    """补货扫描明细：单个 SKU 的扫描结果、决策快照与 ERP 补货参考字段。"""
+
+    scan_id: str
+    sku: str
+    as_of: date
+    status: ReplenishmentItemStatus
+    stop_reason: StopReason | None = None
+    error_message: str | None = None
+    explanation: str = ""
+    decision_json: str | None = None
+    supplier_json: str | None = None
+    policy_decision: PolicyDecision | None = None
+    autonomy_level: AutonomyLevel | None = None
+    policy_version: str | None = None
+    risk_level: RiskLevel | None = None
+    approval_route: ApprovalRoute | None = None
+    recommended_supplier: str | None = None
+    suggested_qty: int | None = None
+    reference_suggested_qty: Decimal | None = None
+    reference_daily_sales: Decimal | None = None
+    urgency: str = ""
+    status_text: str = ""
+    suggested_purchase_date: date | None = None
+    item_id: int | None = None
+    created_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        if not self.scan_id.strip() or not self.sku.strip():
+            raise ValueError("scan_id and sku are required")
+        if not isinstance(self.status, ReplenishmentItemStatus):
+            raise ValueError("status must be a ReplenishmentItemStatus")

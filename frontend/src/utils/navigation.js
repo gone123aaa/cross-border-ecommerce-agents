@@ -125,7 +125,18 @@ export const NAV_MODULES = Object.freeze(
         }
       ]
     },
-    { key: 'advertising', title: '广告与经营', planning: true, items: [] },
+    {
+      key: 'advertising',
+      title: '广告与经营',
+      items: [
+        {
+          key: 'ads-operations',
+          title: '广告与经营',
+          routeName: 'AdsOperations',
+          path: '/ads-operations'
+        }
+      ]
+    },
     { key: 'service', title: '客服退货与合规知识', planning: true, items: [] }
   ].map((mod) =>
     Object.freeze({

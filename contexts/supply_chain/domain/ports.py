@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import date
 from decimal import Decimal
 from typing import Protocol, runtime_checkable
@@ -20,8 +21,12 @@ from contexts.supply_chain.domain.models import (
     PolicyVersion,
     PurchaseOrder,
     PurchaseOrderRequest,
+    ReplenishmentItemStatus,
     ReplenishmentReferenceItem,
     ReplenishmentRule,
+    ReplenishmentScan,
+    ReplenishmentScanContext,
+    ReplenishmentScanItem,
     Role,
     Run,
     RunCheckpoint,
@@ -83,6 +88,54 @@ class ReplenishmentRecommendationRepository(Protocol):
         self, limit: int | None = None
     ) -> list[ReplenishmentReferenceItem]:
         """返回去重后的待补货 SKU 条目；limit 非空时最多返回 limit 个。"""
+        ...
+
+
+@runtime_checkable
+class ReplenishmentScanContextRepository(Protocol):
+    """补货扫描批量数据端口：一次预读补货清单与商品/库存/在途/供应商主数据快照。"""
+
+    def load_scan_context(self) -> ReplenishmentScanContext:
+        """返回当前扫描所需的批量主数据快照（不逐 SKU 重复读取全表接口）。"""
+        ...
+
+
+@runtime_checkable
+class ReplenishmentScanRepository(Protocol):
+    """补货扫描批次与明细仓储端口。"""
+
+    def get_scan(self, scan_id: str) -> ReplenishmentScan | None:
+        """按扫描 ID 查询批次，不存在返回 None。"""
+        ...
+
+    def get_latest_completed_scan(self) -> ReplenishmentScan | None:
+        """返回最近一次成功（completed）的扫描批次，不存在返回 None。"""
+        ...
+
+    def get_running_scan(self) -> ReplenishmentScan | None:
+        """返回当前运行中（running）的扫描批次，不存在返回 None。"""
+        ...
+
+    def save_scan(self, scan: ReplenishmentScan) -> ReplenishmentScan:
+        """新增或覆盖保存扫描批次并返回持久化结果。"""
+        ...
+
+    def save_items(self, items: Sequence[ReplenishmentScanItem]) -> None:
+        """批量保存扫描明细；同一批次 SKU 重复时抛 ValueError。"""
+        ...
+
+    def list_items(
+        self,
+        scan_id: str,
+        *,
+        status: ReplenishmentItemStatus | None = None,
+        limit: int | None = None,
+    ) -> list[ReplenishmentScanItem]:
+        """按批次列出明细（保持写入顺序），可按状态过滤并限制条数。"""
+        ...
+
+    def mark_running_scans_failed(self, message: str) -> int:
+        """把遗留运行中批次标记为失败并记录原因，返回受影响批次数。"""
         ...
 
 

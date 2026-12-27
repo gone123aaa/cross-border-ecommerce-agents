@@ -19,7 +19,8 @@ const ROUTE_RECORDS = {
   Orders: { meta: { permission: 'read', roles: BUSINESS_ROLES } },
   Runs: { meta: { permission: 'read', roles: BUSINESS_ROLES } },
   ProfitRecon: { meta: { permission: 'read', roles: PROFIT_ROLES } },
-  ProfitReconDetail: { meta: { permission: 'read', roles: BUSINESS_ROLES, hidden: true } }
+  ProfitReconDetail: { meta: { permission: 'read', roles: BUSINESS_ROLES, hidden: true } },
+  AdsOperations: { meta: { permission: 'read', roles: BUSINESS_ROLES } }
 }
 
 /**
@@ -54,16 +55,24 @@ test('NAV_MODULES 固定六个一级模块并保持需求顺序', () => {
     }
   }
   assert.deepEqual(
-    NAV_MODULES.slice(0, 4).map((mod) => Boolean(mod.planning)),
-    [false, false, false, false]
+    NAV_MODULES.slice(0, 5).map((mod) => Boolean(mod.planning)),
+    [false, false, false, false, false]
   )
   assert.deepEqual(
-    NAV_MODULES.slice(4).map((mod) => Boolean(mod.planning)),
-    [true, true]
+    NAV_MODULES.slice(5).map((mod) => Boolean(mod.planning)),
+    [true]
   )
-  for (const mod of NAV_MODULES.slice(4)) {
+  for (const mod of NAV_MODULES.slice(5)) {
     assert.equal(mod.items.length, 0, '规划中模块不得配置可点击入口')
   }
+  assert.deepEqual(
+    NAV_MODULES[4].items.map((item) => item.routeName),
+    ['AdsOperations']
+  )
+  assert.deepEqual(
+    NAV_MODULES[4].items.map((item) => item.path),
+    ['/ads-operations']
+  )
   assert.deepEqual(
     NAV_MODULES[3].items.map((item) => item.routeName),
     ['ProfitRecon']
@@ -126,8 +135,11 @@ test('buildMenuModules 按角色与路由权限构建启用模块：控制台仅
       ['/dashboard', '/decision', '/drafts', '/approvals', '/orders', '/runs']
     )
     assert.deepEqual(menu[3].items.map((item) => item.index), ['/profit-recon'])
+    assert.equal(menu[4].planning, false)
+    assert.equal(menu[4].disabled, false)
+    assert.deepEqual(menu[4].items.map((item) => item.index), ['/ads-operations'])
     assert.deepEqual(menu[1].items[0].activePrefixes, ['/product-research/runs/'])
-    for (const mod of menu.slice(4)) {
+    for (const mod of menu.slice(5)) {
       assert.equal(mod.planning, true)
       assert.equal(mod.disabled, true)
       assert.deepEqual(mod.items, [])
@@ -139,7 +151,7 @@ test('finance 角色显示利润与对账菜单，不显示选品调研与供应
   const menu = buildMenuModules(NAV_MODULES, 'finance', resolveRoute)
   assert.deepEqual(
     menu.map((mod) => mod.key),
-    ['general', 'profit', 'advertising', 'service']
+    ['general', 'profit', 'service']
   )
   assert.deepEqual(menu[0].items.map((item) => item.index), ['/home'])
   assert.equal(menu[1].planning, false)
@@ -206,7 +218,7 @@ test('buildMenuModules 对无权限约束的首页保留给任意角色，规划
   // 利润模块已启用且有 PROFIT_ROLES 白名单，未知角色无法访问
   assert.deepEqual(
     menu.map((mod) => mod.key),
-    ['general', 'advertising', 'service']
+    ['general', 'service']
   )
   assert.deepEqual(
     menu[0].items.map((item) => item.index),

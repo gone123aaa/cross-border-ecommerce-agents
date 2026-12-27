@@ -1,5 +1,7 @@
 """FastAPI 应用入口：组装 CORS、链路追踪、统一异常与路由。"""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI
@@ -8,12 +10,29 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from api.handlers import register_exception_handlers
 from api.routes import register_routes
+from contexts.ads_operations.interface.dependencies import AdsOperationsContainer
 from contexts.platform_control.interface.dependencies import PlatformControlContainer
 from contexts.profit_recon.interface.dependencies import ProfitReconContainer
+from contexts.supply_chain.interface.dependencies import (
+    cleanup_interrupted_replenishment_scans,
+)
 from shared.infrastructure.config import Settings, get_settings
 from shared.infrastructure.db.session import create_db_engine, create_session_factory
 from shared.infrastructure.observability.tracing import TraceIdMiddleware
 from shared.infrastructure.security.auth_service import AuthService
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """应用启动：把遗留运行中的补货扫描批次标记为失败，避免阻塞后续扫描。"""
+    factory = getattr(app.state, "session_factory", None)
+    if factory is not None:
+        try:
+            cleanup_interrupted_replenishment_scans(factory)
+        except Exception:
+            # 数据表尚未迁移时跳过清理，不阻塞应用启动。
+            pass
+    yield
 
 
 def create_app(
@@ -24,6 +43,7 @@ def create_app(
     product_research: Any | None = None,
     profit_recon: ProfitReconContainer | None = None,
     platform_control: PlatformControlContainer | None = None,
+    ads_operations: AdsOperationsContainer | None = None,
 ) -> FastAPI:
     """创建 FastAPI 应用；导入本函数不读取本地配置、不连 ERP、不建库。
 
@@ -34,12 +54,17 @@ def create_app(
         product_research: 可选的选品调研服务容器（测试注入）；缺省由依赖懒加载。
         profit_recon: 可选利润容器；默认只保存配置与会话工厂，不发起请求。
         platform_control: 可选平台控制台容器；默认只保存配置与会话工厂。
+        ads_operations: 可选广告与经营容器；默认按配置懒加载。
 
     Returns:
         组装完成的 FastAPI 应用实例。
     """
     cfg = settings if settings is not None else get_settings()
-    app = FastAPI(title="跨境电商供应链计划 Agent", version="0.1.0")
+    app = FastAPI(
+        title="跨境电商供应链计划 Agent",
+        version="0.1.0",
+        lifespan=_lifespan,
+    )
 
     app.add_middleware(
         CORSMiddleware,
@@ -58,6 +83,7 @@ def create_app(
     app.state.product_research = product_research
     app.state.profit_recon = profit_recon or ProfitReconContainer(cfg, factory)
     app.state.platform_control = platform_control or PlatformControlContainer(cfg, factory)
+    app.state.ads_operations = ads_operations
     app.state.auth_service = AuthService(
         session_factory=factory,
         secret=cfg.jwt_secret,

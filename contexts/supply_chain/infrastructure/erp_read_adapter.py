@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
 from datetime import date, datetime, timedelta
@@ -26,6 +27,7 @@ from contexts.supply_chain.domain.models import (
     PurchaseOrderStatus,
     ReplenishmentReferenceItem,
     ReplenishmentRule,
+    ReplenishmentScanContext,
     SupplierQuote,
 )
 
@@ -265,6 +267,46 @@ def _supplier_compliance(status: str | None) -> str:
     return "ok"
 
 
+def _parse_replenishment_reference_row(
+    row: Mapping[str, Any],
+) -> ReplenishmentReferenceItem | None:
+    """解析补货参考清单行；SKU 为空或建议补货量缺失/非法/非正时返回 None。"""
+    sku = str(row.get("sku") or "").strip()
+    if not sku:
+        return None
+    raw_qty = row.get("suggested_qty")
+    if raw_qty is None or isinstance(raw_qty, bool):
+        return None
+    try:
+        suggested = Decimal(str(raw_qty).strip())
+    except (InvalidOperation, ValueError):
+        return None
+    if not suggested.is_finite() or suggested <= 0:
+        return None
+    daily_sales: Decimal | None = None
+    raw_daily = row.get("daily_sales")
+    if raw_daily is not None and not isinstance(raw_daily, bool):
+        try:
+            parsed_daily = Decimal(str(raw_daily).strip())
+        except (InvalidOperation, ValueError):
+            parsed_daily = None
+        if parsed_daily is not None and parsed_daily.is_finite():
+            daily_sales = parsed_daily
+    return ReplenishmentReferenceItem(
+        sku=sku,
+        suggested_qty=suggested,
+        daily_sales=daily_sales,
+        urgency=str(row.get("urgency") or "").strip(),
+        status_text=str(row.get("status_text") or "").strip(),
+        suggested_purchase_date=_parse_date(
+            row.get("suggested_purchase_date"),
+            field="suggested_purchase_date",
+            strict=False,
+        ),
+        safety_days=_optional_int(row.get("safety_days")),
+    )
+
+
 def _map_purchase_order_status(raw_status: str) -> PurchaseOrderStatus:
     """ERP 采购单状态文本映射为领域采购单状态。"""
     text = raw_status.strip()
@@ -400,6 +442,8 @@ class ErpHttpClient:
         self._page_size = max(int(page_size), 1)
         self._token: str | None = None
         self._token_expires_at = 0.0
+        # 批量扫描可并发调用销量查询，token 刷新需要互斥避免重复取令牌。
+        self._token_lock = threading.Lock()
 
     def close(self) -> None:
         """关闭内部创建的 httpx 客户端。"""
@@ -423,40 +467,41 @@ class ErpHttpClient:
             raise ErpResponseError(f"{path} failed with HTTP {response.status_code}")
 
     def _get_token(self) -> str:
-        """获取并缓存 access_token，过期前按余量刷新。"""
-        now = self._clock()
-        if self._token is not None and now < self._token_expires_at:
-            return self._token
-        if not self._app_id.strip() or not self._app_secret.strip():
-            raise ErpConfigurationError("ERP appId/appSecret are not configured")
-        try:
-            response = self._client.post(
-                self._url(TOKEN_PATH),
-                json={"appId": self._app_id, "appSecret": self._app_secret},
+        """获取并缓存 access_token，过期前按余量刷新（并发调用加锁互斥）。"""
+        with self._token_lock:
+            now = self._clock()
+            if self._token is not None and now < self._token_expires_at:
+                return self._token
+            if not self._app_id.strip() or not self._app_secret.strip():
+                raise ErpConfigurationError("ERP appId/appSecret are not configured")
+            try:
+                response = self._client.post(
+                    self._url(TOKEN_PATH),
+                    json={"appId": self._app_id, "appSecret": self._app_secret},
+                )
+            except httpx.HTTPError as exc:
+                raise ErpResponseError(
+                    f"{TOKEN_PATH} request failed: {exc.__class__.__name__}"
+                ) from exc
+            self._raise_for_status(response, TOKEN_PATH)
+            payload = self._decode_json(response, TOKEN_PATH)
+            if not isinstance(payload, Mapping) or payload.get("code") not in (0, "0"):
+                raise ErpResponseError(f"{TOKEN_PATH} authentication failed")
+            data = payload.get("data")
+            if not isinstance(data, Mapping):
+                raise ErpResponseError(f"{TOKEN_PATH} response missing data")
+            token = data.get("access_token")
+            if not token or not str(token).strip():
+                raise ErpResponseError(f"{TOKEN_PATH} response missing access_token")
+            expires_in = _optional_int(data.get("expires_in")) or 7200
+            margin = (
+                TOKEN_REFRESH_MARGIN_SECONDS
+                if expires_in > 2 * TOKEN_REFRESH_MARGIN_SECONDS
+                else 0
             )
-        except httpx.HTTPError as exc:
-            raise ErpResponseError(
-                f"{TOKEN_PATH} request failed: {exc.__class__.__name__}"
-            ) from exc
-        self._raise_for_status(response, TOKEN_PATH)
-        payload = self._decode_json(response, TOKEN_PATH)
-        if not isinstance(payload, Mapping) or payload.get("code") not in (0, "0"):
-            raise ErpResponseError(f"{TOKEN_PATH} authentication failed")
-        data = payload.get("data")
-        if not isinstance(data, Mapping):
-            raise ErpResponseError(f"{TOKEN_PATH} response missing data")
-        token = data.get("access_token")
-        if not token or not str(token).strip():
-            raise ErpResponseError(f"{TOKEN_PATH} response missing access_token")
-        expires_in = _optional_int(data.get("expires_in")) or 7200
-        margin = (
-            TOKEN_REFRESH_MARGIN_SECONDS
-            if expires_in > 2 * TOKEN_REFRESH_MARGIN_SECONDS
-            else 0
-        )
-        self._token = str(token)
-        self._token_expires_at = now + max(expires_in - margin, 0)
-        return self._token
+            self._token = str(token)
+            self._token_expires_at = now + max(expires_in - margin, 0)
+            return self._token
 
     def request_json(
         self,
@@ -713,45 +758,190 @@ class ErpReadAdapter:
         result: list[ReplenishmentReferenceItem] = []
         seen: set[str] = set()
         for row in self._http.iter_items("/api/v1/replenishment"):
-            sku = str(row.get("sku") or "").strip()
-            if not sku or sku in seen:
+            item = _parse_replenishment_reference_row(row)
+            if item is None or item.sku in seen:
                 continue
-            raw_qty = row.get("suggested_qty")
-            if raw_qty is None or isinstance(raw_qty, bool):
-                continue
-            try:
-                suggested = Decimal(str(raw_qty).strip())
-            except (InvalidOperation, ValueError):
-                continue
-            if not suggested.is_finite() or suggested <= 0:
-                continue
-            daily_sales: Decimal | None = None
-            raw_daily = row.get("daily_sales")
-            if raw_daily is not None and not isinstance(raw_daily, bool):
-                try:
-                    parsed_daily = Decimal(str(raw_daily).strip())
-                except (InvalidOperation, ValueError):
-                    parsed_daily = None
-                if parsed_daily is not None and parsed_daily.is_finite():
-                    daily_sales = parsed_daily
-            seen.add(sku)
-            result.append(
-                ReplenishmentReferenceItem(
-                    sku=sku,
-                    suggested_qty=suggested,
-                    daily_sales=daily_sales,
-                    urgency=str(row.get("urgency") or "").strip(),
-                    status_text=str(row.get("status_text") or "").strip(),
-                    suggested_purchase_date=_parse_date(
-                        row.get("suggested_purchase_date"),
-                        field="suggested_purchase_date",
-                        strict=False,
-                    ),
-                )
-            )
+            seen.add(item.sku)
+            result.append(item)
             if limit is not None and len(result) >= limit:
                 break
         return result
+
+    def load_scan_context(self) -> ReplenishmentScanContext:
+        """一次分页预读补货清单与商品/库存/在途/供应商主数据，按 SKU 组装扫描快照。
+
+        供补货扫描批量预读使用：每个整表接口只读取一次，避免逐 SKU 重复分页；
+        补货清单需完整读取以收集所有行的 safety_days，再筛出 suggested_qty > 0 条目。
+        """
+        reference_items: list[ReplenishmentReferenceItem] = []
+        seen: set[str] = set()
+        safety_days_by_sku: dict[str, int] = {}
+        for row in self._http.iter_items("/api/v1/replenishment"):
+            sku = str(row.get("sku") or "").strip()
+            if not sku:
+                continue
+            parsed_safety = _optional_int(row.get("safety_days"))
+            if parsed_safety is not None and sku not in safety_days_by_sku:
+                safety_days_by_sku[sku] = parsed_safety
+            item = _parse_replenishment_reference_row(row)
+            if item is None or item.sku in seen:
+                continue
+            seen.add(item.sku)
+            reference_items.append(item)
+
+        # 商品主数据 → 补货规则；非法或缺字段的行跳过（扫描时按规则缺失计为失败）。
+        rules: dict[str, ReplenishmentRule] = {}
+        for row in self._http.iter_items("/api/v1/products"):
+            sku = str(row.get("sku") or "").strip()
+            if not sku or sku in rules:
+                continue
+            try:
+                lead_time_days = _to_int(
+                    row.get("procurement_lead_days"), field="procurement_lead_days"
+                )
+                moq = _to_int(row.get("moq"), field="moq")
+                carton_qty = _to_int(row.get("default_carton_qty"), field="default_carton_qty")
+                unit_cost = _to_decimal(row.get("cost"), field="cost")
+            except ErpResponseError:
+                continue
+            rules[sku] = ReplenishmentRule(
+                lead_time_days=lead_time_days,
+                safety_days=safety_days_by_sku.get(sku, self._safety_days),
+                moq=moq,
+                carton_qty=carton_qty,
+                unit_cost=unit_cost,
+            )
+
+        # 库存：ERP 库存行本身不含 inventory_scope 字段，需分别按 local/fba scope 请求；
+        # 每次请求汇总该 scope 下所有行的可用与预留，批次不可用单独累加。
+        available_by: dict[tuple[str, str], int] = {}
+        reserved_by: dict[tuple[str, str], int] = {}
+        inventory_skus: set[str] = set()
+        for scope in ("local", "fba"):
+            for row in self._http.iter_items("/api/v1/inventory", {"inventory_scope": scope}):
+                sku = str(row.get("sku") or "").strip()
+                if not sku:
+                    continue
+                inventory_skus.add(sku)
+                quantity = _to_int(row.get("quantity"), field="quantity", default=0)
+                if row.get("available") is not None:
+                    available = _to_int(row.get("available"), field="available", default=quantity)
+                else:
+                    available = quantity
+                key = (sku, scope)
+                available_by[key] = available_by.get(key, 0) + available
+                reserved_by[key] = reserved_by.get(key, 0) + (quantity - available)
+        unavailable_by: dict[str, int] = {}
+        for row in self._http.iter_items("/api/v1/stock/balances"):
+            sku = str(row.get("sku") or "").strip()
+            if not sku:
+                continue
+            inventory_skus.add(sku)
+            defective = _to_int(row.get("defective"), field="defective", default=0)
+            unavailable_other = _to_int(
+                row.get("unavailable_other"), field="unavailable_other", default=0
+            )
+            unavailable_by[sku] = unavailable_by.get(sku, 0) + defective + unavailable_other
+        inventories = {
+            sku: InventorySnapshot(
+                on_hand_available=available_by.get((sku, "local"), 0),
+                fba_available=available_by.get((sku, "fba"), 0),
+                reserved=reserved_by.get((sku, "local"), 0)
+                + reserved_by.get((sku, "fba"), 0),
+                unavailable=unavailable_by.get(sku, 0),
+            )
+            for sku in inventory_skus
+        }
+
+        # 在途：按明细/行 SKU 分组，复用货件 ETA 与状态归一规则。
+        matched_transfers: dict[str, list[tuple[Mapping[str, Any], int]]] = {}
+        for row in self._http.iter_items("/api/v1/stock/transfers"):
+            lines = _item_list(row)
+            if lines:
+                per_sku: dict[str, int] = {}
+                for line in lines:
+                    sku = _line_sku(line)
+                    if not sku:
+                        continue
+                    per_sku[sku] = per_sku.get(sku, 0) + _line_quantity(
+                        line, prefer_in_transit=True
+                    )
+                for sku, quantity in per_sku.items():
+                    matched_transfers.setdefault(sku, []).append((row, quantity))
+            else:
+                sku = str(row.get("sku") or "").strip()
+                if not sku:
+                    continue
+                quantity = _line_quantity(row, prefer_in_transit=True)
+                matched_transfers.setdefault(sku, []).append((row, quantity))
+        transfers: dict[str, list[InTransitItem]] = {}
+        if matched_transfers:
+            shipment_etas = self._shipment_eta_map()
+            for sku, rows in matched_transfers.items():
+                items: list[InTransitItem] = []
+                for row, quantity in rows:
+                    shipment_no = str(
+                        row.get("order_sn")
+                        or row.get("shipment_id")
+                        or row.get("record_id")
+                        or ""
+                    ).strip()
+                    if not shipment_no:
+                        continue
+                    raw_state = str(row.get("state") or row.get("status") or "")
+                    items.append(
+                        InTransitItem(
+                            shipment_no=shipment_no,
+                            status=_normalize_transfer_status(raw_state),
+                            eta=self._transfer_eta(row, shipment_no, shipment_etas),
+                            quantity=quantity,
+                        )
+                    )
+                transfers[sku] = items
+
+        # 供应商报价：按 SKU 分组，每个供应商取最新 enabled 版本并映射合规状态。
+        latest_by_sku: dict[str, dict[str, tuple[int, Mapping[str, Any]]]] = {}
+        for row in self._http.iter_items("/api/v1/supplier-quotes"):
+            sku = str(row.get("sku") or "").strip()
+            if not sku or not _quote_enabled(row):
+                continue
+            quote_status = str(row.get("status") or "").strip().lower()
+            if quote_status in _INACTIVE_QUOTE_STATUSES:
+                continue
+            supplier_id = str(row.get("supplier_code") or row.get("supplier_id") or "").strip()
+            if not supplier_id:
+                continue
+            version = _to_int(row.get("version"), field="version", default=0)
+            by_supplier = latest_by_sku.setdefault(sku, {})
+            existing = by_supplier.get(supplier_id)
+            if existing is None or version > existing[0]:
+                by_supplier[supplier_id] = (version, row)
+        suppliers_by_sku: dict[str, list[SupplierQuote]] = {}
+        if latest_by_sku:
+            supplier_status = self._supplier_status_map()
+            for sku, latest in latest_by_sku.items():
+                quotes: list[SupplierQuote] = []
+                for supplier_id in sorted(latest):
+                    _version, row = latest[supplier_id]
+                    quotes.append(
+                        SupplierQuote(
+                            supplier_id=supplier_id,
+                            compliance=_supplier_compliance(supplier_status.get(supplier_id)),
+                            unit_price=_to_decimal(row.get("unit_price"), field="unit_price"),
+                            lead_time_days=_to_int(row.get("lead_days"), field="lead_days"),
+                            quality_note=None,
+                            moq=_to_int(row.get("minimum_quantity"), field="minimum_quantity"),
+                        )
+                    )
+                suppliers_by_sku[sku] = quotes
+
+        return ReplenishmentScanContext(
+            reference_items=reference_items,
+            rules=rules,
+            inventories=inventories,
+            transfers=transfers,
+            suppliers=suppliers_by_sku,
+        )
 
     def get_rule(self, sku: str) -> ReplenishmentRule:
         """读取产品主数据的交期/MOQ/箱规/成本，并结合安全天数生成规则。"""

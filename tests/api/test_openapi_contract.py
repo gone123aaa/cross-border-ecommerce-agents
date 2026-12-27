@@ -19,6 +19,8 @@ FROZEN_ROUTES = {
     ("post", "/api/v1/supply-chain/control-plane/route"),
     ("get", "/api/v1/supply-chain/decisions/demo"),
     ("get", "/api/v1/supply-chain/replenishment-candidates"),
+    ("post", "/api/v1/supply-chain/replenishment-scans"),
+    ("get", "/api/v1/supply-chain/replenishment-scans/{scanId}"),
     ("post", "/api/v1/supply-chain/runs"),
     ("get", "/api/v1/supply-chain/runs"),
     ("get", "/api/v1/supply-chain/runs/{runId}"),
@@ -49,6 +51,18 @@ FROZEN_ROUTES = {
     ("post", "/api/v1/platform/control-plane/route"),
     ("get", "/api/v1/platform/control-plane/ledger"),
     ("put", "/api/v1/platform/control-plane/policy"),
+    ("post", "/api/v1/ads-operations/analyses"),
+    ("get", "/api/v1/ads-operations/analyses"),
+    ("get", "/api/v1/ads-operations/analyses/{analysisId}"),
+    ("post", "/api/v1/ads-operations/analyses/{analysisId}/drilldown"),
+    ("post", "/api/v1/ads-operations/analyses/{analysisId}/decision"),
+    ("post", "/api/v1/ads-operations/analyses/{analysisId}/explain"),
+    ("post", "/api/v1/ads-operations/experiments"),
+    ("get", "/api/v1/ads-operations/experiments"),
+    ("get", "/api/v1/ads-operations/experiments/{experimentId}"),
+    ("post", "/api/v1/ads-operations/experiments/{experimentId}/approve"),
+    ("post", "/api/v1/ads-operations/experiments/{experimentId}/reject"),
+    ("post", "/api/v1/ads-operations/experiments/{experimentId}/execute"),
 }
 
 _HTTP_METHODS = {"get", "post", "put", "patch", "delete"}
@@ -148,6 +162,51 @@ def test_write_request_schemas_use_camel_case_fields(api: ApiHarness) -> None:
         "autonomyLevel",
     }
     assert set(control_schema["required"]) == {"action", "amount"}
+    scan_schema = schemas["ReplenishmentScanCreateRequest"]
+    assert set(scan_schema["properties"]) == {"asOf", "limit", "skus"}
+    assert "required" not in scan_schema or not scan_schema["required"]
+    ads_schema = schemas["AnalysisCreateRequest"]
+    assert set(ads_schema["properties"]) == {
+        "dimension",
+        "dateFrom",
+        "dateTo",
+        "storeId",
+        "campaignId",
+        "sku",
+        "currency",
+        "attributionWindowDays",
+    }
+    assert "required" not in ads_schema or not ads_schema["required"]
+    experiment_schema = schemas["ExperimentCreateRequest"]
+    assert set(experiment_schema["properties"]) == {
+        "objectType",
+        "objectKey",
+        "campaignId",
+        "currentState",
+        "changeFactor",
+        "primaryChange",
+        "primaryMetric",
+        "guardrailMetrics",
+        "budgetCapCents",
+        "stopLine",
+        "owner",
+        "rollbackAction",
+        "interferenceNotes",
+        "observationLimits",
+    }
+    assert set(experiment_schema["required"]) == {
+        "objectType",
+        "objectKey",
+        "currentState",
+        "changeFactor",
+        "primaryChange",
+        "primaryMetric",
+        "guardrailMetrics",
+        "budgetCapCents",
+        "stopLine",
+        "owner",
+        "rollbackAction",
+    }
 
 
 def test_supply_chain_operations_tagged(api: ApiHarness) -> None:
@@ -162,3 +221,5 @@ def test_supply_chain_operations_tagged(api: ApiHarness) -> None:
             assert operation.get("tags") == ["auth"], f"{method} {path}"
         elif path.startswith("/api/v1/platform"):
             assert operation.get("tags") == ["平台控制台"], f"{method} {path}"
+        elif path.startswith("/api/v1/ads-operations"):
+            assert operation.get("tags") == ["ads-operations"], f"{method} {path}"

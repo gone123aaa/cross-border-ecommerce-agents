@@ -333,3 +333,77 @@ def test_okdata_settings_override_and_validation(monkeypatch) -> None:
         )
     with pytest.raises(ValidationError):
         Settings(_env_file=None, jwt_secret="unit-test-jwt-secret", research_data_source="bad")
+
+
+def test_replenishment_scan_settings_defaults_and_override() -> None:
+    """补货扫描配置：默认观察日回退 ERP_DEMO_AS_OF，支持显式覆盖；并发数默认 4。"""
+    cfg = Settings(
+        _env_file=None,
+        database_url="sqlite:///:memory:",
+        jwt_secret="unit-test-jwt-secret",
+    )
+
+    assert cfg.replenishment_scan_as_of == ""
+    assert cfg.replenishment_scan_concurrency == 4
+    assert cfg.replenishment_scan_default_as_of.isoformat() == cfg.erp_demo_as_of
+
+    overridden = Settings(
+        _env_file=None,
+        database_url="sqlite:///:memory:",
+        jwt_secret="unit-test-jwt-secret",
+        replenishment_scan_as_of="2026-01-31",
+        erp_demo_as_of="2026-03-31",
+    )
+    assert overridden.replenishment_scan_default_as_of.isoformat() == "2026-01-31"
+
+
+def test_replenishment_scan_settings_validate_date_and_concurrency() -> None:
+    """非法观察日格式与越界并发数在构造配置时即拒绝。"""
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            database_url="sqlite:///:memory:",
+            jwt_secret="unit-test-jwt-secret",
+            replenishment_scan_as_of="not-a-date",
+        )
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            database_url="sqlite:///:memory:",
+            jwt_secret="unit-test-jwt-secret",
+            replenishment_scan_concurrency=0,
+        )
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            database_url="sqlite:///:memory:",
+            jwt_secret="unit-test-jwt-secret",
+            replenishment_scan_concurrency=9,
+        )
+
+
+def test_ads_operations_settings_defaults_and_validation() -> None:
+    """广告与经营配置：LLM 解释默认关闭、单次调用上限 1、ERP 广告分页上限 20，并校验范围。"""
+    cfg = Settings(
+        _env_file=None,
+        database_url="sqlite:///:memory:",
+        jwt_secret="unit-test-jwt-secret",
+    )
+    assert cfg.ads_llm_explanation_enabled is False
+    assert cfg.ads_llm_max_calls_per_run == 1
+    assert cfg.ads_traffic_max_pages == 20
+
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            database_url="sqlite:///:memory:",
+            jwt_secret="unit-test-jwt-secret",
+            ads_llm_max_calls_per_run=6,
+        )
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            database_url="sqlite:///:memory:",
+            jwt_secret="unit-test-jwt-secret",
+            ads_traffic_max_pages=0,
+        )

@@ -1,0 +1,114 @@
+"""离线假广告数据适配器：供单元/集成测试与默认本地装配使用，不访问网络。"""
+
+from __future__ import annotations
+
+from contexts.ads_operations.domain.models import (
+    AdDimension,
+    AdReportSummary,
+    AdTrafficFetchResult,
+    AdTrafficQuery,
+    AdTrafficRow,
+)
+
+
+class FakeAdTrafficRepository:
+    """内存广告事实端口：支持注入数据、错误与截断标记，并记录调用。"""
+
+    def __init__(
+        self,
+        rows: list[AdTrafficRow] | None = None,
+        report: AdReportSummary | None = None,
+    ) -> None:
+        self.rows = list(rows or [])
+        self.report = report
+        self.errors: dict[str, Exception] = {}
+        self.calls: list[tuple[str, dict[str, object]]] = []
+        self.truncated = False
+
+    def fetch_traffic(self, query: AdTrafficQuery) -> AdTrafficFetchResult:
+        """按查询条件过滤内存数据（仅实现本地可判断的维度/活动/币种/窗口过滤）。"""
+        self.calls.append(
+            (
+                "fetch_traffic",
+                {
+                    "dimension": query.dimension.value,
+                    "currency": query.currency,
+                    "attribution_window_days": query.attribution_window_days,
+                    "campaign_id": query.campaign_id,
+                },
+            )
+        )
+        error = self.errors.get("fetch_traffic")
+        if error is not None:
+            raise error
+        expected_currency = (query.currency or "").strip().upper() or None
+        filtered: list[AdTrafficRow] = []
+        for row in self.rows:
+            if row.dimension and row.dimension != query.dimension.value:
+                continue
+            if query.campaign_id and str(row.campaign_id) != str(query.campaign_id).strip():
+                continue
+            if expected_currency is not None and (row.currency or "").upper() != expected_currency:
+                continue
+            if (
+                query.attribution_window_days is not None
+                and row.attribution_window_days != query.attribution_window_days
+            ):
+                continue
+            filtered.append(row)
+        return AdTrafficFetchResult(
+            rows=filtered,
+            total=len(self.rows),
+            fetched=len(filtered),
+            truncated=self.truncated,
+        )
+
+    def fetch_report(self, granularity: str = "month") -> AdReportSummary:
+        """返回预设汇总报表；可注入异常。"""
+        self.calls.append(("fetch_report", {"granularity": granularity}))
+        error = self.errors.get("fetch_report")
+        if error is not None:
+            raise error
+        if self.report is not None:
+            return self.report
+        return AdReportSummary(granularity=granularity)
+
+
+def sample_ad_rows(dimension: AdDimension = AdDimension.KEYWORDS) -> list[AdTrafficRow]:
+    """返回覆盖 ACC-033/034/035 口径的演示数据行。"""
+    return [
+        AdTrafficRow(
+            dimension=dimension.value,
+            campaign_id=1001,
+            campaign_name="DEMO-US-TEE",
+            keyword_text="t-shirt" if dimension is AdDimension.KEYWORDS else None,
+            match_type="EXACT" if dimension is AdDimension.KEYWORDS else None,
+            search_term="white tee" if dimension is AdDimension.SEARCH_TERMS else None,
+            placement="TOP_SEARCH" if dimension is AdDimension.PLACEMENT else None,
+            currency="USD",
+            attribution_window_days=7,
+            impressions=10000,
+            clicks=200,
+            attributed_orders=20,
+            spend_cents=10000,
+            attributed_sales_cents=80000,
+            fact_count=3,
+        ),
+        AdTrafficRow(
+            dimension=dimension.value,
+            campaign_id=1002,
+            campaign_name="DEMO-US-HOODIE",
+            keyword_text="hoodie" if dimension is AdDimension.KEYWORDS else None,
+            match_type="PHRASE" if dimension is AdDimension.KEYWORDS else None,
+            search_term="black hoodie" if dimension is AdDimension.SEARCH_TERMS else None,
+            placement="DETAIL_PAGE" if dimension is AdDimension.PLACEMENT else None,
+            currency="USD",
+            attribution_window_days=7,
+            impressions=5000,
+            clicks=100,
+            attributed_orders=5,
+            spend_cents=2500,
+            attributed_sales_cents=5000,
+            fact_count=2,
+        ),
+    ]

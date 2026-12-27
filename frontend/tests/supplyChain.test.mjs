@@ -34,6 +34,7 @@ import {
   buildDecisionItems,
   buildDemoDecisionQuery,
   buildReplenishmentCandidateQuery,
+  buildReplenishmentScanPayload,
   buildLedgerQuery,
   CANDIDATE_RESULT_LIMIT,
   buildPageQuery,
@@ -195,6 +196,20 @@ test('buildReplenishmentCandidateQuery 规范化待补货返回数量', () => {
   assert.deepEqual(buildReplenishmentCandidateQuery({ limit: 'abc' }), { limit: 10 })
 })
 
+test('buildReplenishmentScanPayload 只保留非空扫描参数并规范化', () => {
+  assert.deepEqual(buildReplenishmentScanPayload(), {})
+  assert.deepEqual(buildReplenishmentScanPayload(null), {})
+  assert.deepEqual(buildReplenishmentScanPayload({ asOf: ' 2026-01-31 ', limit: 25 }), {
+    asOf: '2026-01-31',
+    limit: 25
+  })
+  assert.deepEqual(buildReplenishmentScanPayload({ asOf: '', limit: 'bad', skus: [] }), {})
+  assert.deepEqual(buildReplenishmentScanPayload({ limit: 999, skus: ['A', ' A ', 'B', ''] }), {
+    limit: 500,
+    skus: ['A', 'B']
+  })
+})
+
 test('buildPageQuery 规范化分页参数并限制最大每页条数', () => {
   assert.equal(DEFAULT_PAGE, 1)
   assert.equal(DEFAULT_PAGE_SIZE, 20)
@@ -334,7 +349,7 @@ test('buildDecisionItems 生成决策指标展示项并完成格式化与标签�
   )
   assert.equal(byKey.sku.label, '商品 SKU')
   assert.equal(byKey.sku.value, 'TEE-RD-S')
-  assert.equal(byKey.asOf.label, '决策日期')
+  assert.equal(byKey.asOf.label, '观察日')
   assert.equal(byKey.asOf.value, '2026-03-31')
   assert.equal(byKey.dailyAvg.label, '日均销量')
   assert.equal(byKey.dailyAvg.value, '12.5')
@@ -453,7 +468,7 @@ test('validateRunForm 校验运行决策表单并生成 camelCase 请求载荷',
   const empty = validateRunForm({})
   assert.equal(empty.valid, false)
   assert.equal(empty.errors.sku, '请输入商品 SKU')
-  assert.equal(empty.errors.asOf, '请选择决策日期')
+  assert.equal(empty.errors.asOf, '请选择观察日')
   assert.equal(empty.errors.idempotencyKey, '请输入幂等键')
   assert.equal(empty.errors.autonomyLevel, undefined)
 
@@ -464,7 +479,7 @@ test('validateRunForm 校验运行决策表单并生成 camelCase 请求载荷',
     autonomyLevel: 'turbo'
   })
   assert.equal(bad.valid, false)
-  assert.equal(bad.errors.asOf, '决策日期格式应为 YYYY-MM-DD')
+  assert.equal(bad.errors.asOf, '观察日格式应为 YYYY-MM-DD')
   assert.equal(bad.errors.autonomyLevel, '自治档取值不合法')
 
   const weird = validateRunForm(null)

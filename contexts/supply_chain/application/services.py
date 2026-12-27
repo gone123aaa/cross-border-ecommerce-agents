@@ -10,6 +10,8 @@ import hashlib
 import json
 import threading
 import uuid
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -28,6 +30,7 @@ from contexts.supply_chain.domain.models import (
     ERPReceipt,
     IdempotencyConflictError,
     IdempotencyRecord,
+    InventorySnapshot,
     LedgerAggregate,
     LedgerFilter,
     Permission,
@@ -38,12 +41,19 @@ from contexts.supply_chain.domain.models import (
     PurchaseOrderRequest,
     PurchaseOrderStatus,
     ReplenishmentDecision,
+    ReplenishmentItemStatus,
     ReplenishmentReferenceItem,
+    ReplenishmentScan,
+    ReplenishmentScanContext,
+    ReplenishmentScanItem,
+    ReplenishmentScanStatus,
     RiskLevel,
     Role,
     Run,
     RunCheckpoint,
     RunStatus,
+    ScanInProgressError,
+    ScanTrigger,
     StopConditionError,
     StopReason,
     SupplierRecommendation,
@@ -59,6 +69,8 @@ from contexts.supply_chain.domain.ports import (
     PolicyVersionRepository,
     PurchaseOrderRepository,
     ReplenishmentRecommendationRepository,
+    ReplenishmentScanContextRepository,
+    ReplenishmentScanRepository,
     RuleRepository,
     RunRepository,
     SalesRepository,
@@ -113,10 +125,11 @@ class PolicyVersionsView:
 
 @dataclass(frozen=True)
 class ReplenishmentCandidateScan:
-    """待补货 SKU 扫描结果：返回上限与命中的 ERP 补货参考条目。"""
+    """待补货 SKU 推荐结果：最近一次成功扫描批次、返回上限与成功建议明细。"""
 
+    scan: ReplenishmentScan | None
     limit: int
-    items: list[ReplenishmentReferenceItem]
+    items: list[ReplenishmentScanItem]
 
 
 @dataclass(frozen=True)
@@ -205,6 +218,13 @@ def _new_id(prefix: str) -> str:
 def _json_dumps(value: Any) -> str:
     """以可读、稳定的中文 JSON 序列化值。"""
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def _scan_error_text(exc: Exception) -> str:
+    """把扫描异常转为可落库的脱敏摘要（不包含凭据或响应正文）。"""
+    if isinstance(exc, DataSourceError):
+        return f"外部 ERP 数据读取失败：{exc}"[:500]
+    return f"扫描执行异常：{exc.__class__.__name__}"[:500]
 
 
 def _decimal_str(value: Decimal | int) -> str:
@@ -380,6 +400,10 @@ class SupplyChainService:
         supplier: SupplierRepository,
         erp: ERPPort,
         replenishment_source: ReplenishmentRecommendationRepository | None = None,
+        scan_data: ReplenishmentScanContextRepository | None = None,
+        scans: ReplenishmentScanRepository | None = None,
+        scan_concurrency: int = 1,
+        scan_default_as_of: date | None = None,
         drafts: DraftRepository,
         purchase_orders: PurchaseOrderRepository,
         approvals: ApprovalRepository,
@@ -397,6 +421,10 @@ class SupplyChainService:
         self._supplier = supplier
         self._erp = erp
         self._replenishment_source = replenishment_source
+        self._scan_data = scan_data
+        self._scans = scans
+        self._scan_concurrency = max(1, int(scan_concurrency))
+        self._scan_default_as_of = scan_default_as_of
         self._drafts = drafts
         self._purchase_orders = purchase_orders
         self._approvals = approvals
@@ -663,56 +691,409 @@ class SupplyChainService:
     def list_replenishment_candidates(
         self, *, limit: int = 10
     ) -> ReplenishmentCandidateScan:
-        """读取 ERP 补货参考清单并提前校验销量可查性（只读，不落库）。
-
-        从补货参考清单取建议补货 SKU 后，按每条的建议补货日期调用销量端口
-        ``daily_avg`` 预校验：无建议补货日期或查不到销量的 SKU 不返回；最多检查
-        前 50 个清单条目直到凑满 ``limit`` 个可试算 SKU。
+        """读取最近一次成功补货扫描批次的成功建议（纯数据库查询，不调用 ERP）。
 
         Args:
-            limit: 最多返回的待补货 SKU 数量，必须为正整数。
+            limit: 最多返回的建议数量，必须为正整数。
 
         Returns:
-            返回上限与通过销量预校验的 ERP 补货参考条目。
+            最近成功批次摘要、返回上限与成功建议明细；无成功批次时批次为 None。
 
         Raises:
-            ValueError: limit 非正或未配置补货参考清单端口。
-            DataSourceError: ERP 补货清单读取失败，或所有已校验 SKU 的销量查询均失败。
+            ValueError: limit 非正或未配置扫描仓储。
         """
         if limit < 1:
             raise ValueError("limit must be positive")
-        if self._replenishment_source is None:
-            raise ValueError("replenishment source is not configured")
-        raw_items = self._replenishment_source.list_replenishment_items(
-            limit=min(50, max(limit * 5, 20))
+        if self._scans is None:
+            raise ValueError("replenishment scan repository is not configured")
+        scan = self._scans.get_latest_completed_scan()
+        if scan is None:
+            return ReplenishmentCandidateScan(scan=None, limit=limit, items=[])
+        items = self._scans.list_items(
+            scan.scan_id,
+            status=ReplenishmentItemStatus.SUGGESTED,
+            limit=limit,
         )
-        items: list[ReplenishmentReferenceItem] = []
+        return ReplenishmentCandidateScan(scan=scan, limit=limit, items=items)
+
+    def start_replenishment_scan(
+        self,
+        *,
+        as_of: date | None = None,
+        limit: int | None = None,
+        skus: Sequence[str] | None = None,
+        role: Role,
+        trigger: ScanTrigger = ScanTrigger.MANUAL,
+        triggered_by: str = "",
+    ) -> ReplenishmentScan:
+        """创建运行中的补货扫描批次并持久化参数（同一时刻只允许一个扫描）。
+
+        Args:
+            as_of: 观察日；缺省取配置的默认观察日。
+            limit: 最多扫描的补货清单 SKU 数量（1~500）；缺省扫描全部。
+            skus: 可选 SKU 过滤列表（去重后 1~100 个），仅保留补货清单内的 SKU。
+            role: 触发角色，需具备 run 权限。
+            trigger: 触发来源（manual/script）。
+            triggered_by: 触发人标识；缺省使用角色名。
+
+        Returns:
+            新建的 running 状态扫描批次。
+
+        Raises:
+            PermissionDenied: 角色无 run 权限。
+            ScanInProgressError: 已有运行中的扫描批次。
+            ValueError: 观察日缺失、limit/skus 非法或未配置扫描仓储。
+        """
+        check_permission(role, Permission.RUN)
+        if self._scans is None:
+            raise ValueError("replenishment scan repository is not configured")
+        resolved_as_of = as_of if as_of is not None else self._scan_default_as_of
+        if resolved_as_of is None:
+            raise ValueError("as_of is required")
+        if limit is not None and (limit < 1 or limit > 500):
+            raise ValueError("limit must be between 1 and 500")
+        normalized_skus = self._normalize_scan_skus(skus)
+        params: dict[str, Any] = {}
+        if limit is not None:
+            params["limit"] = limit
+        if normalized_skus is not None:
+            params["skus"] = normalized_skus
+        with _lock_for("replenishment_scan", "global"):
+            if self._scans.get_running_scan() is not None:
+                raise ScanInProgressError()
+            scan = ReplenishmentScan(
+                scan_id=_new_id("scan"),
+                as_of=resolved_as_of,
+                status=ReplenishmentScanStatus.RUNNING,
+                trigger=trigger,
+                triggered_by=triggered_by.strip() or role.value,
+                params_json=_json_dumps(params) if params else None,
+                started_at=datetime.now(UTC),
+            )
+            return self._scans.save_scan(scan)
+
+    @staticmethod
+    def _normalize_scan_skus(skus: Sequence[str] | None) -> list[str] | None:
+        """去重清洗指定 SKU 列表；为空或超过 100 个时抛出 ValueError。"""
+        if skus is None:
+            return None
+        cleaned: list[str] = []
         seen: set[str] = set()
-        checked = 0
-        failed = 0
-        last_error: DataSourceError | None = None
-        for item in raw_items:
-            if len(items) >= limit:
-                break
-            sku = str(item.sku or "").strip()
-            if not sku or sku in seen or item.suggested_qty <= 0:
-                continue
-            seen.add(sku)
-            if item.suggested_purchase_date is None:
-                continue
-            checked += 1
+        for raw in skus:
+            sku = str(raw or "").strip()
+            if sku and sku not in seen:
+                seen.add(sku)
+                cleaned.append(sku)
+        if not cleaned:
+            raise ValueError("skus must not be empty")
+        if len(cleaned) > 100:
+            raise ValueError("skus must not exceed 100")
+        return cleaned
+
+    def execute_replenishment_scan(self, scan_id: str) -> ReplenishmentScan:
+        """同步执行指定运行中扫描批次：逐 SKU 试算并落库明细与批次统计。
+
+        Args:
+            scan_id: 运行中扫描批次 ID。
+
+        Returns:
+            完成或失败后的扫描批次。
+
+        Raises:
+            ValueError: 未配置扫描依赖、批次不存在或批次不在 running 状态。
+        """
+        if self._scans is None or self._scan_data is None:
+            raise ValueError("replenishment scan is not configured")
+        scan = self._scans.get_scan(scan_id)
+        if scan is None:
+            raise ValueError(f"unknown scan: {scan_id}")
+        if scan.status is not ReplenishmentScanStatus.RUNNING:
+            raise ValueError(f"scan is not running: {scan_id}")
+        try:
+            return self._execute_scan(scan)
+        except Exception as exc:
+            return self._fail_scan(scan, _scan_error_text(exc))
+
+    def run_replenishment_scan(
+        self,
+        *,
+        as_of: date | None = None,
+        limit: int | None = None,
+        skus: Sequence[str] | None = None,
+        role: Role,
+        trigger: ScanTrigger = ScanTrigger.MANUAL,
+        triggered_by: str = "",
+    ) -> ReplenishmentScan:
+        """创建并同步执行一次补货扫描（脚本与测试用）。"""
+        scan = self.start_replenishment_scan(
+            as_of=as_of,
+            limit=limit,
+            skus=skus,
+            role=role,
+            trigger=trigger,
+            triggered_by=triggered_by,
+        )
+        return self.execute_replenishment_scan(scan.scan_id)
+
+    def get_replenishment_scan(self, scan_id: str) -> ReplenishmentScan | None:
+        """按扫描 ID 查询批次，不存在或未配置扫描仓储返回 None。"""
+        if self._scans is None:
+            return None
+        return self._scans.get_scan(scan_id)
+
+    def mark_interrupted_scans_failed(
+        self, message: str = "服务重启，扫描被中断"
+    ) -> int:
+        """把遗留运行中扫描批次标记为失败（服务启动清理用），返回清理数量。"""
+        if self._scans is None:
+            raise ValueError("replenishment scan repository is not configured")
+        return self._scans.mark_running_scans_failed(message)
+
+    def _execute_scan(self, scan: ReplenishmentScan) -> ReplenishmentScan:
+        """执行扫描主流程：批量预读主数据、并发查销量、逐 SKU 分类落库。"""
+        if self._scans is None or self._scan_data is None:
+            raise ValueError("replenishment scan is not configured")
+        params = json.loads(scan.params_json) if scan.params_json else {}
+        limit = params.get("limit") if isinstance(params, dict) else None
+        requested_skus = params.get("skus") if isinstance(params, dict) else None
+
+        try:
+            context = self._scan_data.load_scan_context()
+        except DataSourceError as exc:
+            return self._fail_scan(scan, _scan_error_text(exc))
+        try:
+            active_policy = self._policies.get_active()
+        except Exception as exc:
+            return self._fail_scan(
+                scan, f"读取生效策略失败：{exc.__class__.__name__}"
+            )
+
+        candidates = [
+            item for item in context.reference_items if item.suggested_qty > 0
+        ]
+        if requested_skus is not None:
+            wanted = {
+                str(sku).strip() for sku in requested_skus if str(sku).strip()
+            }
+            candidates = [item for item in candidates if item.sku in wanted]
+            if not candidates:
+                return self._fail_scan(scan, "指定的 SKU 不在待补货清单中")
+        if isinstance(limit, int) and limit >= 0:
+            candidates = candidates[:limit]
+
+        daily_results = self._load_scan_daily_avgs(
+            [item.sku for item in candidates], scan.as_of
+        )
+        items = [
+            self._build_scan_item(
+                scan,
+                item,
+                daily_results.get(item.sku),
+                context,
+                active_policy,
+            )
+            for item in candidates
+        ]
+        suggested_count = sum(
+            1 for item in items if item.status is ReplenishmentItemStatus.SUGGESTED
+        )
+        no_replenishment_count = sum(
+            1
+            for item in items
+            if item.status is ReplenishmentItemStatus.NO_REPLENISHMENT
+        )
+        stopped_count = sum(
+            1 for item in items if item.status is ReplenishmentItemStatus.STOPPED
+        )
+        failed_count = sum(
+            1 for item in items if item.status is ReplenishmentItemStatus.FAILED
+        )
+        status = ReplenishmentScanStatus.COMPLETED
+        error_message: str | None = None
+        if items and failed_count == len(items):
+            status = ReplenishmentScanStatus.FAILED
+            first_error = next(
+                (item.error_message for item in items if item.error_message), ""
+            )
+            error_message = (
+                f"全部 SKU 扫描失败：{first_error}" if first_error else "全部 SKU 扫描失败"
+            )
+        if items:
             try:
-                daily_avg = self._sales.daily_avg(sku, item.suggested_purchase_date)
-            except DataSourceError as exc:
-                failed += 1
-                last_error = exc
-                continue
-            if daily_avg is None:
-                continue
-            items.append(item)
-        if checked > 0 and failed == checked and last_error is not None:
-            raise last_error
-        return ReplenishmentCandidateScan(limit=limit, items=items)
+                self._scans.save_items(items)
+            except Exception as exc:
+                return self._fail_scan(scan, _scan_error_text(exc))
+        finished = replace(
+            scan,
+            status=status,
+            scanned_count=len(items),
+            suggested_count=suggested_count,
+            no_replenishment_count=no_replenishment_count,
+            stopped_count=stopped_count,
+            failed_count=failed_count,
+            error_message=error_message,
+            finished_at=datetime.now(UTC),
+        )
+        return self._scans.save_scan(finished)
+
+    def _load_scan_daily_avgs(
+        self, skus: Sequence[str], as_of: date
+    ) -> dict[str, Decimal | None | Exception]:
+        """按配置并发度逐 SKU 查询日均销量；单 SKU 数据源异常记录为异常值。"""
+        results: dict[str, Decimal | None | Exception] = {}
+        if not skus:
+            return results
+        if self._scan_concurrency <= 1 or len(skus) == 1:
+            for sku in skus:
+                try:
+                    results[sku] = self._sales.daily_avg(sku, as_of)
+                except DataSourceError as exc:
+                    results[sku] = exc
+            return results
+        workers = max(1, min(self._scan_concurrency, len(skus)))
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            futures = {
+                executor.submit(self._sales.daily_avg, sku, as_of): sku
+                for sku in skus
+            }
+            for future in as_completed(futures):
+                sku = futures[future]
+                try:
+                    results[sku] = future.result()
+                except DataSourceError as exc:
+                    results[sku] = exc
+        return results
+
+    def _build_scan_item(
+        self,
+        scan: ReplenishmentScan,
+        reference: ReplenishmentReferenceItem,
+        daily_result: Decimal | None | Exception,
+        context: ReplenishmentScanContext,
+        active_policy: PolicyVersion,
+    ) -> ReplenishmentScanItem:
+        """根据销量结果与批量主数据生成单个 SKU 的扫描明细快照。"""
+        base: dict[str, Any] = {
+            "scan_id": scan.scan_id,
+            "sku": reference.sku,
+            "as_of": scan.as_of,
+            "reference_suggested_qty": reference.suggested_qty,
+            "reference_daily_sales": reference.daily_sales,
+            "urgency": reference.urgency,
+            "status_text": reference.status_text,
+            "suggested_purchase_date": reference.suggested_purchase_date,
+        }
+        if isinstance(daily_result, Exception):
+            return ReplenishmentScanItem(
+                **base,
+                status=ReplenishmentItemStatus.FAILED,
+                error_message=_scan_error_text(daily_result),
+            )
+        if daily_result is None:
+            reason = StopReason.MISSING_SALES
+            return ReplenishmentScanItem(
+                **base,
+                status=ReplenishmentItemStatus.STOPPED,
+                stop_reason=reason,
+                explanation=build_explanation(sku=reference.sku, stop_reason=reason),
+                policy_version=active_policy.version,
+            )
+        rule = context.rules.get(reference.sku)
+        if rule is None:
+            return ReplenishmentScanItem(
+                **base,
+                status=ReplenishmentItemStatus.FAILED,
+                error_message="商品主数据缺失，无法计算补货规则",
+            )
+        inventory = context.inventories.get(
+            reference.sku, InventorySnapshot(0, 0, 0, 0)
+        )
+        transfers = context.transfers.get(reference.sku, [])
+        quotes = context.suppliers.get(reference.sku, [])
+        try:
+            decision = compute_replenishment(
+                sku=reference.sku,
+                as_of=scan.as_of,
+                daily_avg=daily_result,
+                inventory=inventory,
+                in_transit=transfers,
+                rule=rule,
+                budget=self._budget,
+                existing_draft_quantity=None,
+                policy=active_policy,
+            )
+        except StopConditionError as exc:
+            return ReplenishmentScanItem(
+                **base,
+                status=ReplenishmentItemStatus.STOPPED,
+                stop_reason=exc.reason,
+                explanation=build_explanation(sku=reference.sku, stop_reason=exc.reason),
+                policy_version=active_policy.version,
+            )
+        decision_json = _json_dumps(_decision_to_dict(decision))
+        if decision.suggested_qty == 0:
+            explanation = build_explanation(sku=reference.sku, decision=decision)
+            return ReplenishmentScanItem(
+                **base,
+                status=ReplenishmentItemStatus.NO_REPLENISHMENT,
+                decision_json=decision_json,
+                risk_level=decision.risk_level,
+                approval_route=decision.approval_route,
+                suggested_qty=0,
+                policy_version=decision.policy_version,
+                explanation=f"{explanation}建议补货量为 0，无需创建草稿或采购单。",
+            )
+        try:
+            supplier = select_supplier(quotes)
+        except StopConditionError as exc:
+            return ReplenishmentScanItem(
+                **base,
+                status=ReplenishmentItemStatus.STOPPED,
+                stop_reason=exc.reason,
+                decision_json=decision_json,
+                suggested_qty=decision.suggested_qty,
+                risk_level=decision.risk_level,
+                policy_version=active_policy.version,
+                explanation=build_explanation(sku=reference.sku, stop_reason=exc.reason),
+            )
+        evaluation = evaluate_policy(
+            ActionType.CREATE_PURCHASE_ORDER,
+            decision.risk_level,
+            active_policy.autonomy_level,
+        )
+        explanation = build_explanation(
+            sku=reference.sku,
+            decision=decision,
+            supplier=supplier,
+            policy_decision=evaluation.decision,
+            autonomy_level=active_policy.autonomy_level,
+        )
+        return ReplenishmentScanItem(
+            **base,
+            status=ReplenishmentItemStatus.SUGGESTED,
+            decision_json=decision_json,
+            supplier_json=_json_dumps(_supplier_to_dict(supplier)),
+            policy_decision=evaluation.decision,
+            autonomy_level=active_policy.autonomy_level,
+            policy_version=active_policy.version,
+            risk_level=decision.risk_level,
+            approval_route=decision.approval_route,
+            recommended_supplier=supplier.recommended.supplier_id,
+            suggested_qty=decision.suggested_qty,
+            explanation=explanation,
+        )
+
+    def _fail_scan(self, scan: ReplenishmentScan, message: str) -> ReplenishmentScan:
+        """把扫描批次标记为失败并记录脱敏原因。"""
+        if self._scans is None:
+            raise ValueError("replenishment scan repository is not configured")
+        finished = replace(
+            scan,
+            status=ReplenishmentScanStatus.FAILED,
+            error_message=message[:500],
+            finished_at=datetime.now(UTC),
+        )
+        return self._scans.save_scan(finished)
 
     def list_runs(self) -> list[Run]:
         """列出全部运行记录（按创建时间升序）。"""

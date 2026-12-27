@@ -39,6 +39,7 @@ containers = [
     "contexts.product_research",
     "contexts.profit_recon",
     "contexts.platform_control",
+    "contexts.ads_operations",
 ]
 
 [[tool.importlinter.contracts]]
@@ -54,5 +55,7 @@ forbidden_modules = [
     "contexts.profit_recon.domain",
     "contexts.platform_control.infrastructure",
     "contexts.platform_control.domain",
+    "contexts.ads_operations.infrastructure",
+    "contexts.ads_operations.domain",
 ]
 allow_indirect_imports = true

@@ -2,6 +2,7 @@
 
 from shared.infrastructure.db.base import Base
 from shared.infrastructure.db.models import (
+    ads_operations,
     platform_control,
     product_research,
     profit_recon,
@@ -13,6 +14,7 @@ REGISTERED_TABLES = frozenset(Base.metadata.tables.keys())
 
 __all__ = [
     "REGISTERED_TABLES",
+    "ads_operations",
     "platform_control",
     "product_research",
     "profit_recon",

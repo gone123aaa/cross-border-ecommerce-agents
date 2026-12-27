@@ -20,6 +20,7 @@ from contexts.supply_chain.domain.models import (
     Permission,
     PermissionDenied,
     Role,
+    ScanInProgressError,
     StopConditionError,
 )
 from contexts.supply_chain.domain.rules import check_permission
@@ -33,6 +34,7 @@ from contexts.supply_chain.infrastructure.repositories import (
     SqlIdempotencyKeyRepository,
     SqlPolicyVersionRepository,
     SqlPurchaseOrderRepository,
+    SqlReplenishmentScanRepository,
     SqlRunRepository,
 )
 from shared.common.exception.base import (
@@ -139,6 +141,10 @@ class SupplyChainContainer:
             rule=master,  # type: ignore[arg-type]
             supplier=master,  # type: ignore[arg-type]
             replenishment_source=master,  # type: ignore[arg-type]
+            scan_data=master,  # type: ignore[arg-type]
+            scans=SqlReplenishmentScanRepository(session),
+            scan_concurrency=self._settings.replenishment_scan_concurrency,
+            scan_default_as_of=self._settings.replenishment_scan_default_as_of,
             erp=erp,  # type: ignore[arg-type]
             drafts=SqlDraftRepository(session),
             purchase_orders=SqlPurchaseOrderRepository(session),
@@ -273,9 +279,31 @@ def translate_domain_errors() -> Iterator[None]:
         raise ForbiddenError(
             f"角色 {exc.role.value} 无权执行操作 {exc.permission.value}"
         ) from exc
-    except (IllegalTransitionError, IdempotencyConflictError, StopConditionError) as exc:
+    except (
+        IllegalTransitionError,
+        IdempotencyConflictError,
+        StopConditionError,
+        ScanInProgressError,
+    ) as exc:
         raise ConflictError(str(exc)) from exc
     except ValueError as exc:
         raise BadRequestError(str(exc)) from exc
     except DataSourceError as exc:
         raise InternalError("外部 ERP 服务异常") from exc
+
+
+def cleanup_interrupted_replenishment_scans(
+    session_factory: sessionmaker[Session],
+) -> int:
+    """应用启动时把遗留 running 补货扫描批次标记 failed，返回清理数量。
+
+    Args:
+        session_factory: 控制面数据库会话工厂。
+
+    Returns:
+        被标记为失败的遗留运行中批次数量。
+    """
+    with session_factory() as session:
+        return SqlReplenishmentScanRepository(session).mark_running_scans_failed(
+            "服务重启，扫描被中断"
+        )
