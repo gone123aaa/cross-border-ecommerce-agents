@@ -154,7 +154,7 @@ export const SCAN_TRIGGER_LABELS = Object.freeze({
 })
 
 /** 补货扫描明细状态中文名与标签色。 */
-const SCAN_ITEM_STATUS_LABELS = Object.freeze({
+export const SCAN_ITEM_STATUS_LABELS = Object.freeze({
   suggested: '已生成建议',
   no_replenishment: '无需补货',
   stopped: '已停止',
@@ -177,8 +177,17 @@ export const SCAN_ITEM_STATUS_OPTIONS = Object.freeze([
   { value: 'failed', label: '失败' }
 ])
 
+/** 待补货 SKU 推荐状态筛选选项（仅含可生成决策结果的状态，空值表示全部）。 */
+export const CANDIDATE_STATUS_OPTIONS = Object.freeze([
+  { value: '', label: '全部状态' },
+  { value: 'suggested', label: '已生成建议' },
+  { value: 'no_replenishment', label: '无需补货' },
+  { value: 'stopped', label: '已停止' }
+])
+
 /**
- * 整理最近成功扫描批次的建议为推荐表格行：格式化决策指标与参考字段。
+ * 整理最近成功扫描批次中有决策结果的明细为推荐表格行：
+ * 格式化决策指标、状态与停止/失败原因；非法项被过滤。
  *
  * @param {{ items?: Array<object> }|null|undefined} data 待补货 SKU 接口响应。
  * @returns {Array<Record<string, string>>} 推荐行列表；非法项被过滤。
@@ -194,8 +203,19 @@ export function buildCandidateRows(data) {
     .map((item) => {
       const currency =
         typeof item.currency === 'string' && item.currency.trim() ? item.currency.trim() : 'CNY'
+      const status = typeof item.status === 'string' ? item.status.trim() : ''
+      const stopReason = typeof item.stopReason === 'string' ? item.stopReason.trim() : ''
+      const errorMessage = formatText(item.errorMessage, '')
+      let reasonText = EMPTY_TEXT
+      if (errorMessage) reasonText = errorMessage
+      else if (stopReason) reasonText = labelOf(STOP_REASON_LABELS, stopReason, stopReason)
       return {
         sku: formatText(item.sku),
+        status,
+        statusLabel: labelOf(SCAN_ITEM_STATUS_LABELS, status, EMPTY_TEXT),
+        statusTagType: tagTypeOf(SCAN_ITEM_STATUS_TAG_TYPES, status),
+        stopReason,
+        reasonText,
         suggestedQty: formatInteger(item.suggestedQty),
         dailyAvg: formatNumber(item.dailyAvg),
         netGap: formatInteger(item.netGap),
@@ -395,4 +415,14 @@ export function canRetryFailedScan(role, scan) {
     Number.isFinite(failedCount) &&
     failedCount > 0
   )
+}
+
+/**
+ * 判断角色是否可删除扫描批次（仅 planner）。
+ *
+ * @param {string} role 当前角色。
+ * @returns {boolean} 可删除返回 true。
+ */
+export function canDeleteScan(role) {
+  return hasPermission(role, PERMISSIONS.DELETE_SCAN)
 }

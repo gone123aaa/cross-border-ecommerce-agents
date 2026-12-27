@@ -50,14 +50,37 @@ def route_action(body: RouteRequest, user: Admin, container: Container) -> dict:
 
 @router.put("/control-plane/policy")
 def update_policy(body: PolicyUpdateRequest, user: Admin, container: Container) -> dict:
-    """原地修改供应链计划模块的生效策略（风险阈值与自治档），并同步供应链策略。"""
+    """保存供应链计划模块策略：参数变化时新建版本并立即生效，同步供应链策略。"""
     with container.service() as service:
         policy = service.update_policy(
             auto_limit=body.auto_limit,
             approval_limit=body.approval_limit,
             autonomy_level=body.autonomy_level,
+            actor=user.username,
         )
         return ok(serialize_module_policy(policy))
+
+
+@router.get("/control-plane/policy-versions")
+def list_policy_versions(user: Admin, container: Container) -> dict:
+    """列出供应链计划模块全部策略版本（新版本在前，含创建时间与操作人）。"""
+    with container.service() as service:
+        versions = service.list_policy_versions()
+        active = next((item.version for item in versions if item.is_active), None)
+        return ok(
+            {
+                "activeVersion": active,
+                "items": [serialize_module_policy(item) for item in versions],
+            }
+        )
+
+
+@router.delete("/control-plane/policy-versions/{version}")
+def delete_policy_version(version: str, user: Admin, container: Container) -> dict:
+    """删除未生效且未被历史记录引用的供应链策略版本。"""
+    with container.service() as service:
+        service.delete_policy_version(version)
+        return ok({"version": version, "deleted": True})
 
 
 @router.get("/control-plane/ledger")

@@ -1,7 +1,7 @@
 <template>
   <div class="approvals-page">
-    <!-- 页面标题与刷新操作 -->
-    <section class="page-header">
+    <!-- 页面标题与刷新操作（嵌入采购执行页签时隐藏） -->
+    <section v-if="!embedded" class="page-header">
       <div>
         <h1>审批中心</h1>
         <p>
@@ -34,6 +34,7 @@
         <el-form-item>
           <el-button type="primary" native-type="submit" :loading="loading">查询</el-button>
           <el-button :disabled="loading" @click="handleReset">重置</el-button>
+          <el-button v-if="embedded" :loading="loading" @click="refreshList">刷新</el-button>
         </el-form-item>
       </el-form>
     </el-card>
@@ -144,6 +145,11 @@ import {
 } from '@/utils/supplyChain'
 
 const store = useUserStore()
+
+defineProps({
+  /** 是否嵌入采购执行页签（隐藏页面头） */
+  embedded: { type: Boolean, default: false }
+})
 
 // 列表过滤与分页状态
 const filters = reactive({ status: '' })

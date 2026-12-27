@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  CANDIDATE_STATUS_OPTIONS,
   SCAN_ITEM_STATUS_OPTIONS,
   SCAN_TRIGGER_LABELS,
   buildCandidateRows,
@@ -12,6 +13,7 @@ import {
   buildScanSummary,
   buildStopAlert,
   buildSupplierPanel,
+  canDeleteScan,
   canManageScanSchedule,
   canRetryFailedScan,
   resolveCandidateFill,
@@ -183,6 +185,11 @@ test('buildCandidateRows 格式化扫描建议行并安全回退', () => {
   assert.equal(rows.length, 2)
   assert.deepEqual(rows[0], {
     sku: 'TEE-RD-S',
+    status: '',
+    statusLabel: '—',
+    statusTagType: 'info',
+    stopReason: '',
+    reasonText: '—',
     suggestedQty: '72',
     dailyAvg: '4',
     netGap: '51',
@@ -437,4 +444,45 @@ test('定时配置表单校验与权限判断', () => {
   assert.equal(canRetryFailedScan('viewer', { failedCount: 2 }), false)
   assert.equal(canRetryFailedScan('planner', { failedCount: 0 }), false)
   assert.equal(canRetryFailedScan('planner', null), false)
+})
+
+test('buildCandidateRows 展示决策结果状态与停止/失败原因', () => {
+  assert.deepEqual(
+    CANDIDATE_STATUS_OPTIONS.map((item) => item.value),
+    ['', 'suggested', 'no_replenishment', 'stopped']
+  )
+  const rows = buildCandidateRows({
+    items: [
+      {
+        sku: 'SKU-OK',
+        status: 'suggested',
+        suggestedQty: 10,
+        recommendedSupplier: 'SUP-A'
+      },
+      { sku: 'SKU-NO', status: 'no_replenishment', suggestedQty: 0 },
+      {
+        sku: 'SKU-STOP',
+        status: 'stopped',
+        stopReason: 'no_compliant_supplier',
+        suggestedQty: 72
+      }
+    ]
+  })
+  assert.equal(rows.length, 3)
+  assert.equal(rows[0].statusLabel, '已生成建议')
+  assert.equal(rows[0].statusTagType, 'success')
+  assert.equal(rows[0].reasonText, '—')
+  assert.equal(rows[1].statusLabel, '无需补货')
+  assert.equal(rows[1].statusTagType, 'info')
+  assert.equal(rows[2].statusLabel, '已停止')
+  assert.equal(rows[2].statusTagType, 'warning')
+  assert.equal(rows[2].stopReason, 'no_compliant_supplier')
+  assert.equal(rows[2].reasonText, '无合规供应商')
+})
+
+test('canDeleteScan 仅 planner 具备删除扫描权限', () => {
+  assert.equal(canDeleteScan('planner'), true)
+  for (const role of ['buyer', 'viewer', 'finance', '', null, undefined]) {
+    assert.equal(canDeleteScan(role), false)
+  }
 })

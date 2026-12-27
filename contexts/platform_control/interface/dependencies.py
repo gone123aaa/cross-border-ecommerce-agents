@@ -10,12 +10,21 @@ from fastapi import Depends, Request
 from sqlalchemy.orm import Session, sessionmaker
 
 from contexts.platform_control.application.service import PlatformConsoleService
-from contexts.platform_control.domain.errors import PlatformControlError
+from contexts.platform_control.domain.errors import (
+    PlatformControlError,
+    PolicyVersionInUseError,
+    PolicyVersionNotFoundError,
+)
 from contexts.platform_control.domain.rules import is_platform_admin
 from contexts.platform_control.infrastructure.repositories import (
     SqlPlatformControlRepository,
 )
-from shared.common.exception.base import BadRequestError, ForbiddenError
+from shared.common.exception.base import (
+    BadRequestError,
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+)
 from shared.infrastructure.config import Settings
 from shared.infrastructure.security.auth_service import CurrentUser
 from shared.infrastructure.security.dependency import get_current_user
@@ -48,6 +57,10 @@ class PlatformControlContainer:
                     erp_write_enabled=cfg.erp_write_enabled,
                     llm_configured=llm_configured,
                 )
+        except PolicyVersionNotFoundError as exc:
+            raise NotFoundError(str(exc)) from exc
+        except PolicyVersionInUseError as exc:
+            raise ConflictError(str(exc)) from exc
         except PlatformControlError as exc:
             raise BadRequestError(str(exc)) from exc
         except ValueError as exc:

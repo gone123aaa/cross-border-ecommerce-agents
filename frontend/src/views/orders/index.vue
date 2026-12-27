@@ -1,7 +1,7 @@
 <template>
   <div class="orders-page">
-    <!-- 页面标题与刷新操作 -->
-    <section class="page-header">
+    <!-- 页面标题与刷新操作（嵌入采购执行页签时隐藏） -->
+    <section v-if="!embedded" class="page-header">
       <div>
         <h1>采购订单与审计</h1>
         <p>
@@ -16,7 +16,7 @@
     </section>
 
     <!-- 采购订单区块 -->
-    <section class="section-block">
+    <section v-if="section !== 'ledger'" class="section-block">
       <h2 class="section-title">采购订单</h2>
 
       <!-- SKU 过滤 -->
@@ -34,6 +34,9 @@
           <el-form-item>
             <el-button type="primary" native-type="submit" :loading="orderLoading">查询</el-button>
             <el-button :disabled="orderLoading" @click="handleOrderReset">重置</el-button>
+            <el-button v-if="embedded" :loading="orderLoading" @click="refreshOrders">
+              刷新
+            </el-button>
           </el-form-item>
         </el-form>
       </el-card>
@@ -114,7 +117,7 @@
     </section>
 
     <!-- 动作账本与审计看板区块 -->
-    <section class="section-block">
+    <section v-if="section !== 'orders'" class="section-block">
       <h2 class="section-title">动作账本与审计看板</h2>
 
       <!-- 账本过滤 -->
@@ -210,6 +213,9 @@
           <el-form-item>
             <el-button type="primary" native-type="submit" :loading="ledgerLoading">查询</el-button>
             <el-button :disabled="ledgerLoading" @click="handleLedgerReset">重置</el-button>
+            <el-button v-if="embedded" :loading="ledgerLoading" @click="refreshLedger">
+              刷新
+            </el-button>
           </el-form-item>
         </el-form>
       </el-card>
@@ -436,6 +442,13 @@ import {
 
 const route = useRoute()
 const router = useRouter()
+
+defineProps({
+  /** 是否嵌入采购执行页签（隐藏页面头） */
+  embedded: { type: Boolean, default: false },
+  /** 显示区块：all 全部 / orders 仅订单与到货 / ledger 仅动作账本 */
+  section: { type: String, default: 'all' }
+})
 
 // 采购订单列表过滤与分页状态
 const orderFilters = reactive({ sku: '' })
@@ -781,7 +794,7 @@ function handleDrawerClosed() {
   if (route.query.poId !== undefined) {
     const nextQuery = { ...route.query }
     delete nextQuery.poId
-    router.replace({ path: '/orders', query: nextQuery })
+    router.replace({ path: route.path, query: nextQuery })
   }
 }
 

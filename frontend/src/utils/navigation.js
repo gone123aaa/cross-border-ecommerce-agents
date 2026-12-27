@@ -89,27 +89,21 @@ export const NAV_MODULES = Object.freeze(
         },
         {
           key: 'supply-chain-drafts',
-          title: '补货建议',
+          title: '采购计划',
           routeName: 'Drafts',
           path: '/drafts'
         },
         {
-          key: 'supply-chain-approvals',
-          title: '审批中心',
-          routeName: 'Approvals',
-          path: '/approvals'
+          key: 'supply-chain-purchase-execution',
+          title: '采购执行',
+          routeName: 'PurchaseExecution',
+          path: '/purchase-execution'
         },
         {
-          key: 'supply-chain-orders',
-          title: '采购订单与审计',
-          routeName: 'Orders',
-          path: '/orders'
-        },
-        {
-          key: 'supply-chain-runs',
-          title: '运行记录与检查点',
-          routeName: 'Runs',
-          path: '/runs'
+          key: 'supply-chain-loop',
+          title: '供应链闭环',
+          routeName: 'SupplyChainLoop',
+          path: '/supply-chain-loop'
         }
       ]
     },

@@ -10,7 +10,11 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from contexts.platform_control.domain.errors import PolicyUnavailableError
+from contexts.platform_control.domain.errors import (
+    PolicyUnavailableError,
+    PolicyVersionInUseError,
+    PolicyVersionNotFoundError,
+)
 from contexts.platform_control.domain.models import (
     AutonomyLevel,
     LedgerEntry,
@@ -19,13 +23,18 @@ from contexts.platform_control.domain.models import (
     PolicyThresholds,
     RiskLevel,
 )
+from shared.infrastructure.db.base import utcnow
 from shared.infrastructure.db.models.platform_control import (
     PlatformLedgerModel,
     PlatformPolicyModel,
 )
 from shared.infrastructure.db.models.supply_chain import (
     ActionLedgerModel,
+    ApprovalModel,
     PolicyVersionModel,
+    PurchaseOrderModel,
+    ReplenishmentScanItemModel,
+    RunModel,
 )
 
 
@@ -69,6 +78,7 @@ def _to_policy(row: PlatformPolicyModel) -> ModulePolicy:
         autonomy_level=AutonomyLevel(row.autonomy_level),
         is_active=bool(row.is_active),
         created_at=_as_utc(row.created_at),
+        created_by=str(row.created_by or ""),
     )
 
 
@@ -181,19 +191,9 @@ class SqlPlatformControlRepository:
         ).scalars().all()
         return [_to_policy(row) for row in rows]
 
-    def update_active_policy(
-        self,
-        *,
-        module_key: str,
-        thresholds: PolicyThresholds,
-        autonomy_level: AutonomyLevel,
-    ) -> ModulePolicy:
-        """原地修改平台当前生效策略，并同步更新供应链 policy_versions 生效策略。
-
-        只更新已存在的生效记录，不新增策略版本；任一表缺少生效记录时回滚并抛
-        PolicyUnavailableError，保证平台与供应链策略口径一致。
-        """
-        platform_row = self._session.execute(
+    def _platform_active_row(self, module_key: str) -> PlatformPolicyModel | None:
+        """返回平台侧指定模块的当前生效策略行。"""
+        return self._session.execute(
             select(PlatformPolicyModel)
             .where(
                 PlatformPolicyModel.module_key == module_key,
@@ -202,24 +202,129 @@ class SqlPlatformControlRepository:
             .order_by(PlatformPolicyModel.id.desc())
             .limit(1)
         ).scalar_one_or_none()
-        if platform_row is None:
-            raise PolicyUnavailableError(f"模块 {module_key} 没有生效策略版本")
-        supply_row = self._session.execute(
+
+    def _supply_active_row(self) -> PolicyVersionModel | None:
+        """返回供应链侧当前生效的策略版本行。"""
+        return self._session.execute(
             select(PolicyVersionModel)
             .where(PolicyVersionModel.is_active.is_(True))
             .order_by(PolicyVersionModel.id)
             .limit(1)
         ).scalar_one_or_none()
-        if supply_row is None:
+
+    def _next_version(self, module_key: str) -> str:
+        """按平台表与供应链表既有版本号的数字后缀估算下一个 vN 版本号。"""
+        versions: set[str] = set()
+        versions.update(
+            self._session.scalars(
+                select(PlatformPolicyModel.version).where(
+                    PlatformPolicyModel.module_key == module_key
+                )
+            ).all()
+        )
+        versions.update(self._session.scalars(select(PolicyVersionModel.version)).all())
+        max_number = 0
+        for item in versions:
+            text = str(item)
+            if text.startswith("v") and text[1:].isdigit():
+                max_number = max(max_number, int(text[1:]))
+        candidate = f"v{max_number + 1}"
+        while candidate in versions:
+            max_number += 1
+            candidate = f"v{max_number + 1}"
+        return candidate
+
+    def _policy_version_referenced(self, version: str) -> bool:
+        """检查指定策略版本是否被运行、扫描明细、审批、采购单或账本引用。"""
+        column_checks = (
+            select(ApprovalModel.id).where(ApprovalModel.policy_version == version).limit(1),
+            select(PurchaseOrderModel.id)
+            .where(PurchaseOrderModel.policy_version == version)
+            .limit(1),
+            select(ActionLedgerModel.id)
+            .where(ActionLedgerModel.policy_version == version)
+            .limit(1),
+            select(PlatformLedgerModel.id)
+            .where(PlatformLedgerModel.policy_version == version)
+            .limit(1),
+            select(ReplenishmentScanItemModel.id)
+            .where(ReplenishmentScanItemModel.policy_version == version)
+            .limit(1),
+        )
+        for statement in column_checks:
+            if self._session.scalar(statement) is not None:
+                return True
+        for decision_json in self._session.scalars(
+            select(RunModel.decision_json).where(RunModel.decision_json.is_not(None))
+        ):
+            data = _load_json(decision_json, {})
+            if isinstance(data, dict) and data.get("policy_version") == version:
+                return True
+        return False
+
+    def create_policy_version(
+        self,
+        *,
+        module_key: str,
+        thresholds: PolicyThresholds,
+        autonomy_level: AutonomyLevel,
+        created_by: str = "",
+    ) -> ModulePolicy:
+        """保存模块策略：参数与当前生效版本不同时新建下一版本，并同步供应链生效策略。
+
+        参数与当前生效版本完全一致时不新建版本，直接返回当前生效版本；平台或供应链
+        缺少生效记录时抛 PolicyUnavailableError，保证双表生效版本一致。
+        """
+        platform_active = self._platform_active_row(module_key)
+        if platform_active is None:
+            raise PolicyUnavailableError(f"模块 {module_key} 没有生效策略版本")
+        supply_active = self._supply_active_row()
+        if supply_active is None:
             raise PolicyUnavailableError("供应链模块没有生效策略版本，无法同步")
+        active_policy = _to_policy(platform_active)
+        if (
+            active_policy.thresholds == thresholds
+            and active_policy.autonomy_level is autonomy_level
+        ):
+            return active_policy
+
+        version = self._next_version(module_key)
+        now = utcnow()
         thresholds_payload = {
             "auto_limit": format(thresholds.auto_limit, "f"),
             "approval_limit": format(thresholds.approval_limit, "f"),
         }
         supply_payload = {**thresholds_payload, "autonomy_level": autonomy_level.value}
-        platform_row.thresholds_json = json.dumps(thresholds_payload)
-        platform_row.autonomy_level = autonomy_level.value
-        supply_row.thresholds_json = json.dumps(supply_payload)
+
+        # 旧版本保持历史，仅取消生效标记；平台与供应链同步。
+        for row in self._session.scalars(
+            select(PlatformPolicyModel).where(
+                PlatformPolicyModel.module_key == module_key,
+                PlatformPolicyModel.is_active.is_(True),
+            )
+        ):
+            row.is_active = False
+        for row in self._session.scalars(
+            select(PolicyVersionModel).where(PolicyVersionModel.is_active.is_(True))
+        ):
+            row.is_active = False
+        platform_row = PlatformPolicyModel(
+            module_key=module_key,
+            version=version,
+            thresholds_json=json.dumps(thresholds_payload),
+            autonomy_level=autonomy_level.value,
+            is_active=True,
+            created_at=now,
+            created_by=created_by,
+        )
+        supply_row = PolicyVersionModel(
+            version=version,
+            thresholds_json=json.dumps(supply_payload),
+            is_active=True,
+            created_at=now,
+            created_by=created_by,
+        )
+        self._session.add_all([platform_row, supply_row])
         try:
             self._session.commit()
         except Exception:
@@ -227,6 +332,41 @@ class SqlPlatformControlRepository:
             raise
         self._session.refresh(platform_row)
         return _to_policy(platform_row)
+
+    def list_policy_versions(self, module_key: str) -> list[ModulePolicy]:
+        """列出模块全部策略版本（新版本在前）。"""
+        rows = self._session.execute(
+            select(PlatformPolicyModel)
+            .where(PlatformPolicyModel.module_key == module_key)
+            .order_by(PlatformPolicyModel.id.desc())
+        ).scalars().all()
+        return [_to_policy(row) for row in rows]
+
+    def delete_policy_version(self, *, module_key: str, version: str) -> None:
+        """删除未生效且未被历史记录引用的策略版本（平台与供应链同步删除）。"""
+        platform_row = self._session.execute(
+            select(PlatformPolicyModel).where(
+                PlatformPolicyModel.module_key == module_key,
+                PlatformPolicyModel.version == version,
+            )
+        ).scalar_one_or_none()
+        supply_row = self._session.execute(
+            select(PolicyVersionModel).where(PolicyVersionModel.version == version)
+        ).scalar_one_or_none()
+        if platform_row is None:
+            raise PolicyVersionNotFoundError(f"策略版本不存在：{version}")
+        if bool(platform_row.is_active) or (supply_row is not None and bool(supply_row.is_active)):
+            raise PolicyVersionInUseError(f"当前生效策略版本不可删除：{version}")
+        if self._policy_version_referenced(version):
+            raise PolicyVersionInUseError(f"策略版本已被历史记录引用，无法删除：{version}")
+        self._session.delete(platform_row)
+        if supply_row is not None:
+            self._session.delete(supply_row)
+        try:
+            self._session.commit()
+        except Exception:
+            self._session.rollback()
+            raise
 
     def append_ledger(self, entry: LedgerEntry) -> LedgerEntry:
         """追加一条平台账本记录并提交，返回带记录编号与时间的条目。"""

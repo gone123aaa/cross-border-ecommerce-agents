@@ -370,3 +370,53 @@ test('buildPolicyForm 与 validatePolicyForm 校验并生成策略修改载荷',
   assert.ok(missing.errors.approvalLimit)
   assert.ok(missing.errors.autonomyLevel)
 })
+
+test('buildPolicyVersionRows 展示策略版本记录与操作可见性', async () => {
+  const { buildPolicyVersionRows } = await import('../src/utils/platformConsole.js')
+  const rows = buildPolicyVersionRows({
+    activeVersion: 'v2',
+    items: [
+      {
+        version: 'v2',
+        autoLimit: '5000',
+        approvalLimit: '100000',
+        autonomyLevel: 'semi_auto',
+        isActive: true,
+        createdAt: '2026-12-27T01:02:03Z',
+        createdBy: 'planner'
+      },
+      {
+        version: 'v1',
+        autoLimit: '10000',
+        approvalLimit: '500000',
+        autonomyLevel: 'auto',
+        isActive: false,
+        createdAt: '2026-12-23T12:33:02Z',
+        createdBy: 'system'
+      },
+      null
+    ]
+  })
+  assert.equal(rows.length, 2)
+  assert.deepEqual(rows[0], {
+    version: 'v2',
+    autoLimit: '5,000',
+    approvalLimit: '100,000',
+    autonomyLevel: 'semi_auto',
+    autonomyLabel: '半自动',
+    isActive: true,
+    statusLabel: '生效中',
+    statusTagType: 'success',
+    createdAt: '2026-12-27 09:02:03',
+    createdBy: 'planner',
+    canActivate: false,
+    canDelete: false
+  })
+  assert.equal(rows[1].statusLabel, '历史版本')
+  assert.equal(rows[1].statusTagType, 'info')
+  assert.equal(rows[1].canActivate, true)
+  assert.equal(rows[1].canDelete, true)
+  assert.equal(rows[1].autonomyLabel, '全自动')
+  assert.deepEqual(buildPolicyVersionRows(null), [])
+  assert.deepEqual(buildPolicyVersionRows({ items: 'bad' }), [])
+})

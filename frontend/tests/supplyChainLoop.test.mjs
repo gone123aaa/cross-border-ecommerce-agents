@@ -1,0 +1,246 @@
+// 供应链闭环页纯函数测试：运行表单选项、四步时间线与下一步动作。
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  LOOP_STEP_STATUS_LABELS,
+  LOOP_STEP_STATUS_TAG_TYPES,
+  buildLoopFormOptions,
+  buildLoopNextActions,
+  buildLoopTimeline
+} from '../src/utils/supplyChainLoop.js'
+
+test('闭环步骤状态标签冻结且覆盖全部状态', () => {
+  for (const [status, label] of Object.entries(LOOP_STEP_STATUS_LABELS)) {
+    assert.ok(label.length > 0)
+    assert.ok(LOOP_STEP_STATUS_TAG_TYPES[status])
+  }
+  assert.equal(LOOP_STEP_STATUS_LABELS.done, '已完成')
+  assert.equal(LOOP_STEP_STATUS_LABELS.waiting, '待审批')
+})
+
+test('buildLoopFormOptions 从推荐接口构建 SKU 选项并带入扫描观察日', () => {
+  const form = buildLoopFormOptions({
+    scan: { scanId: ' scan-1 ', asOf: '2026-11-19' },
+    items: [
+      { sku: 'SKU-A', status: 'suggested', suggestedQty: 12 },
+      { sku: 'SKU-B', status: 'no_replenishment', suggestedQty: 0 },
+      { sku: 'SKU-C', status: 'stopped', stopReason: 'no_compliant_supplier' },
+      null
+    ]
+  })
+  assert.equal(form.scanId, 'scan-1')
+  assert.equal(form.asOf, '2026-11-19')
+  assert.equal(form.asOfLabel, '2026-11-19')
+  assert.equal(form.available, true)
+  assert.deepEqual(
+    form.options.map((item) => [item.value, item.statusLabel]),
+    [
+      ['SKU-A', '已生成建议'],
+      ['SKU-B', '无需补货'],
+      ['SKU-C', '已停止']
+    ]
+  )
+
+  assert.deepEqual(buildLoopFormOptions(null), {
+    scanId: '',
+    asOf: '',
+    asOfLabel: '—',
+    options: [],
+    available: false
+  })
+  const noScan = buildLoopFormOptions({ scan: null, items: [{ sku: 'SKU-A' }] })
+  assert.equal(noScan.available, false)
+  assert.equal(noScan.options.length, 1)
+  const invalidAsOf = buildLoopFormOptions({
+    scan: { scanId: 'scan-2', asOf: '—' },
+    items: [{ sku: 'SKU-A' }]
+  })
+  assert.equal(invalidAsOf.asOf, '')
+  assert.equal(invalidAsOf.asOfLabel, '—')
+})
+
+test('buildLoopTimeline 建议补货自动执行完成：四步全部完成', () => {
+  const timeline = buildLoopTimeline({
+    status: 'completed',
+    approvalRoute: 'auto',
+    decision: { suggestedQty: 30 },
+    supplier: { recommended: 'SUP-A' },
+    checkpoint: {
+      step: 'completed',
+      payload: {
+        po_id: 'po-1',
+        po_no: 'PO-2026-0001',
+        eta: '2026-04-18',
+        arrival_status: 'scheduled'
+      }
+    }
+  })
+  assert.equal(timeline.hasDetail, true)
+  assert.deepEqual(
+    timeline.steps.map((step) => [step.key, step.status, step.detail]),
+    [
+      ['decision', 'done', '建议补货 30 件'],
+      ['plan', 'done', '推荐供应商 SUP-A'],
+      ['execute', 'done', '采购单 PO-2026-0001'],
+      ['arrival', 'done', '预计到货 2026-04-18（在途）']
+    ]
+  )
+  assert.equal(timeline.steps[0].statusLabel, '已完成')
+})
+
+test('buildLoopTimeline 待审批与无需补货/停止分支', () => {
+  const pending = buildLoopTimeline({
+    status: 'pending_approval',
+    approvalRoute: 'approval',
+    decision: { suggestedQty: 16 },
+    supplier: { recommended: 'SUP-B' },
+    checkpoint: {
+      step: 'pending_approval',
+      payload: { po_id: 'po-2', approval_id: 'apr-1' }
+    }
+  })
+  assert.deepEqual(
+    pending.steps.map((step) => [step.key, step.status, step.detail]),
+    [
+      ['decision', 'done', '建议补货 16 件'],
+      ['plan', 'done', '推荐供应商 SUP-B'],
+      ['execute', 'waiting', '待审批（人工审批）'],
+      ['arrival', 'pending', '待采购执行完成后生成']
+    ]
+  )
+
+  const noNeed = buildLoopTimeline({
+    status: 'completed',
+    decision: { suggestedQty: 0 },
+    checkpoint: { step: 'completed', payload: { suggested_qty: 0 } }
+  })
+  assert.deepEqual(
+    noNeed.steps.map((step) => [step.status, step.detail]),
+    [
+      ['done', '无需补货（建议补货量 0）'],
+      ['skipped', '无需创建采购计划'],
+      ['skipped', '无需采购执行'],
+      ['skipped', '无需采购执行']
+    ]
+  )
+
+  const noSales = buildLoopTimeline({
+    status: 'stopped',
+    stopReason: 'missing_sales',
+    decision: null,
+    supplier: null,
+    checkpoint: { step: 'stopped', payload: { stop_reason: 'missing_sales' } }
+  })
+  assert.deepEqual(
+    noSales.steps.map((step) => [step.status, step.detail]),
+    [
+      ['stopped', '缺少销量数据'],
+      ['skipped', '等待补货决策'],
+      ['skipped', '无需采购执行'],
+      ['skipped', '无需采购执行']
+    ]
+  )
+
+  const noSupplier = buildLoopTimeline({
+    status: 'stopped',
+    stopReason: 'no_compliant_supplier',
+    decision: { suggestedQty: 72 },
+    supplier: null,
+    checkpoint: { step: 'stopped', payload: { stop_reason: 'no_compliant_supplier' } }
+  })
+  assert.deepEqual(
+    noSupplier.steps.map((step) => [step.status, step.detail]),
+    [
+      ['done', '建议补货 72 件'],
+      ['stopped', '采购计划未生成（无合规供应商）'],
+      ['stopped', '采购执行已停止'],
+      ['skipped', '尚未进入采购执行']
+    ]
+  )
+
+  const rejected = buildLoopTimeline({
+    status: 'stopped',
+    decision: { suggestedQty: 10 },
+    supplier: { recommended: 'SUP-B' },
+    checkpoint: { step: 'rejected', payload: { approval_id: 'apr-1' } }
+  })
+  assert.deepEqual(
+    rejected.steps.map((step) => [step.status, step.detail]),
+    [
+      ['done', '建议补货 10 件'],
+      ['done', '推荐供应商 SUP-B'],
+      ['stopped', '审批驳回，运行终止'],
+      ['skipped', '尚未进入采购执行']
+    ]
+  )
+
+  const failed = buildLoopTimeline({
+    status: 'failed',
+    stopReason: null,
+    decision: null,
+    supplier: null,
+    checkpoint: { step: 'failed', payload: { message: 'ERP 异常' } }
+  })
+  assert.equal(failed.steps[0].status, 'failed')
+
+  assert.deepEqual(buildLoopTimeline(null), { hasDetail: false, steps: [] })
+  assert.deepEqual(buildLoopTimeline('bad'), { hasDetail: false, steps: [] })
+})
+
+test('buildLoopTimeline 待执行中间态', () => {
+  const running = buildLoopTimeline({
+    status: 'running',
+    decision: { suggestedQty: 8 },
+    supplier: { recommended: 'SUP-B' },
+    checkpoint: { step: 'decision_completed', payload: {} }
+  })
+  assert.deepEqual(
+    running.steps.map((step) => step.status),
+    ['done', 'done', 'in_progress', 'pending']
+  )
+  const pending = buildLoopTimeline({ status: 'pending' })
+  assert.deepEqual(
+    pending.steps.map((step) => step.status),
+    ['pending', 'skipped', 'skipped', 'skipped']
+  )
+})
+
+test('buildLoopNextActions 按角色与状态生成下一步', () => {
+  const pendingDetail = {
+    status: 'pending_approval',
+    decision: { suggestedQty: 10 },
+    checkpoint: { step: 'pending_approval', payload: { po_id: 'po-1' } }
+  }
+  assert.deepEqual(
+    buildLoopNextActions(pendingDetail, 'planner').map((item) => item.key),
+    ['resume', 'approvals']
+  )
+  assert.deepEqual(
+    buildLoopNextActions(pendingDetail, 'buyer').map((item) => item.key),
+    ['approvals']
+  )
+  assert.deepEqual(buildLoopNextActions(pendingDetail, 'viewer'), [
+    { key: 'approvals', label: '去审批中心', type: 'warning' }
+  ])
+  assert.deepEqual(buildLoopNextActions(pendingDetail, 'finance'), [])
+
+  const completedDetail = {
+    status: 'completed',
+    decision: { suggestedQty: 10 },
+    checkpoint: { step: 'completed', payload: { po_id: 'po-9' } }
+  }
+  assert.deepEqual(buildLoopNextActions(completedDetail, 'planner'), [
+    { key: 'orders', label: '查看采购订单与到货', type: 'success', poId: 'po-9' }
+  ])
+  assert.deepEqual(buildLoopNextActions(completedDetail, 'viewer'), [
+    { key: 'orders', label: '查看采购订单与到货', type: 'success', poId: 'po-9' }
+  ])
+  const noNeedDetail = {
+    status: 'completed',
+    decision: { suggestedQty: 0 },
+    checkpoint: { step: 'completed', payload: { suggested_qty: 0 } }
+  }
+  assert.deepEqual(buildLoopNextActions(noNeedDetail, 'planner'), [])
+  assert.deepEqual(buildLoopNextActions(null, 'planner'), [])
+  assert.deepEqual(buildLoopNextActions([], 'planner'), [])
+})

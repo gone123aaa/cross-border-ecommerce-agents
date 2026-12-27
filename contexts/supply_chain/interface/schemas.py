@@ -68,6 +68,15 @@ class ReplenishmentScanCreateRequest(BaseModel):
     skus: list[str] | None = None
 
 
+class ReplenishmentScanRunRequest(BaseModel):
+    """POST /replenishment-scans/{scanId}/runs 请求体（camelCase 别名，拒绝未知字段）。"""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    sku: str = Field(min_length=1)
+    idempotency_key: str = Field(alias="idempotencyKey", min_length=1)
+
+
 class ReplenishmentScanScheduleUpdateRequest(BaseModel):
     """PUT /replenishment-scan-schedule 请求体（camelCase 别名，拒绝未知字段）。"""
 
@@ -329,43 +338,16 @@ def serialize_replenishment_scan(scan: ReplenishmentScan) -> dict[str, Any]:
     }
 
 
-def serialize_replenishment_suggestion_item(item: ReplenishmentScanItem) -> dict[str, Any]:
-    """把扫描明细中的成功补货建议转为 camelCase 字典（数值取自决策快照）。"""
-    decision = serialize_decision_json(item.decision_json) or {}
-    return {
-        "sku": item.sku,
-        "suggestedQty": item.suggested_qty,
-        "dailyAvg": decision.get("dailyAvg"),
-        "netGap": decision.get("netGap"),
-        "cargoValue": decision.get("cargoValue"),
-        "currency": decision.get("currency"),
-        "riskLevel": (
-            item.risk_level.value
-            if item.risk_level is not None
-            else decision.get("riskLevel")
-        ),
-        "approvalRoute": (
-            item.approval_route.value
-            if item.approval_route is not None
-            else decision.get("approvalRoute")
-        ),
-        "recommendedSupplier": item.recommended_supplier,
-        "urgency": item.urgency,
-        "statusText": item.status_text,
-        "suggestedPurchaseDate": _iso(item.suggested_purchase_date),
-    }
-
-
 def serialize_replenishment_candidates(
     scan: ReplenishmentCandidateScan,
 ) -> dict[str, Any]:
-    """把待补货 SKU 推荐结果转为 camelCase 响应字典（含最近成功批次摘要）。"""
+    """把待补货 SKU 推荐结果转为 camelCase 响应字典（含批次摘要、分页与决策明细）。"""
     return {
         "scan": serialize_replenishment_scan(scan.scan) if scan.scan is not None else None,
-        "limit": scan.limit,
-        "items": [
-            serialize_replenishment_suggestion_item(item) for item in scan.items
-        ],
+        "total": scan.total,
+        "page": scan.page,
+        "pageSize": scan.page_size,
+        "items": [serialize_replenishment_scan_item(item) for item in scan.items],
     }
 
 

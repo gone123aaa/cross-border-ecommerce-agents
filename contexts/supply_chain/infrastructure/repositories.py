@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -53,6 +53,7 @@ from contexts.supply_chain.domain.models import (
 )
 from contexts.supply_chain.domain.rules import check_permission
 from shared.infrastructure.db.base import utcnow
+from shared.infrastructure.db.models.platform_control import PlatformPolicyModel
 from shared.infrastructure.db.models.supply_chain import (
     ActionLedgerModel,
     ApprovalModel,
@@ -699,7 +700,7 @@ class SqlPolicyVersionRepository:
         return _policy_to_domain(row)
 
     def _switch_active(self, version: str, *, role: Role) -> PolicyVersion:
-        """权限校验后切换当前生效版本（仅保留一个 is_active）。"""
+        """权限校验后切换当前生效版本（仅保留一个 is_active），并同步平台生效标记。"""
         check_permission(role, Permission.ROLLBACK_POLICY)
         row = self._row_by_version(version)
         if row is None:
@@ -710,6 +711,22 @@ class SqlPolicyVersionRepository:
         for other in active_rows:
             other.is_active = False
         row.is_active = True
+        # 平台控制面存在同名版本时同步生效标记，保证双表口径一致。
+        target_platform = self._session.scalar(
+            select(PlatformPolicyModel).where(
+                PlatformPolicyModel.module_key == "supply_chain",
+                PlatformPolicyModel.version == version,
+            )
+        )
+        if target_platform is not None:
+            platform_rows = self._session.scalars(
+                select(PlatformPolicyModel).where(
+                    PlatformPolicyModel.module_key == "supply_chain"
+                )
+            ).all()
+            for other in platform_rows:
+                other.is_active = False
+            target_platform.is_active = True
         _commit(self._session)
         self._session.refresh(row)
         return _policy_to_domain(row)
@@ -737,6 +754,17 @@ class SqlPolicyVersionRepository:
             autonomy_level=level,
         )
         row.thresholds_json = _policy_config_json(updated)
+        platform_active = self._session.scalar(
+            select(PlatformPolicyModel)
+            .where(
+                PlatformPolicyModel.module_key == "supply_chain",
+                PlatformPolicyModel.is_active.is_(True),
+            )
+            .order_by(PlatformPolicyModel.id.desc())
+            .limit(1)
+        )
+        if platform_active is not None:
+            platform_active.autonomy_level = level.value
         _commit(self._session)
         self._session.refresh(row)
         return _policy_to_domain(row)
@@ -899,20 +927,35 @@ class SqlReplenishmentScanRepository:
             )
         _commit(self._session)
 
+    def get_item(self, scan_id: str, sku: str) -> ReplenishmentScanItem | None:
+        """按批次与 SKU 查询单条明细，不存在返回 None。"""
+        row = self._session.scalar(
+            select(ReplenishmentScanItemModel).where(
+                ReplenishmentScanItemModel.scan_id == scan_id,
+                ReplenishmentScanItemModel.sku == sku,
+            )
+        )
+        return _scan_item_to_domain(row) if row is not None else None
+
     def list_items(
         self,
         scan_id: str,
         *,
         status: ReplenishmentItemStatus | None = None,
+        has_decision: bool = False,
         limit: int | None = None,
         offset: int = 0,
     ) -> list[ReplenishmentScanItem]:
-        """按批次列出明细（按写入顺序），可按状态过滤并分页。"""
+        """按批次列出明细（按写入顺序），可按状态/是否有决策结果过滤并分页。"""
         statement = select(ReplenishmentScanItemModel).where(
             ReplenishmentScanItemModel.scan_id == scan_id
         )
         if status is not None:
             statement = statement.where(ReplenishmentScanItemModel.status == status.value)
+        if has_decision:
+            statement = statement.where(
+                ReplenishmentScanItemModel.decision_json.is_not(None)
+            )
         statement = statement.order_by(ReplenishmentScanItemModel.id)
         if offset and offset > 0:
             statement = statement.offset(offset)
@@ -948,8 +991,9 @@ class SqlReplenishmentScanRepository:
         scan_id: str,
         *,
         status: ReplenishmentItemStatus | None = None,
+        has_decision: bool = False,
     ) -> int:
-        """统计批次明细数量，可按状态过滤。"""
+        """统计批次明细数量，可按状态/是否有决策结果过滤。"""
         statement = (
             select(func.count())
             .select_from(ReplenishmentScanItemModel)
@@ -957,8 +1001,26 @@ class SqlReplenishmentScanRepository:
         )
         if status is not None:
             statement = statement.where(ReplenishmentScanItemModel.status == status.value)
+        if has_decision:
+            statement = statement.where(
+                ReplenishmentScanItemModel.decision_json.is_not(None)
+            )
         total = self._session.scalar(statement)
         return int(total or 0)
+
+    def delete_scan(self, scan_id: str) -> bool:
+        """删除批次及其全部明细；批次不存在返回 False。"""
+        row = self._session.get(ReplenishmentScanModel, scan_id)
+        if row is None:
+            return False
+        self._session.execute(
+            delete(ReplenishmentScanItemModel).where(
+                ReplenishmentScanItemModel.scan_id == scan_id
+            )
+        )
+        self._session.delete(row)
+        _commit(self._session)
+        return True
 
     def mark_running_scans_failed(self, message: str) -> int:
         """把遗留运行中批次标记为失败并记录原因，返回受影响批次数。"""

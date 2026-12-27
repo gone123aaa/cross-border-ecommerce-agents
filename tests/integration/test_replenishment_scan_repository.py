@@ -386,3 +386,93 @@ def test_schedule_repository_reads_seeded_default_and_updates(
     assert reloaded.daily_time == "09:30"
     assert reloaded.as_of == date(2026, 11, 19)
     assert reloaded.updated_by == "planner"
+
+
+def test_delete_scan_cascades_items_and_get_item_and_decision_filter(
+    make_session: Callable[[], Session],
+) -> None:
+    """删除批次级联明细；按 SKU 取明细；按是否有决策结果过滤并正确计数。"""
+    repo = SqlReplenishmentScanRepository(make_session())
+    repo.save_scan(_make_scan("scan-1", suggested_count=1))
+    repo.save_scan(_make_scan("scan-2"))
+    repo.save_items(
+        [
+            ReplenishmentScanItem(
+                scan_id="scan-1",
+                sku="SKU-1",
+                as_of=date(2026, 1, 31),
+                status=ReplenishmentItemStatus.SUGGESTED,
+                decision_json='{"sku": "SKU-1", "suggested_qty": 72}',
+                suggested_qty=72,
+            ),
+            ReplenishmentScanItem(
+                scan_id="scan-1",
+                sku="SKU-2",
+                as_of=date(2026, 1, 31),
+                status=ReplenishmentItemStatus.STOPPED,
+                stop_reason=StopReason.MISSING_SALES,
+            ),
+            ReplenishmentScanItem(
+                scan_id="scan-1",
+                sku="SKU-3",
+                as_of=date(2026, 1, 31),
+                status=ReplenishmentItemStatus.STOPPED,
+                stop_reason=StopReason.NO_COMPLIANT_SUPPLIER,
+                decision_json='{"sku": "SKU-3", "suggested_qty": 24}',
+                suggested_qty=24,
+            ),
+            ReplenishmentScanItem(
+                scan_id="scan-1",
+                sku="SKU-4",
+                as_of=date(2026, 1, 31),
+                status=ReplenishmentItemStatus.FAILED,
+                error_message="ERP 读取失败",
+            ),
+            ReplenishmentScanItem(
+                scan_id="scan-2",
+                sku="SKU-9",
+                as_of=date(2026, 1, 31),
+                status=ReplenishmentItemStatus.SUGGESTED,
+                decision_json='{"sku": "SKU-9", "suggested_qty": 12}',
+            ),
+        ]
+    )
+
+    fetched = repo.get_item("scan-1", "SKU-1")
+    assert fetched is not None and fetched.sku == "SKU-1"
+    assert repo.get_item("scan-1", "SKU-MISSING") is None
+    assert repo.get_item("scan-missing", "SKU-1") is None
+
+    assert [item.sku for item in repo.list_items("scan-1", has_decision=True)] == [
+        "SKU-1",
+        "SKU-3",
+    ]
+    assert repo.count_items("scan-1", has_decision=True) == 2
+    assert [
+        item.sku
+        for item in repo.list_items(
+            "scan-1",
+            status=ReplenishmentItemStatus.STOPPED,
+            has_decision=True,
+        )
+    ] == ["SKU-3"]
+    assert repo.count_items(
+        "scan-1", status=ReplenishmentItemStatus.STOPPED, has_decision=True
+    ) == 1
+    assert repo.count_items(
+        "scan-1", status=ReplenishmentItemStatus.FAILED, has_decision=True
+    ) == 0
+    assert [
+        item.sku
+        for item in repo.list_items("scan-1", has_decision=True, limit=1, offset=1)
+    ] == ["SKU-3"]
+
+    assert repo.delete_scan("scan-1") is True
+    assert repo.get_scan("scan-1") is None
+    assert repo.list_items("scan-1") == []
+    assert repo.count_items("scan-1") == 0
+    assert repo.count_items("scan-1", has_decision=True) == 0
+    assert repo.get_scan("scan-2") is not None
+    assert [item.sku for item in repo.list_items("scan-2")] == ["SKU-9"]
+    assert repo.delete_scan("scan-1") is False
+    assert repo.delete_scan("scan-missing") is False

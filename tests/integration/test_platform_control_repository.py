@@ -12,7 +12,11 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from contexts.platform_control.domain.errors import PolicyUnavailableError
+from contexts.platform_control.domain.errors import (
+    PolicyUnavailableError,
+    PolicyVersionInUseError,
+    PolicyVersionNotFoundError,
+)
 from contexts.platform_control.domain.models import (
     AutonomyLevel,
     LedgerEntry,
@@ -105,43 +109,241 @@ def test_repository_reads_policies_and_registry_is_consistent(session_factory):
         assert [p.module_key for p in repo.list_policies()] == ["supply_chain"]
 
 
-def test_repository_update_active_policy_in_place_and_syncs_supply_chain(session_factory):
+def test_repository_create_policy_version_increments_and_syncs_both_tables(session_factory):
     from shared.infrastructure.db.models.supply_chain import PolicyVersionModel
 
     with session_factory() as session:
         repo = SqlPlatformControlRepository(session)
-        updated = repo.update_active_policy(
+        created = repo.create_policy_version(
             module_key="supply_chain",
             thresholds=PolicyThresholds(Decimal("20000"), Decimal("800000")),
             autonomy_level=AutonomyLevel.SEMI_AUTO,
+            created_by="planner",
         )
-        assert updated.version == "v1"
-        assert updated.thresholds == PolicyThresholds(Decimal("20000"), Decimal("800000"))
-        assert updated.autonomy_level is AutonomyLevel.SEMI_AUTO
-        # 原地修改：策略版本表仍只有一行
-        platform_rows = session.execute(select(PlatformPolicyModel)).scalars().all()
-        assert len(platform_rows) == 1
-        assert platform_rows[0].version == "v1"
-        assert json.loads(platform_rows[0].thresholds_json) == {
-            "auto_limit": "20000",
-            "approval_limit": "800000",
-        }
-        # 同步写入供应链 policy_versions 当前生效策略
-        supply_rows = session.execute(
-            select(PolicyVersionModel).where(PolicyVersionModel.is_active.is_(True))
+        assert created.version == "v2"
+        assert created.created_by == "planner"
+        assert created.created_at is not None
+        assert created.is_active is True
+        assert created.thresholds == PolicyThresholds(Decimal("20000"), Decimal("800000"))
+        assert created.autonomy_level is AutonomyLevel.SEMI_AUTO
+
+        platform_rows = session.execute(
+            select(PlatformPolicyModel).order_by(PlatformPolicyModel.id)
         ).scalars().all()
-        assert len(supply_rows) == 1
-        assert json.loads(supply_rows[0].thresholds_json) == {
+        assert [(row.version, bool(row.is_active), row.created_by) for row in platform_rows] == [
+            ("v1", False, "system"),
+            ("v2", True, "planner"),
+        ]
+        supply_rows = session.execute(
+            select(PolicyVersionModel).order_by(PolicyVersionModel.id)
+        ).scalars().all()
+        assert [(row.version, bool(row.is_active), row.created_by) for row in supply_rows] == [
+            ("v1", False, "system"),
+            ("v2", True, "planner"),
+        ]
+        assert json.loads(supply_rows[1].thresholds_json) == {
             "auto_limit": "20000",
             "approval_limit": "800000",
             "autonomy_level": "semi_auto",
         }
+
+        # 参数与当前生效版本一致：不新建版本，直接返回当前生效版本。
+        same = repo.create_policy_version(
+            module_key="supply_chain",
+            thresholds=PolicyThresholds(Decimal("20000"), Decimal("800000")),
+            autonomy_level=AutonomyLevel.SEMI_AUTO,
+            created_by="planner",
+        )
+        assert same.version == "v2"
+        assert len(session.execute(select(PlatformPolicyModel)).scalars().all()) == 2
+        assert len(session.execute(select(PolicyVersionModel)).scalars().all()) == 2
+
+        # 再次修改生成 v3，旧版本保持非生效。
+        third = repo.create_policy_version(
+            module_key="supply_chain",
+            thresholds=PolicyThresholds(Decimal("30000"), Decimal("900000")),
+            autonomy_level=AutonomyLevel.AUTO,
+            created_by="planner",
+        )
+        assert third.version == "v3"
+        listed = repo.list_policy_versions("supply_chain")
+        assert [item.version for item in listed] == ["v3", "v2", "v1"]
+        assert [item.is_active for item in listed] == [True, False, False]
+        assert [item.created_by for item in listed] == ["planner", "planner", "system"]
+        assert repo.get_active_policy("supply_chain").version == "v3"
+        assert repo.get_active_policy("supply_chain").thresholds == PolicyThresholds(
+            Decimal("30000"), Decimal("900000")
+        )
         with pytest.raises(PolicyUnavailableError):
-            repo.update_active_policy(
+            repo.create_policy_version(
                 module_key="unknown",
                 thresholds=PolicyThresholds(),
                 autonomy_level=AutonomyLevel.AUTO,
+                created_by="planner",
             )
+
+
+def test_repository_delete_policy_version_guards_active_and_references(session_factory):
+    from shared.infrastructure.db.models.supply_chain import ApprovalModel, PolicyVersionModel
+
+    with session_factory() as session:
+        repo = SqlPlatformControlRepository(session)
+        repo.create_policy_version(
+            module_key="supply_chain",
+            thresholds=PolicyThresholds(Decimal("20000"), Decimal("800000")),
+            autonomy_level=AutonomyLevel.SEMI_AUTO,
+            created_by="planner",
+        )
+        repo.create_policy_version(
+            module_key="supply_chain",
+            thresholds=PolicyThresholds(Decimal("30000"), Decimal("900000")),
+            autonomy_level=AutonomyLevel.AUTO,
+            created_by="planner",
+        )
+        assert [item.version for item in repo.list_policy_versions("supply_chain")] == [
+            "v3",
+            "v2",
+            "v1",
+        ]
+
+        with pytest.raises(PolicyVersionInUseError, match="生效"):
+            repo.delete_policy_version(module_key="supply_chain", version="v3")
+        with pytest.raises(PolicyVersionNotFoundError):
+            repo.delete_policy_version(module_key="supply_chain", version="v9")
+
+        # 被审批单引用时禁止删除。
+        session.add(
+            ApprovalModel(
+                id="apr-ref",
+                po_id=None,
+                route="approval",
+                policy_version="v2",
+                status="pending",
+            )
+        )
+        session.commit()
+        with pytest.raises(PolicyVersionInUseError, match="引用"):
+            repo.delete_policy_version(module_key="supply_chain", version="v2")
+        session.query(ApprovalModel).filter_by(id="apr-ref").delete()
+        session.commit()
+
+        repo.delete_policy_version(module_key="supply_chain", version="v2")
+        assert [item.version for item in repo.list_policy_versions("supply_chain")] == [
+            "v3",
+            "v1",
+        ]
+        supply_versions = [
+            row.version for row in session.execute(select(PolicyVersionModel)).scalars().all()
+        ]
+        assert supply_versions == ["v1", "v3"]
+        with pytest.raises(PolicyVersionNotFoundError):
+            repo.delete_policy_version(module_key="supply_chain", version="v2")
+
+
+@pytest.mark.parametrize(
+    "reference_kind",
+    ["purchase_order", "action_ledger", "platform_ledger", "scan_item", "run"],
+)
+def test_repository_delete_policy_version_blocks_all_reference_sources(
+    session_factory, reference_kind: str
+) -> None:
+    from shared.infrastructure.db.models.platform_control import PlatformLedgerModel
+    from shared.infrastructure.db.models.supply_chain import (
+        ActionLedgerModel,
+        PurchaseOrderModel,
+        ReplenishmentScanItemModel,
+        ReplenishmentScanModel,
+        RunModel,
+    )
+
+    with session_factory() as session:
+        repo = SqlPlatformControlRepository(session)
+        repo.create_policy_version(
+            module_key="supply_chain",
+            thresholds=PolicyThresholds(Decimal("20000"), Decimal("800000")),
+            autonomy_level=AutonomyLevel.SEMI_AUTO,
+            created_by="planner",
+        )
+        repo.create_policy_version(
+            module_key="supply_chain",
+            thresholds=PolicyThresholds(Decimal("30000"), Decimal("900000")),
+            autonomy_level=AutonomyLevel.AUTO,
+            created_by="planner",
+        )
+        if reference_kind == "purchase_order":
+            session.add(
+                PurchaseOrderModel(
+                    id="po-ref",
+                    sku="SKU-1",
+                    supplier_id="SUP-B",
+                    quantity=1,
+                    unit_cost=Decimal("10"),
+                    cargo_value=Decimal("10"),
+                    approval_route="auto",
+                    status="confirmed",
+                    idempotency_key="k-po-ref",
+                    policy_version="v2",
+                    order_date=date(2026, 1, 1),
+                )
+            )
+        elif reference_kind == "action_ledger":
+            session.add(
+                ActionLedgerModel(
+                    action_type="read",
+                    object_type="run",
+                    object_id="run-ref",
+                    result="success",
+                    policy_version="v2",
+                )
+            )
+        elif reference_kind == "platform_ledger":
+            session.add(
+                PlatformLedgerModel(
+                    module_key="supply_chain",
+                    action_key="read",
+                    amount="0",
+                    agent="agent",
+                    risk_level="low",
+                    decision="auto",
+                    autonomy_level="auto",
+                    policy_autonomy_level="auto",
+                    policy_version="v2",
+                )
+            )
+        elif reference_kind == "scan_item":
+            session.add(
+                ReplenishmentScanModel(
+                    id="scan-ref",
+                    as_of=date(2026, 1, 1),
+                    status="completed",
+                    trigger="script",
+                    triggered_by="script",
+                )
+            )
+            session.flush()
+            session.add(
+                ReplenishmentScanItemModel(
+                    scan_id="scan-ref",
+                    sku="SKU-1",
+                    as_of=date(2026, 1, 1),
+                    status="no_replenishment",
+                    policy_version="v2",
+                )
+            )
+        else:
+            session.add(
+                RunModel(
+                    id="run-ref",
+                    sku="SKU-1",
+                    as_of=date(2026, 1, 1),
+                    idempotency_key="k-run-ref",
+                    status="completed",
+                    decision_json=json.dumps({"policy_version": "v2"}),
+                )
+            )
+        session.commit()
+        with pytest.raises(PolicyVersionInUseError, match="引用"):
+            repo.delete_policy_version(module_key="supply_chain", version="v2")
 
 
 def test_repository_appends_and_filters_platform_ledger(session_factory):

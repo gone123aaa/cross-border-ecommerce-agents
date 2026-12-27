@@ -184,7 +184,13 @@ class TestReplenishmentCandidates:
         api.master.errors["load_scan_context"] = RuntimeError("should not be called")
         resp = api.client.get(f"{BASE}/replenishment-candidates", headers=leader)
         assert resp.status_code == 200, resp.text
-        assert resp.json()["data"] == {"scan": None, "limit": 10, "items": []}
+        assert resp.json()["data"] == {
+            "scan": None,
+            "total": 0,
+            "page": 1,
+            "pageSize": 50,
+            "items": [],
+        }
         assert api.master.scan_context_calls == 0
 
     def test_manual_scan_runs_in_background_and_candidates_read_db(
@@ -224,7 +230,6 @@ class TestReplenishmentCandidates:
         api.master.errors["daily_avg"] = DataSourceError("erp down")
         candidates = api.client.get(
             f"{BASE}/replenishment-candidates",
-            params={"limit": 10},
             headers=leader,
         )
         assert candidates.status_code == 200, candidates.text
@@ -232,10 +237,15 @@ class TestReplenishmentCandidates:
         assert data["scan"]["scanId"] == created["scanId"]
         assert data["scan"]["status"] == "completed"
         assert data["scan"]["suggestedCount"] == 1
-        assert data["limit"] == 10
+        assert data["total"] == 1
+        assert data["page"] == 1
+        assert data["pageSize"] == 50
         assert data["items"] == [
             {
                 "sku": SKU,
+                "status": "suggested",
+                "stopReason": None,
+                "errorMessage": None,
                 "suggestedQty": 72,
                 "dailyAvg": 4,
                 "netGap": 51,
@@ -326,14 +336,20 @@ class TestReplenishmentCandidates:
         assert detail.status_code == 200, detail.text
         assert detail.json()["data"]["status"] == "completed"
 
-    def test_invalid_limit_param_returns_400(
+    def test_invalid_candidate_query_params_return_400(
         self, api: ApiHarness, leader: dict[str, str]
     ) -> None:
-        for params in ({"limit": 0}, {"limit": 51}, {"limit": "abc"}):
+        for params in (
+            {"page": 0},
+            {"pageSize": 0},
+            {"pageSize": 201},
+            {"page": "abc"},
+            {"status": "bogus"},
+        ):
             resp = api.client.get(
                 f"{BASE}/replenishment-candidates", params=params, headers=leader
             )
-            assert resp.status_code == 400
+            assert resp.status_code == 400, (params, resp.text)
             assert resp.json()["code"] == 40000
 
 

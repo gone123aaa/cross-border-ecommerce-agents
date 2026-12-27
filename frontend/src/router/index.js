@@ -113,7 +113,29 @@ const routes = [
         name: 'Drafts',
         component: () => import('@/views/drafts/index.vue'),
         meta: {
-          title: '补货建议',
+          title: '采购计划',
+          requiresAuth: true,
+          permission: PERMISSIONS.READ,
+          roles: BUSINESS_ROLES
+        }
+      },
+      {
+        path: '/purchase-execution',
+        name: 'PurchaseExecution',
+        component: () => import('@/views/purchase-execution/index.vue'),
+        meta: {
+          title: '采购执行',
+          requiresAuth: true,
+          permission: PERMISSIONS.READ,
+          roles: BUSINESS_ROLES
+        }
+      },
+      {
+        path: '/supply-chain-loop',
+        name: 'SupplyChainLoop',
+        component: () => import('@/views/supply-chain-loop/index.vue'),
+        meta: {
+          title: '供应链闭环',
           requiresAuth: true,
           permission: PERMISSIONS.READ,
           roles: BUSINESS_ROLES
@@ -121,36 +143,24 @@ const routes = [
       },
       {
         path: '/approvals',
-        name: 'Approvals',
-        component: () => import('@/views/approvals/index.vue'),
-        meta: {
-          title: '审批中心',
-          requiresAuth: true,
-          permission: PERMISSIONS.READ,
-          roles: BUSINESS_ROLES
-        }
+        redirect: (to) => ({
+          path: '/purchase-execution',
+          query: { ...to.query, tab: 'approvals' }
+        })
       },
       {
         path: '/orders',
-        name: 'Orders',
-        component: () => import('@/views/orders/index.vue'),
-        meta: {
-          title: '采购订单与审计',
-          requiresAuth: true,
-          permission: PERMISSIONS.READ,
-          roles: BUSINESS_ROLES
-        }
+        redirect: (to) => ({
+          path: '/purchase-execution',
+          query: { ...to.query, tab: 'orders' }
+        })
       },
       {
         path: '/runs',
-        name: 'Runs',
-        component: () => import('@/views/runs/index.vue'),
-        meta: {
-          title: '运行记录与检查点',
-          requiresAuth: true,
-          permission: PERMISSIONS.READ,
-          roles: BUSINESS_ROLES
-        }
+        redirect: (to) => ({
+          path: '/supply-chain-loop',
+          query: { ...to.query }
+        })
       },
       {
         path: '/profit-recon',

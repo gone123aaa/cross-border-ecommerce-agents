@@ -230,7 +230,7 @@ def test_profit_migration_preserves_existing_tables_and_supports_snapshot_versio
         } == {("analysis_type", "business_date"), ("created_by",)}
         with engine.connect() as conn:
             assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-                "0007_replenishment_scan_schedule"
+                "0008_policy_version_created_by"
             )
             assert conn.execute(text("SELECT is_active FROM policy_versions")).scalar_one() == 0
 
@@ -318,3 +318,57 @@ def test_schedule_migration_seeds_default_disabled_schedule(tmp_path: Path) -> N
     assert row.daily_time == "08:00"
     assert row.as_of is None
     assert row.updated_by == "system"
+
+
+def test_policy_version_created_by_migration_backfills_and_downgrade(
+    tmp_path: Path,
+) -> None:
+    """迁移 0008：为两张策略版本表增加 created_by 并回填既有行为 system，可降级。"""
+    url = _db_url(tmp_path)
+    cfg = _alembic_config(url)
+    command.upgrade(cfg, "0007_replenishment_scan_schedule")
+
+    engine = create_db_engine(url)
+    try:
+        inspector = inspect(engine)
+        assert "created_by" not in {
+            column["name"] for column in inspector.get_columns("policy_versions")
+        }
+        assert "created_by" not in {
+            column["name"] for column in inspector.get_columns("platform_policy_versions")
+        }
+        command.upgrade(cfg, "head")
+        inspector = inspect(engine)
+        assert "created_by" in {
+            column["name"] for column in inspector.get_columns("policy_versions")
+        }
+        assert "created_by" in {
+            column["name"] for column in inspector.get_columns("platform_policy_versions")
+        }
+        with engine.connect() as conn:
+            assert conn.execute(
+                text("SELECT version, created_by FROM policy_versions ORDER BY id")
+            ).all() == [("v1", "system")]
+            assert conn.execute(
+                text(
+                    "SELECT module_key, version, created_by FROM platform_policy_versions "
+                    "ORDER BY id"
+                )
+            ).all() == [("supply_chain", "v1", "system")]
+            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
+                "0008_policy_version_created_by"
+            )
+        command.downgrade(cfg, "0007_replenishment_scan_schedule")
+        inspector = inspect(engine)
+        assert "created_by" not in {
+            column["name"] for column in inspector.get_columns("policy_versions")
+        }
+        assert "created_by" not in {
+            column["name"] for column in inspector.get_columns("platform_policy_versions")
+        }
+        with engine.connect() as conn:
+            assert conn.execute(
+                text("SELECT version FROM policy_versions ORDER BY id")
+            ).all() == [("v1",)]
+    finally:
+        engine.dispose()

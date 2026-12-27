@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from contexts.supply_chain.domain.models import (
@@ -54,6 +54,7 @@ from contexts.supply_chain.domain.models import (
     RunCheckpoint,
     RunStatus,
     ScanInProgressError,
+    ScanRunningError,
     ScanTrigger,
     StopConditionError,
     StopReason,
@@ -128,10 +129,12 @@ class PolicyVersionsView:
 
 @dataclass(frozen=True)
 class ReplenishmentCandidateScan:
-    """待补货 SKU 推荐结果：最近一次成功扫描批次、返回上限与成功建议明细。"""
+    """待补货 SKU 推荐结果：最近一次成功扫描批次、分页信息与有决策结果的明细。"""
 
     scan: ReplenishmentScan | None
-    limit: int
+    total: int
+    page: int
+    page_size: int
     items: list[ReplenishmentScanItem]
 
 
@@ -269,6 +272,46 @@ def _request_payload_hash(
     }
     canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _scan_run_payload_hash(scan_id: str, sku: str) -> str:
+    """计算按扫描快照创建运行的请求载荷哈希：只含 scan_id 与 sku。"""
+    payload = {
+        "source": "scan",
+        "scan_id": scan_id,
+        "sku": sku,
+    }
+    canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _lead_time_from_supplier_json(supplier_json: str | None) -> int | None:
+    """从已保存的供应商推荐快照中取推荐供应商交期；缺失或非法返回 None。"""
+    if not supplier_json:
+        return None
+    try:
+        data = json.loads(supplier_json)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    ranked = data.get("ranked")
+    recommended = data.get("recommended")
+    if not isinstance(ranked, list):
+        return None
+    for entry in ranked:
+        if not isinstance(entry, dict):
+            continue
+        if recommended and entry.get("supplier_id") != recommended:
+            continue
+        quote = entry.get("quote")
+        if not isinstance(quote, dict):
+            continue
+        try:
+            return int(quote.get("lead_time_days"))
+        except (TypeError, ValueError):
+            return None
+    return None
 
 
 def _decision_to_dict(decision: ReplenishmentDecision) -> dict[str, Any]:
@@ -704,32 +747,62 @@ class SupplyChainService:
         return self._runs.get(run_id)
 
     def list_replenishment_candidates(
-        self, *, limit: int = 10
+        self,
+        *,
+        status: ReplenishmentItemStatus | None = None,
+        page: int = 1,
+        page_size: int = 50,
     ) -> ReplenishmentCandidateScan:
-        """读取最近一次成功补货扫描批次的成功建议（纯数据库查询，不调用 ERP）。
+        """分页读取最近一次成功补货扫描批次中有决策结果的明细（纯数据库查询）。
+
+        有决策结果指明细保存了 `decision_json`（建议补货、无需补货、无合规供应商）。
 
         Args:
-            limit: 最多返回的建议数量，必须为正整数。
+            status: 可选明细状态过滤；缺省返回全部有决策结果的明细。
+            page: 页码（从 1 开始）。
+            page_size: 每页条数（1~200，默认 50）。
 
         Returns:
-            最近成功批次摘要、返回上限与成功建议明细；无成功批次时批次为 None。
+            最近成功批次摘要、分页信息与明细；无成功批次时批次为 None、明细为空。
 
         Raises:
-            ValueError: limit 非正或未配置扫描仓储。
+            ValueError: 分页参数/状态非法或未配置扫描仓储。
         """
-        if limit < 1:
-            raise ValueError("limit must be positive")
+        if page < 1:
+            raise ValueError("page must be >= 1")
+        if page_size < 1 or page_size > 200:
+            raise ValueError("pageSize must be between 1 and 200")
+        if status is not None and not isinstance(status, ReplenishmentItemStatus):
+            raise ValueError("status is invalid")
         if self._scans is None:
             raise ValueError("replenishment scan repository is not configured")
         scan = self._scans.get_latest_completed_scan()
         if scan is None:
-            return ReplenishmentCandidateScan(scan=None, limit=limit, items=[])
+            return ReplenishmentCandidateScan(
+                scan=None,
+                total=0,
+                page=page,
+                page_size=page_size,
+                items=[],
+            )
+        offset = (page - 1) * page_size
         items = self._scans.list_items(
             scan.scan_id,
-            status=ReplenishmentItemStatus.SUGGESTED,
-            limit=limit,
+            status=status,
+            has_decision=True,
+            limit=page_size,
+            offset=offset,
         )
-        return ReplenishmentCandidateScan(scan=scan, limit=limit, items=items)
+        total = self._scans.count_items(
+            scan.scan_id, status=status, has_decision=True
+        )
+        return ReplenishmentCandidateScan(
+            scan=scan,
+            total=total,
+            page=page,
+            page_size=page_size,
+            items=items,
+        )
 
     def start_replenishment_scan(
         self,
@@ -991,6 +1064,392 @@ class SupplyChainService:
             max_skus=500,
             retry_of=scan_id,
         )
+
+    def delete_replenishment_scan(self, scan_id: str, *, role: Role) -> bool:
+        """删除补货扫描批次及其明细（仅 planner）。
+
+        Args:
+            scan_id: 扫描批次 ID。
+            role: 当前角色，需具备 delete_scan 权限。
+
+        Returns:
+            删除成功返回 True；批次不存在返回 False。
+
+        Raises:
+            PermissionDenied: 角色无 delete_scan 权限。
+            ScanRunningError: 扫描批次正在运行中，拒绝删除。
+            ValueError: 未配置扫描仓储。
+        """
+        check_permission(role, Permission.DELETE_SCAN)
+        if self._scans is None:
+            raise ValueError("replenishment scan repository is not configured")
+        scan = self._scans.get_scan(scan_id)
+        if scan is None:
+            return False
+        if scan.status is ReplenishmentScanStatus.RUNNING:
+            raise ScanRunningError()
+        return self._scans.delete_scan(scan_id)
+
+    def run_replenishment_from_scan(
+        self,
+        scan_id: str,
+        sku: str,
+        idempotency_key: str,
+        *,
+        role: Role,
+    ) -> Run | None:
+        """按扫描批次明细快照创建补货运行（不重新调用 ERP 只读端口）。
+
+        Args:
+            scan_id: 扫描批次 ID。
+            sku: 批次内 SKU。
+            idempotency_key: 客户端幂等键。
+            role: 操作角色，需具备 run 权限（planner/buyer）。
+
+        Returns:
+            新建或已存在的运行记录；扫描批次或明细不存在返回 None。
+
+        Raises:
+            PermissionDenied: 当前角色无 run 权限。
+            ValueError: 参数为空、批次未完成、SKU 无决策结果或未配置扫描仓储。
+        """
+        check_permission(role, Permission.RUN)
+        cleaned_sku = sku.strip()
+        if not cleaned_sku:
+            raise ValueError("sku is required")
+        if not idempotency_key.strip():
+            raise ValueError("idempotency_key is required")
+        if self._scans is None:
+            raise ValueError("replenishment scan repository is not configured")
+        scan = self._scans.get_scan(scan_id)
+        if scan is None:
+            return None
+        if scan.status is not ReplenishmentScanStatus.COMPLETED:
+            raise ValueError("仅已完成扫描批次可生成补货决策")
+        item = self._scans.get_item(scan_id, cleaned_sku)
+        if item is None:
+            return None
+        has_decision = item.decision_json is not None and (
+            item.status in (
+                ReplenishmentItemStatus.SUGGESTED,
+                ReplenishmentItemStatus.NO_REPLENISHMENT,
+            )
+            or (
+                item.status is ReplenishmentItemStatus.STOPPED
+                and item.stop_reason is StopReason.NO_COMPLIANT_SUPPLIER
+            )
+        )
+        if not has_decision:
+            raise ValueError("该 SKU 无决策结果，无法生成补货决策")
+
+        payload_hash = _scan_run_payload_hash(scan.scan_id, cleaned_sku)
+        with _lock_for("run", idempotency_key):
+            existing = self._idempotency_keys.get(idempotency_key)
+            if existing is not None:
+                if existing.payload_hash != payload_hash:
+                    return self._create_conflict_run(
+                        sku=cleaned_sku,
+                        as_of=scan.as_of,
+                        idempotency_key=idempotency_key,
+                        role=role,
+                    )
+                run = self._runs.get(existing.ref_id)
+                if run is None:
+                    raise ValueError(
+                        f"idempotency key points to missing run: {idempotency_key}"
+                    )
+                return run
+
+            run_id = _new_id("run")
+            record = IdempotencyRecord(
+                key=idempotency_key,
+                payload_hash=payload_hash,
+                ref_type="run",
+                ref_id=run_id,
+                scope="run",
+            )
+            try:
+                registered = self._idempotency_keys.insert(record)
+            except IdempotencyConflictError:
+                return self._create_conflict_run(
+                    sku=cleaned_sku,
+                    as_of=scan.as_of,
+                    idempotency_key=idempotency_key,
+                    role=role,
+                )
+            except ValueError:
+                # 并发竞争落后：重新读取胜者的幂等映射。
+                existing = self._idempotency_keys.get(idempotency_key)
+                if existing is not None and existing.payload_hash == payload_hash:
+                    run = self._runs.get(existing.ref_id)
+                    if run is not None:
+                        return run
+                return self._create_conflict_run(
+                    sku=cleaned_sku,
+                    as_of=scan.as_of,
+                    idempotency_key=idempotency_key,
+                    role=role,
+                )
+            if registered.ref_id != run_id:
+                run = self._runs.get(registered.ref_id)
+                if run is not None:
+                    return run
+                raise ValueError(
+                    f"idempotency key points to missing run: {idempotency_key}"
+                )
+
+            run = Run(
+                run_id=run_id,
+                sku=cleaned_sku,
+                as_of=scan.as_of,
+                idempotency_key=idempotency_key,
+                status=RunStatus.RUNNING,
+                created_by=role.value,
+            )
+            self._runs.save(run)
+            try:
+                return self._execute_run_from_scan(
+                    run, scan, item, role=role
+                )
+            except Exception as exc:
+                current = self._runs.get(run_id) or run
+                return self._fail_run(current, exc)
+
+    def _execute_run_from_scan(
+        self,
+        run: Run,
+        scan: ReplenishmentScan,
+        item: ReplenishmentScanItem,
+        *,
+        role: Role,
+    ) -> Run:
+        """按扫描快照明细推进运行：无需补货完成、无合规供应商停止、建议补货走采购执行。"""
+        if item.status is ReplenishmentItemStatus.NO_REPLENISHMENT:
+            completed = replace(
+                run,
+                status=RunStatus.COMPLETED,
+                decision_json=item.decision_json,
+                supplier_json=None,
+                approval_route=None,
+                explanation=item.explanation,
+            )
+            saved = self._runs.save(completed)
+            self._save_checkpoint(run.run_id, "completed", {"suggested_qty": 0})
+            self._append_ledger(
+                action_type=ActionType.READ,
+                object_type="run",
+                object_id=run.run_id,
+                result="success",
+                idempotency_key=run.idempotency_key,
+                policy_version=item.policy_version or self._safe_policy_version(),
+                detail={
+                    "suggested_qty": 0,
+                    "source_scan_id": scan.scan_id,
+                },
+            )
+            return saved
+
+        if item.status is ReplenishmentItemStatus.STOPPED:
+            reason = item.stop_reason or StopReason.NO_COMPLIANT_SUPPLIER
+            stopped = replace(
+                run,
+                status=RunStatus.STOPPED,
+                stop_reason=reason,
+                decision_json=item.decision_json,
+                supplier_json=None,
+                approval_route=None,
+                explanation=item.explanation
+                or build_explanation(sku=run.sku, stop_reason=reason),
+            )
+            saved = self._runs.save(stopped)
+            self._save_checkpoint(run.run_id, "stopped", {"stop_reason": reason.value})
+            self._append_ledger(
+                action_type=ActionType.READ,
+                object_type="run",
+                object_id=run.run_id,
+                result="stopped",
+                idempotency_key=run.idempotency_key,
+                policy_version=item.policy_version or self._safe_policy_version(),
+                detail={
+                    "stop_reason": reason.value,
+                    "source_scan_id": scan.scan_id,
+                },
+            )
+            return saved
+
+        try:
+            decision_data = json.loads(item.decision_json or "{}")
+        except (TypeError, ValueError):
+            decision_data = {}
+        if not isinstance(decision_data, dict):
+            decision_data = {}
+        try:
+            risk_level = (
+                item.risk_level
+                if item.risk_level is not None
+                else RiskLevel(str(decision_data.get("risk_level")))
+            )
+            suggested_qty = int(
+                item.suggested_qty
+                if item.suggested_qty is not None
+                else decision_data.get("suggested_qty")
+            )
+            unit_cost = Decimal(str(decision_data.get("unit_cost", "0")))
+            cargo_value = Decimal(str(decision_data.get("cargo_value", "0")))
+            currency = str(decision_data.get("currency") or "CNY")
+        except (TypeError, ValueError, InvalidOperation) as exc:
+            raise ValueError("扫描决策快照不完整，无法生成补货决策") from exc
+        supplier_id = item.recommended_supplier or ""
+        if suggested_qty <= 0 or not supplier_id or item.supplier_json is None:
+            raise ValueError("扫描决策快照不完整，无法生成补货决策")
+
+        # 按当前生效策略重新判定控制面路由（仅本地计算，不读取 ERP）。
+        active_policy = self._policies.get_active()
+        evaluation = evaluate_policy(
+            ActionType.CREATE_PURCHASE_ORDER,
+            risk_level,
+            active_policy.autonomy_level,
+        )
+        final_route = (
+            None
+            if evaluation.decision is PolicyDecision.DENY
+            else ApprovalRoute(evaluation.decision.value)
+        )
+        decision_data = {
+            **decision_data,
+            "policy_version": active_policy.version,
+            "risk_level": risk_level.value,
+        }
+        if final_route is not None:
+            decision_data["approval_route"] = final_route.value
+        decision_json = _json_dumps(decision_data)
+        explanation = item.explanation
+
+        draft = Draft(
+            draft_id=_new_id("drf"),
+            sku=run.sku,
+            supplier_id=supplier_id,
+            quantity=suggested_qty,
+            unit_cost=unit_cost,
+            cargo_value=cargo_value,
+            currency=currency,
+            status=DraftStatus.DRAFT,
+            idempotency_key=run.idempotency_key,
+            created_by=role.value,
+            run_id=run.run_id,
+        )
+        draft = self._drafts.save(draft)
+        self._append_ledger(
+            action_type=ActionType.READ,
+            object_type="run",
+            object_id=run.run_id,
+            result="success",
+            idempotency_key=run.idempotency_key,
+            policy_version=active_policy.version,
+            risk_level=risk_level,
+            detail={
+                "draft_id": draft.draft_id,
+                "suggested_qty": suggested_qty,
+                "policy_decision": evaluation.decision.value,
+                "source_scan_id": scan.scan_id,
+            },
+        )
+        if evaluation.decision is PolicyDecision.DENY:
+            stopped = replace(
+                run,
+                status=RunStatus.STOPPED,
+                decision_json=decision_json,
+                supplier_json=item.supplier_json,
+                approval_route=None,
+                explanation=explanation,
+            )
+            saved = self._runs.save(stopped)
+            self._save_checkpoint(
+                run.run_id,
+                "denied",
+                {
+                    "draft_id": draft.draft_id,
+                    "policy_decision": evaluation.decision.value,
+                },
+            )
+            self._append_ledger(
+                action_type=ActionType.CREATE_PURCHASE_ORDER,
+                object_type="draft",
+                object_id=draft.draft_id,
+                result="denied",
+                idempotency_key=run.idempotency_key,
+                policy_version=active_policy.version,
+                risk_level=risk_level,
+                detail={
+                    "run_id": run.run_id,
+                    "policy_decision": evaluation.decision.value,
+                    "autonomy_level": active_policy.autonomy_level.value,
+                },
+            )
+            return saved
+
+        running = replace(
+            run,
+            status=RunStatus.RUNNING,
+            decision_json=decision_json,
+            supplier_json=item.supplier_json,
+            approval_route=final_route,
+            explanation=explanation,
+        )
+        saved = self._runs.save(running)
+        self._save_checkpoint(
+            run.run_id,
+            "decision_completed",
+            {
+                "draft_id": draft.draft_id,
+                "risk_level": risk_level.value,
+                "approval_route": final_route.value if final_route else None,
+                "required_approvers": list(evaluation.required_approvers),
+            },
+        )
+        po = self.create_purchase_order_from_draft(
+            draft.draft_id, role=role, order_date=run.as_of
+        )
+        if final_route is ApprovalRoute.AUTO:
+            lead_time_days = _lead_time_from_supplier_json(item.supplier_json)
+            if lead_time_days is None:
+                lead_time_days = int(decision_data.get("lead_time_days") or 0)
+            try:
+                return self._execute_purchase_order(
+                    saved,
+                    po,
+                    approval=None,
+                    as_of=run.as_of,
+                    role=role,
+                    lead_time_days=lead_time_days,
+                )
+            except Exception as exc:
+                current = self._runs.get(run.run_id) or saved
+                return self._fail_run(current, exc)
+
+        approvals = self._approvals.find_by_po(po.po_id)
+        approval = approvals[-1] if approvals else None
+        required = approval.required_approvers if approval is not None else ()
+        pending = replace(
+            saved,
+            status=RunStatus.PENDING_APPROVAL,
+            explanation=(
+                f"{explanation}待审批（审批单 {approval.approval_id if approval else ''}，"
+                f"所需审批人：{'、'.join(required)}）。"
+            ),
+        )
+        saved_pending = self._runs.save(pending)
+        self._save_checkpoint(
+            run.run_id,
+            "pending_approval",
+            {
+                "po_id": po.po_id,
+                "approval_id": approval.approval_id if approval is not None else None,
+                "approval_route": final_route.value if final_route else None,
+                "required_approvers": list(required),
+            },
+        )
+        return saved_pending
 
     def _schedule_view(
         self,
@@ -2297,6 +2756,7 @@ class SupplyChainService:
         approval: Approval | None,
         as_of: date,
         role: Role,
+        lead_time_days: int | None = None,
     ) -> Run:
         """执行采购单 ERP 创建、提交、下单与到货跟踪，完成后置 run COMPLETED。
 
@@ -2439,8 +2899,12 @@ class SupplyChainService:
             )
 
         # 阶段 3：到货跟踪（ETA = 下单日 + 供应商交期）。
-        lead_time_days = self._lead_time_for_po(current)
-        tracking = compute_arrival_tracking(current.order_date, lead_time_days, as_of)
+        lead_time = (
+            lead_time_days
+            if lead_time_days is not None
+            else self._lead_time_for_po(current)
+        )
+        tracking = compute_arrival_tracking(current.order_date, lead_time, as_of)
         current = replace(
             current,
             status=PurchaseOrderStatus.CONFIRMED,
@@ -2558,7 +3022,12 @@ class SupplyChainService:
 
             try:
                 return self._execute_purchase_order(
-                    run, po, approval=approval, as_of=as_of, role=role
+                    run,
+                    po,
+                    approval=approval,
+                    as_of=as_of,
+                    role=role,
+                    lead_time_days=_lead_time_from_supplier_json(run.supplier_json),
                 )
             except Exception as exc:
                 current = self._runs.get(run_id) or run

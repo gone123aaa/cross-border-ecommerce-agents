@@ -17,7 +17,11 @@ from contexts.platform_control.domain.models import (
     RouteResult,
 )
 from contexts.platform_control.domain.ports import PlatformControlRepository
-from contexts.platform_control.domain.registry import list_modules, require_action
+from contexts.platform_control.domain.registry import (
+    list_modules,
+    require_action,
+    require_module,
+)
 from contexts.platform_control.domain.rules import classify_risk, evaluate_action
 
 MAX_PAGE_SIZE = 100
@@ -193,15 +197,17 @@ class PlatformConsoleService:
         auto_limit: Decimal,
         approval_limit: Decimal,
         autonomy_level: AutonomyLevel,
+        actor: str = "",
     ) -> ModulePolicy:
-        """原地修改供应链计划模块的生效策略（风险阈值与自治档）。
+        """保存供应链计划模块策略：参数变化时新建版本并立即生效。
 
         Args:
             auto_limit: 自动执行金额上限（非负有限 Decimal）。
             approval_limit: 多级审批金额上限（≥ auto_limit）。
             autonomy_level: 三级自治档。
+            actor: 操作人（记录到策略版本 created_by）。
         Returns:
-            更新后的生效策略。
+            新建的生效策略；参数与当前生效版本一致时返回当前生效版本。
         Raises:
             ValueError: 阈值或自治档不合法。
             PolicyUnavailableError: 平台或供应链缺少生效策略记录。
@@ -211,10 +217,25 @@ class PlatformConsoleService:
         if not isinstance(auto_limit, Decimal) or not isinstance(approval_limit, Decimal):
             raise ValueError("阈值必须是十进制数值")
         thresholds = PolicyThresholds(auto_limit=auto_limit, approval_limit=approval_limit)
-        return self._repository.update_active_policy(
+        return self._repository.create_policy_version(
             module_key="supply_chain",
             thresholds=thresholds,
             autonomy_level=autonomy_level,
+            created_by=actor,
+        )
+
+    def list_policy_versions(self, module_key: str = "supply_chain") -> list[ModulePolicy]:
+        """列出模块全部策略版本（新版本在前）。"""
+        require_module(module_key)
+        return self._repository.list_policy_versions(module_key)
+
+    def delete_policy_version(self, version: str) -> None:
+        """删除未生效且未被历史记录引用的供应链策略版本。"""
+        cleaned = (version or "").strip()
+        if not cleaned:
+            raise ValueError("策略版本号不能为空")
+        self._repository.delete_policy_version(
+            module_key="supply_chain", version=cleaned
         )
 
     def list_ledger(
@@ -273,6 +294,7 @@ class PlatformConsoleService:
             "autonomy_level": policy.autonomy_level.value,
             "is_active": policy.is_active,
             "created_at": policy.created_at,
+            "created_by": policy.created_by,
         }
 
     @staticmethod

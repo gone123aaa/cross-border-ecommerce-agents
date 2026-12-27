@@ -39,8 +39,10 @@ import {
   buildReplenishmentScanItemsQuery,
   buildReplenishmentScanSchedulePayload,
   buildLedgerQuery,
-  CANDIDATE_RESULT_LIMIT,
+  CANDIDATE_PAGE_SIZE,
+  CANDIDATE_PAGE_SIZE_MAX,
   buildPageQuery,
+  validateScanRunForm,
   canCreatePurchaseOrder,
   canDecideApproval,
   canPerformAction,
@@ -190,13 +192,45 @@ test('buildDemoDecisionQuery 将驼峰参数映射为后端查询键并忽略空
   assert.deepEqual(buildDemoDecisionQuery(null), {})
 })
 
-test('buildReplenishmentCandidateQuery 规范化待补货返回数量', () => {
-  assert.equal(CANDIDATE_RESULT_LIMIT, 10)
-  assert.deepEqual(buildReplenishmentCandidateQuery(), { limit: 10 })
-  assert.deepEqual(buildReplenishmentCandidateQuery({ limit: 5 }), { limit: 5 })
-  assert.deepEqual(buildReplenishmentCandidateQuery({ limit: 999 }), { limit: 50 })
-  assert.deepEqual(buildReplenishmentCandidateQuery({ limit: 0 }), { limit: 10 })
-  assert.deepEqual(buildReplenishmentCandidateQuery({ limit: 'abc' }), { limit: 10 })
+test('buildReplenishmentCandidateQuery 规范化待补货分页与状态过滤', () => {
+  assert.equal(CANDIDATE_PAGE_SIZE, 50)
+  assert.equal(CANDIDATE_PAGE_SIZE_MAX, 200)
+  assert.deepEqual(buildReplenishmentCandidateQuery(), { page: 1, pageSize: 50 })
+  assert.deepEqual(buildReplenishmentCandidateQuery({ page: 2, pageSize: 20 }), {
+    page: 2,
+    pageSize: 20
+  })
+  assert.deepEqual(buildReplenishmentCandidateQuery({ pageSize: 999 }), {
+    page: 1,
+    pageSize: 200
+  })
+  assert.deepEqual(buildReplenishmentCandidateQuery({ page: 0, pageSize: 'bad' }), {
+    page: 1,
+    pageSize: 50
+  })
+  assert.deepEqual(buildReplenishmentCandidateQuery({ status: ' suggested ' }), {
+    page: 1,
+    pageSize: 50,
+    status: 'suggested'
+  })
+  assert.deepEqual(buildReplenishmentCandidateQuery({ status: 'bogus' }), {
+    page: 1,
+    pageSize: 50
+  })
+})
+
+test('validateScanRunForm 校验快照运行表单并生成载荷', () => {
+  const ok = validateScanRunForm({ sku: ' TEE-RD-S ', idempotencyKey: ' key-1 ' })
+  assert.equal(ok.valid, true)
+  assert.deepEqual(ok.errors, {})
+  assert.deepEqual(ok.payload, { sku: 'TEE-RD-S', idempotencyKey: 'key-1' })
+  const bad = validateScanRunForm({ sku: '  ', idempotencyKey: '' })
+  assert.equal(bad.valid, false)
+  assert.ok(bad.errors.sku)
+  assert.ok(bad.errors.idempotencyKey)
+  const weird = validateScanRunForm(null)
+  assert.equal(weird.valid, false)
+  assert.ok(weird.errors.sku)
 })
 
 test('buildReplenishmentScanPayload 只保留非空扫描参数并规范化', () => {

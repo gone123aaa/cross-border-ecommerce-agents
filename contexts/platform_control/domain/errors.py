@@ -15,3 +15,11 @@ class UnknownActionError(PlatformControlError):
 
 class PolicyUnavailableError(PlatformControlError):
     """模块没有生效策略版本。"""
+
+
+class PolicyVersionNotFoundError(PlatformControlError):
+    """指定策略版本不存在。"""
+
+
+class PolicyVersionInUseError(PlatformControlError):
+    """策略版本当前生效或已被历史记录引用，不能删除。"""

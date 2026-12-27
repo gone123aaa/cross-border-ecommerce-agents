@@ -216,9 +216,9 @@ echarts.use([PieChart, LegendComponent, TooltipComponent, CanvasRenderer])
 // 指标卡跳转路径（与指标 key 一一对应）
 const METRIC_PATHS = {
   draftCount: '/drafts',
-  pendingApprovalCount: '/approvals',
-  approvalRouteTotal: '/runs',
-  recentRunCount: '/runs'
+  pendingApprovalCount: '/purchase-execution',
+  approvalRouteTotal: '/supply-chain-loop',
+  recentRunCount: '/supply-chain-loop'
 }
 
 const store = useUserStore()

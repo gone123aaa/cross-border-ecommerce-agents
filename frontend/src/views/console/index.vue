@@ -238,7 +238,7 @@
           <template #header>
             <div class="card-header">
               <strong>策略与风险数值</strong>
-              <span class="muted">原地修改并同步供应链生效策略，保存后立即生效</span>
+              <span class="muted">保存策略生成新版本并立即生效；历史版本保留在下方版本记录中</span>
             </div>
           </template>
           <el-form
@@ -294,6 +294,69 @@
               <el-button :disabled="policySaving" @click="resetPolicyForm">还原</el-button>
             </div>
           </el-form>
+        </el-card>
+
+        <el-card shadow="never" class="policy-card policy-versions-card">
+          <template #header>
+            <div class="card-header">
+              <strong>策略版本记录</strong>
+              <span class="muted">
+                新版本在前；仅可删除未生效且未被运行/审批/采购单/账本引用的历史版本
+              </span>
+            </div>
+          </template>
+          <div v-if="policyVersionsError" class="inline-error" role="alert">
+            <span>策略版本记录加载失败：{{ policyVersionsError }}</span>
+            <el-button size="small" @click="loadPolicyVersions">重新加载</el-button>
+          </div>
+          <el-table
+            v-else
+            v-loading="policyVersionsLoading"
+            :data="policyVersionRows"
+            size="small"
+            stripe
+            row-key="version"
+            empty-text="暂无策略版本记录"
+          >
+            <el-table-column prop="version" label="版本号" min-width="80" />
+            <el-table-column prop="autoLimit" label="自动执行上限（CNY）" min-width="150" align="right" />
+            <el-table-column prop="approvalLimit" label="多级审批上限（CNY）" min-width="160" align="right" />
+            <el-table-column prop="autonomyLabel" label="默认自治档" min-width="100" />
+            <el-table-column prop="createdAt" label="创建时间" min-width="160" />
+            <el-table-column prop="createdBy" label="操作人" min-width="90" />
+            <el-table-column label="状态" min-width="100">
+              <template #default="{ row }">
+                <el-tag :type="row.statusTagType" effect="light" size="small" disable-transitions>
+                  {{ row.statusLabel }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" min-width="150" fixed="right">
+              <template #default="{ row }">
+                <el-button
+                  v-if="row.canActivate"
+                  link
+                  type="primary"
+                  :loading="policyActingVersion === row.version && policyAction === 'activate'"
+                  :disabled="Boolean(policyActingVersion)"
+                  @click="handleActivatePolicyVersion(row)"
+                >
+                  设为生效
+                </el-button>
+                <el-button
+                  v-if="row.canDelete"
+                  link
+                  type="danger"
+                  :loading="policyActingVersion === row.version && policyAction === 'delete'"
+                  :disabled="Boolean(policyActingVersion)"
+                  @click="handleDeletePolicyVersion(row)"
+                >
+                  删除
+                </el-button>
+                <span v-if="!row.canActivate && !row.canDelete" class="muted">—</span>
+              </template>
+            </el-table-column>
+          </el-table>
         </el-card>
 
         <section class="panel-grid">
@@ -492,13 +555,16 @@
  * 仅调用平台控制台接口，不修改策略与业务状态，不调用真实 ERP/LLM。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import {
+  deletePlatformPolicyVersion,
   fetchConsoleOverview,
   fetchPlatformLedger,
+  fetchPlatformPolicyVersions,
   routePlatformControlPlane,
   updatePlatformPolicy
 } from '@/api/platformConsole'
+import { rollbackPolicyVersion } from '@/api/supplyChain'
 import {
   actionOptionsFor,
   buildAutonomyMatrixRows,
@@ -507,6 +573,7 @@ import {
   buildModuleOptions,
   buildOverviewSummary,
   buildPolicyForm,
+  buildPolicyVersionRows,
   buildRiskThresholdRows,
   buildRouteResultItems,
   validatePlatformRouteForm,
@@ -563,6 +630,13 @@ const policyForm = reactive(buildPolicyForm(null))
 const policyErrors = reactive({})
 const policySaving = ref(false)
 const policyError = ref('')
+// 策略版本记录（新版本在前）
+const policyVersions = ref(null)
+const policyVersionsLoading = ref(false)
+const policyVersionsError = ref('')
+const policyVersionRows = computed(() => buildPolicyVersionRows(policyVersions.value))
+const policyActingVersion = ref('')
+const policyAction = ref('')
 
 const ledgerFilters = reactive({ module: '', action: '', start: '', end: '' })
 const ledgerItems = ref([])
@@ -641,8 +715,25 @@ async function loadLedger() {
  * @returns {Promise<void>}
  */
 async function refreshCurrent() {
-  await loadOverview()
+  await Promise.all([loadOverview(), loadPolicyVersions()])
   if (activeTab.value === 'ledger') await loadLedger()
+}
+
+/**
+ * 加载策略版本记录列表（静默请求，错误由版本卡片内联展示）。
+ * @returns {Promise<void>}
+ */
+async function loadPolicyVersions() {
+  if (policyVersionsLoading.value) return
+  policyVersionsLoading.value = true
+  policyVersionsError.value = ''
+  try {
+    policyVersions.value = await fetchPlatformPolicyVersions({ silent: true })
+  } catch (error) {
+    policyVersionsError.value = error?.message || '加载失败'
+  } finally {
+    policyVersionsLoading.value = false
+  }
 }
 
 /**
@@ -705,7 +796,7 @@ function resetPolicyForm() {
 }
 
 /**
- * 保存策略修改（原地修改并同步供应链），成功后刷新总览。
+ * 保存策略（参数变化时生成新版本并立即生效），成功后刷新总览与版本记录。
  * @returns {Promise<void>}
  */
 async function handleSavePolicy() {
@@ -718,13 +809,79 @@ async function handleSavePolicy() {
   }
   policySaving.value = true
   try {
-    await updatePlatformPolicy(checked.payload, { silent: true })
-    ElMessage.success('策略已更新并同步供应链生效策略')
-    await loadOverview()
+    const saved = await updatePlatformPolicy(checked.payload, { silent: true })
+    ElMessage.success(
+      saved?.version
+        ? `策略已保存，当前生效版本 ${saved.version}`
+        : '策略已保存并立即生效'
+    )
+    await Promise.all([loadOverview(), loadPolicyVersions()])
   } catch (error) {
     policyError.value = error?.message || '保存失败'
   } finally {
     policySaving.value = false
+  }
+}
+
+/**
+ * 将非生效历史策略版本设为生效（二次确认，同步供应链与平台表）。
+ * @param {{ version?: string }} row 策略版本行。
+ * @returns {Promise<void>}
+ */
+async function handleActivatePolicyVersion(row) {
+  const version = row?.version
+  if (!version || !row.canActivate || policyActingVersion.value) return
+  try {
+    await ElMessageBox.confirm(
+      `确认将策略版本 ${version} 设为生效？切换后新的补货决策与平台路由判定将按该版本阈值与自治档计算。`,
+      '设为生效',
+      { type: 'warning', confirmButtonText: '确认切换', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  policyActingVersion.value = version
+  policyAction.value = 'activate'
+  try {
+    await rollbackPolicyVersion(version)
+    ElMessage.success(`已切换到策略版本 ${version}`)
+    await Promise.all([loadOverview(), loadPolicyVersions()])
+  } catch (error) {
+    ElMessage.error(error?.message || '切换策略版本失败')
+  } finally {
+    policyActingVersion.value = ''
+    policyAction.value = ''
+  }
+}
+
+/**
+ * 删除未生效且未被历史记录引用的策略版本（二次确认）。
+ * @param {{ version?: string }} row 策略版本行。
+ * @returns {Promise<void>}
+ */
+async function handleDeletePolicyVersion(row) {
+  const version = row?.version
+  if (!version || !row.canDelete || policyActingVersion.value) return
+  try {
+    await ElMessageBox.confirm(
+      `确认删除策略版本 ${version}？仅未生效且未被运行/扫描/审批/采购单/账本引用的版本可删除，删除后不可恢复。`,
+      '删除策略版本',
+      { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  policyActingVersion.value = version
+  policyAction.value = 'delete'
+  try {
+    await deletePlatformPolicyVersion(version, { silent: true })
+    ElMessage.success(`策略版本 ${version} 已删除`)
+    await loadPolicyVersions()
+  } catch (error) {
+    ElMessage.error(error?.message || '删除策略版本失败')
+  } finally {
+    policyActingVersion.value = ''
+    policyAction.value = ''
   }
 }
 
@@ -780,7 +937,7 @@ async function handleLedgerPageChange(page) {
 }
 
 onMounted(async () => {
-  await loadOverview()
+  await Promise.all([loadOverview(), loadPolicyVersions()])
   if (activeTab.value === 'ledger') await loadLedger()
 })
 </script>

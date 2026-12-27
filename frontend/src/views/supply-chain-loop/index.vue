@@ -1,24 +1,86 @@
 <template>
-  <div class="runs-page">
-    <!-- 页面标题与刷新操作 -->
+  <div class="loop-page">
     <section class="page-header">
       <div>
-        <h1>运行记录与检查点</h1>
+        <h1>供应链闭环</h1>
         <p>
-          分页查看补货运行历史，详情抽屉展示运行摘要、决策明细、供应商评分与最新检查点；
-          仅计划员可续跑「运行中 / 待审批」的运行，默认使用 FakeErpWriteAdapter，不触达真实 ERP。
+          从最近成功扫描批次的决策结果按快照一键运行供应链：补货决策 → 采购计划（供应商推荐）→
+          采购执行（采购单/审批或自动执行）→ 到货跟踪；下方运行记录与详情展示四步时间线、检查点与下一步操作。
+          默认使用 FakeErpWriteAdapter，不触达真实 ERP 写接口。
         </p>
       </div>
       <div class="header-actions">
-        <el-button :loading="loading" @click="refreshList">刷新列表</el-button>
+        <el-button :loading="loading" @click="refreshAll">刷新</el-button>
       </div>
     </section>
 
-    <!-- 运行记录列表 -->
+    <el-card shadow="never" class="run-card">
+      <template #header>
+        <div class="card-header">
+          <strong>运行供应链</strong>
+          <span class="muted">
+            {{ loopFormOptions.available ? `扫描批次 ${loopFormOptions.scanId} · 观察日 ${loopFormOptions.asOfLabel}` : '暂无可运行的扫描决策结果' }}
+          </span>
+        </div>
+      </template>
+      <div v-if="candidateError" class="inline-error" role="alert">
+        <span>扫描决策结果加载失败：{{ candidateError }}</span>
+        <el-button size="small" :loading="candidatesLoading" @click="loadCandidates">
+          重新加载
+        </el-button>
+      </div>
+      <el-form
+        v-else
+        :inline="true"
+        class="run-form"
+        @submit.prevent="handleRunSupplyChain"
+      >
+        <el-form-item label="商品 SKU" :error="runError">
+          <el-select
+            v-model="form.sku"
+            :loading="candidatesLoading"
+            :disabled="!canRun || !loopFormOptions.available"
+            filterable
+            placeholder="选择有决策结果的 SKU"
+            class="sku-select"
+            aria-label="运行供应链 SKU"
+          >
+            <el-option
+              v-for="option in loopFormOptions.options"
+              :key="option.value"
+              :label="`${option.label}（${option.statusLabel}）`"
+              :value="option.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="观察日（取扫描批次）">
+          <el-tag type="info" effect="light" disable-transitions>
+            {{ loopFormOptions.asOfLabel }}
+          </el-tag>
+        </el-form-item>
+        <el-form-item v-if="canRun">
+          <el-button
+            type="primary"
+            native-type="submit"
+            :loading="runningRun"
+            :disabled="runningRun || !loopFormOptions.available"
+          >
+            运行供应链
+          </el-button>
+        </el-form-item>
+        <p v-if="!loopFormOptions.available && !candidatesLoading" class="hint">
+          先在「补货决策」页完成一次成功扫描后再运行供应链。
+        </p>
+        <p v-else class="hint">
+          按扫描批次已保存的决策与供应商快照创建运行，不重新读取 ERP；审批路由按当前生效策略判定。
+        </p>
+      </el-form>
+    </el-card>
+
     <el-card shadow="never" class="table-card">
       <template #header>
         <div class="card-header">
-          <strong>运行记录</strong>
+          <strong>运行记录与检查点</strong>
           <span class="muted">按创建时间倒序，共 {{ total }} 条</span>
         </div>
       </template>
@@ -36,35 +98,34 @@
           class="run-table"
         >
           <el-table-column prop="runId" label="运行 ID" min-width="180" show-overflow-tooltip />
-          <el-table-column prop="sku" label="商品 SKU" min-width="120" show-overflow-tooltip />
-          <el-table-column prop="asOf" label="观察日" min-width="110" />
-          <el-table-column label="状态" min-width="110">
+          <el-table-column prop="sku" label="商品 SKU" min-width="130" show-overflow-tooltip />
+          <el-table-column prop="asOf" label="观察日" min-width="100" />
+          <el-table-column label="状态" min-width="100">
             <template #default="{ row }">
               <StatusTag kind="runStatus" :value="row.status" fallback="—" size="small" />
             </template>
           </el-table-column>
-          <el-table-column label="停止原因" min-width="130">
+          <el-table-column label="停止原因" min-width="120">
             <template #default="{ row }">
               <StatusTag kind="stopReason" :value="row.stopReason" fallback="—" size="small" />
             </template>
           </el-table-column>
-          <el-table-column label="审批路由" min-width="110">
+          <el-table-column label="审批路由" min-width="100">
             <template #default="{ row }">
               <StatusTag kind="approvalRoute" :value="row.approvalRoute" fallback="—" size="small" />
             </template>
           </el-table-column>
-          <el-table-column prop="createdBy" label="创建人" min-width="90" />
-          <el-table-column prop="createdAt" label="创建时间" min-width="170" />
-          <el-table-column prop="updatedAt" label="更新时间" min-width="170" />
+          <el-table-column prop="createdBy" label="创建人" min-width="80" />
+          <el-table-column prop="createdAt" label="创建时间" min-width="160" />
           <el-table-column label="操作" min-width="100" fixed="right">
             <template #default="{ row }">
-              <el-button link type="primary" @click="openDetail(row.runId)">查看详情</el-button>
+              <el-button link type="primary" @click="selectRun(row.runId)">
+                查看闭环
+              </el-button>
             </template>
           </el-table-column>
         </el-table>
-        <div v-else-if="loading" class="loading-placeholder" aria-hidden="true"></div>
         <el-empty v-else description="暂无运行记录" :image-size="72" />
-
         <div v-if="total > 0" class="pagination-bar">
           <el-pagination
             :current-page="pagination.page"
@@ -80,11 +141,10 @@
       </template>
     </el-card>
 
-    <!-- 运行详情抽屉 -->
     <el-drawer
       v-model="drawerVisible"
-      title="运行详情"
-      size="720px"
+      title="供应链闭环详情"
+      size="760px"
       destroy-on-close
       @closed="handleDrawerClosed"
     >
@@ -95,18 +155,34 @@
         </div>
 
         <template v-else-if="detail">
-          <!-- 操作区：仅具备 resumeRun 权限且运行处于 running / pending_approval 时可续跑 -->
-          <div v-if="canResume" class="drawer-actions">
-            <el-button
-              type="primary"
-              :loading="resuming"
-              :disabled="resuming"
-              @click="handleResume"
-            >
-              续跑运行
-            </el-button>
+          <div v-if="nextActions.length" class="drawer-actions">
+            <template v-for="action in nextActions" :key="action.key">
+              <el-button
+                v-if="action.key === 'resume'"
+                type="primary"
+                :loading="resuming"
+                :disabled="resuming"
+                @click="handleResume"
+              >
+                {{ action.label }}
+              </el-button>
+              <el-button
+                v-else-if="action.key === 'approvals'"
+                :type="action.type"
+                @click="goApprovals"
+              >
+                {{ action.label }}
+              </el-button>
+              <el-button
+                v-else-if="action.key === 'orders'"
+                :type="action.type"
+                @click="goOrders(action)"
+              >
+                {{ action.label }}
+              </el-button>
+            </template>
             <span class="action-hint">
-              仅审批已通过的运行会写入 ERP；审批未通过保持待审批，驳回的运行将终止；终态运行不会重复执行。
+              待审批的运行需先在审批中心通过，再由计划员续跑写入 ERP 与到货；终态运行不会重复执行。
             </span>
           </div>
 
@@ -116,8 +192,31 @@
             type="error"
             show-icon
             :closable="false"
-            description="请结合下方决策明细、供应商评分与最新检查点排查停止原因，再决定是否续跑。"
+            description="请结合下方四步闭环时间线、决策明细与检查点排查停止原因。"
           />
+
+          <el-card shadow="never" class="detail-card">
+            <template #header>
+              <strong>供应链闭环进度</strong>
+            </template>
+            <div class="loop-steps">
+              <div
+                v-for="(step, index) in timeline.steps"
+                :key="step.key"
+                class="loop-step"
+                :data-step="step.key"
+              >
+                <div class="loop-step-head">
+                  <span class="loop-step-index">{{ index + 1 }}</span>
+                  <strong>{{ step.title }}</strong>
+                  <el-tag :type="step.statusTagType" effect="light" size="small" disable-transitions>
+                    {{ step.statusLabel }}
+                  </el-tag>
+                </div>
+                <p class="loop-step-detail">{{ step.detail }}</p>
+              </div>
+            </div>
+          </el-card>
 
           <el-card shadow="never" class="detail-card">
             <template #header>
@@ -188,17 +287,8 @@
                 </el-table-column>
                 <el-table-column prop="unitPrice" label="单价" min-width="90" align="right" />
                 <el-table-column prop="leadTimeDays" label="交期" min-width="80" align="right" />
-                <el-table-column
-                  prop="qualityNote"
-                  label="质量备注"
-                  min-width="120"
-                  show-overflow-tooltip
-                />
+                <el-table-column prop="qualityNote" label="质量备注" min-width="120" show-overflow-tooltip />
                 <el-table-column prop="moq" label="起订量" min-width="80" align="right" />
-                <el-table-column prop="priceScore" label="价格分" min-width="80" align="right" />
-                <el-table-column prop="leadTimeScore" label="交期分" min-width="80" align="right" />
-                <el-table-column prop="qualityScore" label="质量分" min-width="80" align="right" />
-                <el-table-column prop="moqScore" label="MOQ 分" min-width="80" align="right" />
                 <el-table-column prop="totalScore" label="总分" min-width="80" align="right" />
               </el-table>
             </template>
@@ -237,31 +327,13 @@
                   <strong class="meta-value">{{ checkpointView.stepLabel }}</strong>
                 </div>
                 <div class="meta-item">
-                  <span class="meta-label">所属运行</span>
-                  <strong class="meta-value">{{ checkpointView.runId }}</strong>
-                </div>
-                <div class="meta-item">
                   <span class="meta-label">创建时间</span>
                   <strong class="meta-value">{{ checkpointView.createdAt }}</strong>
                 </div>
               </div>
-              <div class="payload-block">
-                <span class="meta-label">检查点载荷</span>
-                <div v-if="checkpointView.payloadItems.length" class="payload-grid">
-                  <div
-                    v-for="item in checkpointView.payloadItems"
-                    :key="item.key"
-                    class="payload-item"
-                  >
-                    <span class="payload-key">{{ item.key }}</span>
-                    <pre class="payload-value">{{ item.value }}</pre>
-                  </div>
-                </div>
-                <pre v-else class="payload-text">{{ checkpointView.payloadText }}</pre>
-              </div>
+              <pre class="payload-text">{{ checkpointView.payloadText }}</pre>
             </template>
             <el-empty v-else description="暂无检查点记录" :image-size="64" />
-            <p class="hint">详情接口仅返回最新一条检查点，不提供历史检查点列表。</p>
           </el-card>
         </template>
       </div>
@@ -271,15 +343,21 @@
 
 <script setup>
 /**
- * 运行记录与检查点页：分页展示运行历史（按创建时间倒序，接口无状态过滤）；
- * 详情抽屉展示运行摘要、停止提示、决策明细、推荐供应商与评分、决策解释与最新检查点；
- * 支持路由 query.runId 自动定位打开，关闭后清除 query；仅具备 resumeRun 权限且运行
- * 处于 running / pending_approval 时可经二次确认续跑，并刷新详情与列表。
+ * 供应链闭环页（对应指导文档 Tab4）：从最近成功扫描批次的决策结果选择 SKU
+ * 「运行供应链」（按快照创建运行，不重新读取 ERP）；运行列表与详情展示
+ * 补货决策 → 采购计划 → 采购执行 → 到货跟踪 四步时间线、检查点与下一步操作
+ * （待审批去审批中心、审批通过后续跑写 ERP/到货、完成后查看采购订单与到货）。
  */
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { fetchRunDetail, fetchRuns, resumeRun } from '@/api/supplyChain'
+import {
+  createRunFromScan,
+  fetchReplenishmentCandidates,
+  fetchRunDetail,
+  fetchRuns,
+  resumeRun
+} from '@/api/supplyChain'
 import DecisionDetail from '@/components/DecisionDetail.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import { useUserStore } from '@/stores/user'
@@ -292,33 +370,50 @@ import {
   buildRunSummaryItems,
   resolveQueryRunId
 } from '@/utils/runs'
-import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS, canResumeRun } from '@/utils/supplyChain'
+import {
+  DEFAULT_PAGE_SIZE,
+  PAGE_SIZE_OPTIONS,
+  canRunDecision,
+  validateScanRunForm
+} from '@/utils/supplyChain'
+import {
+  buildLoopFormOptions,
+  buildLoopNextActions,
+  buildLoopTimeline
+} from '@/utils/supplyChainLoop'
 
 const route = useRoute()
 const router = useRouter()
 const store = useUserStore()
 
-// 列表分页状态
+const canRun = computed(() => canRunDecision(store.role))
+
+// 运行供应链表单：SKU 选项来自最近成功扫描批次的有决策结果明细
+const candidatesLoading = ref(false)
+const candidateError = ref('')
+const loopFormOptions = ref(buildLoopFormOptions(null))
+const form = reactive({ sku: '' })
+const runError = ref('')
+const runningRun = ref(false)
+
+// 运行列表分页
 const pagination = reactive({ page: 1, pageSize: DEFAULT_PAGE_SIZE })
 const listData = ref(null)
 const loading = ref(false)
 const errorMessage = ref('')
-// 记录最近一次查询参数，供错误内联重试复用
 let lastQuery = buildRunQuery({ page: 1, pageSize: DEFAULT_PAGE_SIZE })
-// 列表请求序号，避免慢请求覆盖新结果
 let listSeq = 0
 
 const listResult = computed(() => buildRunList(listData.value))
 const rows = computed(() => listResult.value.rows)
 const total = computed(() => listResult.value.total)
 
-// 详情抽屉状态
+// 详情抽屉
 const drawerVisible = ref(false)
 const detail = ref(null)
 const detailLoading = ref(false)
 const detailError = ref('')
 const resuming = ref(false)
-// 当前打开的运行 ID，用于重试与丢弃过期响应
 let activeRunId = ''
 
 const summaryItems = computed(() => buildRunSummaryItems(detail.value))
@@ -326,10 +421,90 @@ const stopAlert = computed(() => buildStopAlert(detail.value?.stopReason))
 const supplierPanel = computed(() => buildSupplierPanel(detail.value))
 const explanationText = computed(() => formatText(detail.value?.explanation))
 const checkpointView = computed(() => buildCheckpointView(detail.value?.checkpoint))
-const canResume = computed(() => canResumeRun(store.role, detail.value))
+const timeline = computed(() => buildLoopTimeline(detail.value))
+const nextActions = computed(() => buildLoopNextActions(detail.value, store.role))
 
 /**
- * 加载运行列表；失败时清空旧列表并记录错误，由页内内联错误区展示与重试。
+ * 读取最近成功扫描批次的有决策结果明细并构建 SKU 下拉选项。
+ *
+ * @returns {Promise<void>}
+ */
+async function loadCandidates() {
+  if (candidatesLoading.value) return
+  candidatesLoading.value = true
+  candidateError.value = ''
+  try {
+    const data = await fetchReplenishmentCandidates(
+      { page: 1, pageSize: 200 },
+      { silent: true }
+    )
+    loopFormOptions.value = buildLoopFormOptions(data)
+    const values = loopFormOptions.value.options.map((item) => item.value)
+    if (!values.includes(form.sku)) {
+      // 默认优先选中「已生成建议」的 SKU，方便演示完整闭环
+      const preferred =
+        loopFormOptions.value.options.find((item) => item.status === 'suggested') ||
+        loopFormOptions.value.options[0]
+      form.sku = preferred?.value || ''
+    }
+  } catch (err) {
+    loopFormOptions.value = buildLoopFormOptions(null)
+    form.sku = ''
+    candidateError.value = err?.message || '请稍后重试'
+  } finally {
+    candidatesLoading.value = false
+  }
+}
+
+/**
+ * 生成前端幂等键（时间戳 + 随机串）。
+ *
+ * @returns {string} 幂等键。
+ */
+function createIdempotencyKey() {
+  return `loop-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+/**
+ * 按扫描快照运行供应链：调用快照创建运行接口，成功后刷新列表并打开闭环详情。
+ *
+ * @returns {Promise<void>}
+ */
+async function handleRunSupplyChain() {
+  if (!canRun.value || runningRun.value) return
+  runError.value = ''
+  const checked = validateScanRunForm({
+    sku: form.sku,
+    idempotencyKey: createIdempotencyKey()
+  })
+  if (!checked.valid) {
+    runError.value = checked.errors.sku || '请选择商品 SKU'
+    return
+  }
+  if (!loopFormOptions.value.scanId) {
+    ElMessage.warning('缺少扫描批次，请先在补货决策页完成扫描')
+    return
+  }
+  runningRun.value = true
+  try {
+    const created = await createRunFromScan(
+      loopFormOptions.value.scanId,
+      checked.payload,
+      { silent: true }
+    )
+    const runId = resolveQueryRunId(created?.runId)
+    ElMessage.success(runId ? `已生成运行 ${runId}` : '已生成运行')
+    await loadList()
+    if (runId) selectRun(runId)
+  } catch (err) {
+    ElMessage.error(err?.message || '运行供应链失败')
+  } finally {
+    runningRun.value = false
+  }
+}
+
+/**
+ * 加载运行列表分页。
  *
  * @param {{ page?: number, pageSize?: number }} [rawQuery] 分页条件。
  * @returns {Promise<void>}
@@ -355,16 +530,7 @@ async function loadList(rawQuery) {
 }
 
 /**
- * 刷新当前页运行列表（保留分页）。
- *
- * @returns {Promise<void>}
- */
-function refreshList() {
-  return loadList()
-}
-
-/**
- * 按最近一次查询条件重试加载列表。
+ * 按最近一次分页条件重试加载列表。
  *
  * @returns {Promise<void>}
  */
@@ -373,7 +539,17 @@ function retryList() {
 }
 
 /**
- * 页码变化后加载对应页。
+ * 刷新列表、选项与当前详情。
+ *
+ * @returns {Promise<void>}
+ */
+async function refreshAll() {
+  await Promise.all([loadCandidates(), loadList()])
+  if (activeRunId) await loadDetail(activeRunId)
+}
+
+/**
+ * 运行列表翻页。
  *
  * @param {number} page 新页码。
  * @returns {Promise<void>}
@@ -384,7 +560,7 @@ function handlePageChange(page) {
 }
 
 /**
- * 每页条数变化后回到第 1 页加载。
+ * 每页条数变化后回到第 1 页。
  *
  * @param {number} size 新每页条数。
  * @returns {Promise<void>}
@@ -396,7 +572,7 @@ function handleSizeChange(size) {
 }
 
 /**
- * 加载指定运行详情；失败时清空详情并记录错误，由抽屉内联错误区展示与重试。
+ * 加载指定运行详情。
  *
  * @param {string} runId 运行 ID。
  * @returns {Promise<void>}
@@ -419,29 +595,35 @@ async function loadDetail(runId) {
 }
 
 /**
- * 打开详情抽屉并加载运行详情。
+ * 打开指定运行的闭环详情（同步路由 query.runId）。
  *
  * @param {unknown} rawRunId 运行 ID。
+ * @returns {void}
  */
-function openDetail(rawRunId) {
+function selectRun(rawRunId) {
   const runId = resolveQueryRunId(rawRunId)
   if (!runId) return
-  detail.value = null
-  detailError.value = ''
-  drawerVisible.value = true
-  loadDetail(runId)
+  if (route.query.runId === runId) {
+    drawerVisible.value = true
+    loadDetail(runId)
+    return
+  }
+  router.replace({ path: '/supply-chain-loop', query: { ...route.query, runId } })
 }
 
 /**
- * 重试加载当前抽屉对应的运行详情。
+ * 重试加载当前详情。
+ *
+ * @returns {void}
  */
 function reloadDetail() {
   if (activeRunId) loadDetail(activeRunId)
 }
 
 /**
- * 抽屉关闭动画结束后清理详情状态；若地址栏仍带 runId 查询参数则移除，
- * 避免关闭后刷新或切换时反复自动打开。
+ * 抽屉关闭：清理详情状态并移除路由 query.runId。
+ *
+ * @returns {void}
  */
 function handleDrawerClosed() {
   activeRunId = ''
@@ -452,13 +634,12 @@ function handleDrawerClosed() {
   if (route.query.runId !== undefined) {
     const nextQuery = { ...route.query }
     delete nextQuery.runId
-    router.replace({ path: '/runs', query: nextQuery })
+    router.replace({ path: '/supply-chain-loop', query: nextQuery })
   }
 }
 
 /**
- * 二次确认后调用续跑接口；成功后提示并刷新详情与列表。
- * 仅 planner 且运行处于 running / pending_approval 时按钮可见；提交中禁用防重复。
+ * 二次确认后续跑运行（仅 planner；审批未通过保持待审批）。
  *
  * @returns {Promise<void>}
  */
@@ -471,12 +652,11 @@ async function handleResume() {
   }
   try {
     await ElMessageBox.confirm(
-      `确认续跑运行 ${runId}？仅审批已通过的运行会写入 ERP；审批未通过将保持待审批，驳回的运行将终止；终态运行不会重复执行；默认使用 FakeErpWriteAdapter，不会触达真实 ERP。`,
+      `确认续跑运行 ${runId}？仅审批已通过的运行会写入 ERP 并生成到货跟踪；审批未通过将保持待审批；默认使用 FakeErpWriteAdapter，不会触达真实 ERP。`,
       '续跑运行',
       { type: 'warning', confirmButtonText: '确认续跑', cancelButtonText: '取消' }
     )
   } catch {
-    // 用户取消确认框，不执行续跑
     return
   }
   resuming.value = true
@@ -485,29 +665,56 @@ async function handleResume() {
     ElMessage.success('已执行续跑并刷新最新状态')
     await Promise.all([loadDetail(runId), loadList()])
   } catch {
-    // 请求层已弹出错误提示，保留当前详情等待重试
+    // 请求层已提示错误，保留当前详情等待重试
   } finally {
     resuming.value = false
   }
 }
 
-// 支持由决策页运行成功后跳转 /runs?runId=xxx 自动定位并打开详情
+/**
+ * 跳转采购执行页的审批中心页签。
+ *
+ * @returns {void}
+ */
+function goApprovals() {
+  router.push({ path: '/purchase-execution', query: { tab: 'approvals' } })
+}
+
+/**
+ * 跳转采购执行页的采购订单与到货页签（带 poId 自动定位订单详情）。
+ *
+ * @param {{ poId?: string }} action 下一步操作。
+ * @returns {void}
+ */
+function goOrders(action) {
+  const query = { tab: 'orders' }
+  if (action?.poId) query.poId = String(action.poId)
+  router.push({ path: '/purchase-execution', query })
+}
+
+// 支持路由 query.runId 深链自动定位并打开闭环详情
 watch(
   () => route.query.runId,
   (raw) => {
     const runId = resolveQueryRunId(raw)
-    if (runId) openDetail(runId)
+    if (runId) {
+      drawerVisible.value = true
+      loadDetail(runId)
+    } else if (!route.query.runId) {
+      drawerVisible.value = false
+    }
   },
   { immediate: true }
 )
 
 onMounted(() => {
+  loadCandidates()
   loadList()
 })
 </script>
 
 <style scoped>
-.runs-page {
+.loop-page {
   display: flex;
   flex-direction: column;
   gap: 18px;
@@ -529,7 +736,7 @@ onMounted(() => {
 }
 .page-header p {
   margin: 0;
-  max-width: 760px;
+  max-width: 820px;
   color: rgb(255 255 255 / 82%);
   font-size: 13px;
   line-height: 1.7;
@@ -540,6 +747,7 @@ onMounted(() => {
 .header-actions .el-button {
   color: #1f5bd8;
 }
+.run-card,
 .table-card,
 .detail-card {
   border-radius: 12px;
@@ -555,31 +763,43 @@ onMounted(() => {
   color: #8a94a6;
   font-size: 12px;
 }
+.run-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0 16px;
+}
+.sku-select {
+  width: 280px;
+}
+.hint {
+  width: 100%;
+  margin: 0;
+  color: #8a94a3;
+  font-size: 12px;
+  line-height: 1.6;
+}
 .inline-error {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 16px;
-  border: 1px solid #fbc4c4;
-  border-radius: 10px;
-  background: #fef0f0;
-  color: #c45656;
+  padding: 10px 14px;
+  border: 1px solid #f5c2c0;
+  border-radius: 8px;
+  background: #fef3f2;
+  color: #b42318;
   font-size: 13px;
-}
-.loading-placeholder {
-  min-height: 180px;
 }
 .pagination-bar {
   display: flex;
   justify-content: flex-end;
-  margin-top: 16px;
+  margin-top: 14px;
 }
 .drawer-body {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  min-height: 160px;
+  gap: 14px;
 }
 .drawer-actions {
   display: flex;
@@ -588,11 +808,45 @@ onMounted(() => {
   gap: 10px;
 }
 .action-hint {
-  flex: 1;
-  min-width: 220px;
-  color: #697483;
+  width: 100%;
+  color: #8a94a6;
   font-size: 12px;
   line-height: 1.6;
+}
+.loop-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.loop-step {
+  padding: 12px;
+  border: 1px solid #e6e8eb;
+  border-radius: 10px;
+  background: #fafbfc;
+}
+.loop-step-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.loop-step-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #1f5bd8;
+  color: #ffffff;
+  font-size: 12px;
+}
+.loop-step-detail {
+  margin: 8px 0 0;
+  color: #4b5563;
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-word;
 }
 .meta-grid {
   display: grid;
@@ -602,90 +856,39 @@ onMounted(() => {
 .meta-item {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  padding: 12px 14px;
-  border: 1px solid #eceff4;
-  border-radius: 10px;
-  background: #fafbfc;
-  min-width: 0;
+  gap: 4px;
 }
 .meta-label {
-  color: #697483;
+  color: #8a94a6;
   font-size: 12px;
 }
 .meta-value {
-  color: #24292f;
-  font-size: 15px;
-  overflow-wrap: anywhere;
+  font-size: 13px;
+  color: #1f2937;
+  word-break: break-all;
 }
 .reason-text,
 .explanation-text {
   margin: 0;
-  color: #24292f;
-  font-size: 14px;
-  line-height: 1.8;
-  overflow-wrap: anywhere;
+  color: #374151;
+  font-size: 13px;
+  line-height: 1.7;
   white-space: pre-wrap;
 }
-.reason-text {
-  margin-bottom: 12px;
-}
-.recommend-tag {
-  margin-left: 6px;
-}
-.payload-block {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 14px;
-}
-.payload-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 10px;
-}
-.payload-item {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 10px 12px;
-  border: 1px solid #eceff4;
-  border-radius: 8px;
-  background: #fafbfc;
-  min-width: 0;
-}
-.payload-key {
-  color: #697483;
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-.payload-value,
 .payload-text {
-  margin: 0;
-  padding: 8px 10px;
+  margin: 10px 0 0;
+  padding: 12px;
   border-radius: 8px;
-  background: #f5f7fa;
-  color: #24292f;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: #f6f8fa;
+  color: #374151;
   font-size: 12px;
   line-height: 1.6;
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  word-break: break-word;
 }
-.payload-item .payload-value {
-  padding: 0;
-  background: transparent;
-}
-.hint {
-  margin: 10px 0 0;
-  color: #8a94a6;
-  font-size: 12px;
-  line-height: 1.6;
-}
-@media (max-width: 760px) {
-  .page-header {
-    flex-direction: column;
+@media (max-width: 960px) {
+  .loop-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 </style>

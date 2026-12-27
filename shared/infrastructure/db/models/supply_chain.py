@@ -48,6 +48,7 @@ class PolicyVersionModel(Base):
     thresholds_json: Mapped[str] = mapped_column(Text, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    created_by: Mapped[str] = mapped_column(String(64), nullable=False, default="")
 
 
 class RunModel(Base):

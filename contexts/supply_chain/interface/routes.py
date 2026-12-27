@@ -34,6 +34,7 @@ from contexts.supply_chain.interface.dependencies import (
 from contexts.supply_chain.interface.schemas import (
     ControlPlaneRouteRequest,
     ReplenishmentScanCreateRequest,
+    ReplenishmentScanRunRequest,
     ReplenishmentScanScheduleUpdateRequest,
     ResumeRequest,
     RunCreateRequest,
@@ -75,6 +76,7 @@ _REJECT = Depends(require_permission(Permission.REJECT))
 _RESUME = Depends(require_permission(Permission.RESUME))
 _ROLLBACK = Depends(require_permission(Permission.ROLLBACK_POLICY))
 _MANAGE_SCAN_SCHEDULE = Depends(require_permission(Permission.MANAGE_SCAN_SCHEDULE))
+_DELETE_SCAN = Depends(require_permission(Permission.DELETE_SCAN))
 
 
 def _pagination(
@@ -98,6 +100,14 @@ def _scan_item_pagination(
     page_size: int = Query(default=100, ge=1, le=200, alias="pageSize"),
 ) -> tuple[int, int]:
     """解析补货扫描明细分页参数（每页默认 100、最多 200）。"""
+    return page, page_size
+
+
+def _candidate_pagination(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200, alias="pageSize"),
+) -> tuple[int, int]:
+    """解析待补货推荐分页参数（每页默认 50、最多 200）。"""
     return page, page_size
 
 
@@ -191,25 +201,30 @@ def preview_decision(
 
 @router.get("/replenishment-candidates")
 def list_replenishment_candidates(
-    limit: int = Query(default=10, ge=1, le=50),
+    status: ReplenishmentItemStatus | None = Query(default=None),
+    pagination: tuple[int, int] = Depends(_candidate_pagination),
     _role: Role = _READ,
     service: SupplyChainService = Depends(get_service),
 ) -> dict[str, Any]:
-    """读取最近一次成功补货扫描批次的成功建议（纯数据库查询，不调用 ERP）。
+    """分页读取最近一次成功补货扫描批次中有决策结果的明细（纯数据库查询，不调用 ERP）。
 
     Args:
-        limit: 最多返回的待补货建议数量（1~50，默认 10）。
+        status: 可选明细状态过滤（suggested/no_replenishment/stopped/failed）。
+        pagination: 分页参数（page、pageSize 默认 1/50、最大 200）。
         _role: 通过只读权限校验的角色（未使用）。
         service: 请求级供应链应用服务。
 
     Returns:
-        统一响应包装的待补货推荐（`scan` 批次摘要、`limit` 与 `items`）。
+        统一响应包装的待补货推荐（`scan` 批次摘要、`total/page/pageSize` 与 `items`）。
 
     Raises:
-        BadRequestError: limit 非法。
+        BadRequestError: 状态或分页参数非法。
     """
+    page, page_size = pagination
     with translate_domain_errors():
-        scan = service.list_replenishment_candidates(limit=limit)
+        scan = service.list_replenishment_candidates(
+            status=status, page=page, page_size=page_size
+        )
     return ok(serialize_replenishment_candidates(scan))
 
 
@@ -309,6 +324,33 @@ def get_replenishment_scan(
     return ok(serialize_replenishment_scan(scan))
 
 
+@router.delete("/replenishment-scans/{scanId}")
+def delete_replenishment_scan(
+    scanId: str,
+    role: Role = _DELETE_SCAN,
+    service: SupplyChainService = Depends(get_service),
+) -> dict[str, Any]:
+    """删除补货扫描批次及其明细（仅 planner）。
+
+    Args:
+        scanId: 扫描批次 ID。
+        role: 通过 delete_scan 权限校验的角色（仅 planner）。
+        service: 请求级供应链应用服务。
+
+    Returns:
+        统一响应包装的删除结果（`scanId` 与 `deleted=true`）。
+
+    Raises:
+        NotFoundError: 扫描批次不存在。
+        ConflictError: 扫描批次正在运行中，无法删除。
+    """
+    with translate_domain_errors():
+        deleted = service.delete_replenishment_scan(scanId, role=role)
+    if not deleted:
+        raise NotFoundError("扫描批次不存在")
+    return ok({"scanId": scanId, "deleted": True})
+
+
 @router.get("/replenishment-scans/{scanId}/items")
 def list_replenishment_scan_items(
     scanId: str,
@@ -349,6 +391,41 @@ def list_replenishment_scan_items(
             "pageSize": result["pageSize"],
         }
     )
+
+
+@router.post("/replenishment-scans/{scanId}/runs")
+def create_run_from_scan(
+    scanId: str,
+    body: ReplenishmentScanRunRequest,
+    role: Role = _RUN,
+    service: SupplyChainService = Depends(get_service),
+) -> dict[str, Any]:
+    """按指定扫描批次的明细快照创建补货运行（不重新调用 ERP 只读端口）。
+
+    Args:
+        scanId: 扫描批次 ID。
+        body: `{sku, idempotencyKey}`（拒绝未知字段）。
+        role: 通过 run 权限校验的角色（planner/buyer）。
+        service: 请求级供应链应用服务。
+
+    Returns:
+        统一响应包装的运行详情（含决策、供应商推荐、检查点与状态）。
+
+    Raises:
+        NotFoundError: 扫描批次或明细不存在。
+        BadRequestError: 批次未完成、SKU 无决策结果或请求参数非法。
+    """
+    with translate_domain_errors():
+        run = service.run_replenishment_from_scan(
+            scanId,
+            body.sku,
+            body.idempotency_key,
+            role=role,
+        )
+        if run is None:
+            raise NotFoundError("扫描批次或明细不存在")
+        checkpoint = service.get_run_checkpoint(run.run_id)
+    return ok(serialize_run_detail(run, checkpoint))
 
 
 @router.post("/replenishment-scans/{scanId}/retry-failed")

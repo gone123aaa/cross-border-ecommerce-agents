@@ -117,7 +117,7 @@ class PolicyThresholds:
 
 @dataclass(frozen=True)
 class ModulePolicy:
-    """模块策略版本：风险阈值 + 自治档 + 是否生效。"""
+    """模块策略版本：风险阈值 + 自治档 + 是否生效 + 创建时间与操作人。"""
 
     module_key: str
     version: str
@@ -125,6 +125,7 @@ class ModulePolicy:
     autonomy_level: AutonomyLevel = AutonomyLevel.AUTO
     is_active: bool = True
     created_at: datetime | None = None
+    created_by: str = ""
 
     def __post_init__(self) -> None:
         if not self.module_key.strip() or not self.version.strip():

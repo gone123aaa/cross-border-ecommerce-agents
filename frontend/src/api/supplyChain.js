@@ -40,11 +40,11 @@ export function fetchDemoDecision(params = {}, config = {}) {
 }
 
 /**
- * 获取待补货 SKU 推荐：读取最近一次成功补货扫描批次的建议（纯数据库查询，不调用 ERP）。
+ * 获取待补货 SKU 推荐：分页读取最近一次成功补货扫描批次中有决策结果的明细（纯数据库查询）。
  *
- * @param {{ limit?: number }} [params] 查询参数（驼峰）
+ * @param {{ status?: string, page?: number, pageSize?: number }} [params] 查询参数（驼峰）
  * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方内联展示错误）
- * @returns {Promise<{ scan: Record<string, unknown>|null, limit: number, items: Array<Record<string, unknown>> }>} 最近成功扫描摘要与待补货建议
+ * @returns {Promise<{ scan: Record<string, unknown>|null, total: number, page: number, pageSize: number, items: Array<Record<string, unknown>> }>} 最近成功扫描摘要与决策明细
  * @throws {Error} 请求失败时 reject
  */
 export function fetchReplenishmentCandidates(params = {}, config = {}) {
@@ -125,6 +125,35 @@ export function retryFailedReplenishmentScan(scanId, config = {}) {
   return request.post(
     `${BASE}/replenishment-scans/${encodePath(scanId)}/retry-failed`,
     null,
+    config
+  )
+}
+
+/**
+ * 删除补货扫描批次及其明细（仅 planner）。
+ *
+ * @param {string} scanId 扫描批次 ID
+ * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方展示错误）
+ * @returns {Promise<{ scanId: string, deleted: boolean }>} 删除结果
+ * @throws {Error} 请求失败时 reject（不存在 404、运行中 409、越权 403）
+ */
+export function deleteReplenishmentScan(scanId, config = {}) {
+  return request.delete(`${BASE}/replenishment-scans/${encodePath(scanId)}`, config)
+}
+
+/**
+ * 按扫描批次明细快照创建补货运行（不重新读取 ERP）。
+ *
+ * @param {string} scanId 扫描批次 ID
+ * @param {{ sku: string, idempotencyKey: string }} payload 运行参数（驼峰）
+ * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方展示错误）
+ * @returns {Promise<Record<string, unknown>>} 运行详情
+ * @throws {Error} 请求失败时 reject（批次/明细不存在 404、无决策结果或批次未完成 400）
+ */
+export function createRunFromScan(scanId, payload, config = {}) {
+  return request.post(
+    `${BASE}/replenishment-scans/${encodePath(scanId)}/runs`,
+    payload,
     config
   )
 }

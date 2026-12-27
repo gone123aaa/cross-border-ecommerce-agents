@@ -115,11 +115,12 @@ def serialize_policy(policy: dict[str, Any]) -> dict[str, Any]:
         "autonomyLevel": policy["autonomy_level"],
         "isActive": policy["is_active"],
         "createdAt": _iso(policy.get("created_at")),
+        "createdBy": policy.get("created_by", ""),
     }
 
 
 def serialize_module_policy(policy: ModulePolicy) -> dict[str, Any]:
-    """模块生效策略 camelCase 序列化（策略修改接口返回）。"""
+    """模块生效策略 camelCase 序列化（策略修改/版本列表接口返回）。"""
     return serialize_policy(
         {
             "module_key": policy.module_key,
@@ -129,6 +130,7 @@ def serialize_module_policy(policy: ModulePolicy) -> dict[str, Any]:
             "autonomy_level": policy.autonomy_level.value,
             "is_active": policy.is_active,
             "created_at": policy.created_at,
+            "created_by": policy.created_by,
         }
     )
 

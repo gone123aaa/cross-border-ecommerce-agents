@@ -135,15 +135,20 @@ class ReplenishmentScanRepository(Protocol):
         """批量保存扫描明细；同一批次 SKU 重复时抛 ValueError。"""
         ...
 
+    def get_item(self, scan_id: str, sku: str) -> ReplenishmentScanItem | None:
+        """按批次与 SKU 查询单条明细，不存在返回 None。"""
+        ...
+
     def list_items(
         self,
         scan_id: str,
         *,
         status: ReplenishmentItemStatus | None = None,
+        has_decision: bool = False,
         limit: int | None = None,
         offset: int = 0,
     ) -> list[ReplenishmentScanItem]:
-        """按批次列出明细（保持写入顺序），可按状态过滤并分页。"""
+        """按批次列出明细（保持写入顺序），可按状态/是否有决策结果过滤并分页。"""
         ...
 
     def count_items(
@@ -151,8 +156,13 @@ class ReplenishmentScanRepository(Protocol):
         scan_id: str,
         *,
         status: ReplenishmentItemStatus | None = None,
+        has_decision: bool = False,
     ) -> int:
-        """统计批次明细数量，可按状态过滤。"""
+        """统计批次明细数量，可按状态/是否有决策结果过滤。"""
+        ...
+
+    def delete_scan(self, scan_id: str) -> bool:
+        """删除批次及其全部明细；批次不存在返回 False。"""
         ...
 
     def mark_running_scans_failed(self, message: str) -> int:

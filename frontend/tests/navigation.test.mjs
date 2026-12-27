@@ -18,6 +18,8 @@ const ROUTE_RECORDS = {
   Approvals: { meta: { permission: 'read', roles: BUSINESS_ROLES } },
   Orders: { meta: { permission: 'read', roles: BUSINESS_ROLES } },
   Runs: { meta: { permission: 'read', roles: BUSINESS_ROLES } },
+  PurchaseExecution: { meta: { permission: 'read', roles: BUSINESS_ROLES } },
+  SupplyChainLoop: { meta: { permission: 'read', roles: BUSINESS_ROLES } },
   ProfitRecon: { meta: { permission: 'read', roles: PROFIT_ROLES } },
   ProfitReconDetail: { meta: { permission: 'read', roles: BUSINESS_ROLES, hidden: true } },
   AdsOperations: { meta: { permission: 'read', roles: BUSINESS_ROLES } }
@@ -95,11 +97,15 @@ test('NAV_MODULES 固定六个一级模块并保持需求顺序', () => {
   )
   assert.deepEqual(
     NAV_MODULES[2].items.map((item) => item.routeName),
-    ['Dashboard', 'Decision', 'Drafts', 'Approvals', 'Orders', 'Runs']
+    ['Dashboard', 'Decision', 'Drafts', 'PurchaseExecution', 'SupplyChainLoop']
   )
   assert.deepEqual(
     NAV_MODULES[2].items.map((item) => item.path),
-    ['/dashboard', '/decision', '/drafts', '/approvals', '/orders', '/runs']
+    ['/dashboard', '/decision', '/drafts', '/purchase-execution', '/supply-chain-loop']
+  )
+  assert.deepEqual(
+    NAV_MODULES[2].items.map((item) => item.title),
+    ['供应链计划看板', '补货决策', '采购计划', '采购执行', '供应链闭环']
   )
 })
 
@@ -112,7 +118,7 @@ test('buildMenuModules 按角色与路由权限构建启用模块：控制台仅
     )
     assert.deepEqual(
       menu.slice(0, 4).map((mod) => mod.items.length),
-      role === 'planner' ? [2, 2, 6, 1] : [1, 2, 6, 1]
+      role === 'planner' ? [2, 2, 5, 1] : [1, 2, 5, 1]
     )
     for (const mod of menu.slice(0, 3)) {
       assert.equal(mod.planning, false)
@@ -132,7 +138,7 @@ test('buildMenuModules 按角色与路由权限构建启用模块：控制台仅
     )
     assert.deepEqual(
       menu[2].items.map((item) => item.index),
-      ['/dashboard', '/decision', '/drafts', '/approvals', '/orders', '/runs']
+      ['/dashboard', '/decision', '/drafts', '/purchase-execution', '/supply-chain-loop']
     )
     assert.deepEqual(menu[3].items.map((item) => item.index), ['/profit-recon'])
     assert.equal(menu[4].planning, false)

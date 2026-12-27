@@ -536,3 +536,34 @@ export function buildOverviewSummary(overview) {
     ]
   }
 }
+
+/**
+ * 整理平台策略版本记录为展示行（新版本在前）。
+ *
+ * @param {{ activeVersion?: string, items?: Array<object> }|null|undefined} data 策略版本列表响应。
+ * @returns {Array<Record<string, unknown>>} 版本展示行列表；非法项被过滤。
+ */
+export function buildPolicyVersionRows(data) {
+  const source = data && typeof data === 'object' && !Array.isArray(data) ? data : {}
+  const items = Array.isArray(source.items) ? source.items : []
+  return items
+    .filter((item) => item && typeof item === 'object' && !Array.isArray(item))
+    .map((item) => {
+      const isActive = Boolean(item.isActive)
+      const autonomyLevel = formatText(item.autonomyLevel, '')
+      return {
+        version: formatText(item.version),
+        autoLimit: formatNumber(item.autoLimit),
+        approvalLimit: formatNumber(item.approvalLimit),
+        autonomyLevel,
+        autonomyLabel: labelOf(AUTONOMY_LEVEL_LABELS, autonomyLevel, EMPTY_TEXT),
+        isActive,
+        statusLabel: isActive ? '生效中' : '历史版本',
+        statusTagType: isActive ? 'success' : 'info',
+        createdAt: formatDateTime(item.createdAt),
+        createdBy: formatText(item.createdBy),
+        canActivate: !isActive,
+        canDelete: !isActive
+      }
+    })
+}

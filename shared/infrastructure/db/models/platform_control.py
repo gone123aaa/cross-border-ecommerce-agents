@@ -38,6 +38,7 @@ class PlatformPolicyModel(Base):
     autonomy_level: Mapped[str] = mapped_column(String(32), nullable=False, default="auto")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    created_by: Mapped[str] = mapped_column(String(64), nullable=False, default="")
 
 
 class PlatformLedgerModel(Base):

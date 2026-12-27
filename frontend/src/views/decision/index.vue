@@ -1,18 +1,7 @@
 <template>
   <div class="decision-page">
     <header class="page-header">
-      <div>
-        <h2>补货决策</h2>
-        <p>调用只读试算接口展示补货决策结果、供应商推荐与解释（不落库）；查询条件留空时使用后端默认参数。</p>
-      </div>
-      <el-button
-        v-if="canRun"
-        type="primary"
-        :disabled="!preview || loading"
-        @click="dialogVisible = true"
-      >
-        运行补货决策（落库）
-      </el-button>
+      <h2>补货决策</h2>
     </header>
 
     <el-card shadow="never" class="query-card">
@@ -85,6 +74,24 @@
         <el-button size="small" @click="loadCandidates">重新加载</el-button>
       </div>
       <template v-else>
+        <div class="candidate-filter-row">
+          <span class="candidate-hint">仅展示有决策结果的 SKU（建议补货 / 无需补货 / 已停止）</span>
+          <el-select
+            v-model="candidateStatusFilter"
+            size="small"
+            class="candidate-status-select"
+            placeholder="全部状态"
+            aria-label="推荐状态筛选"
+            @change="handleCandidateStatusChange"
+          >
+            <el-option
+              v-for="option in CANDIDATE_STATUS_OPTIONS"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+        </div>
         <el-table
           v-if="candidateRows.length"
           v-loading="candidatesLoading"
@@ -93,6 +100,19 @@
           stripe
         >
           <el-table-column prop="sku" label="商品 SKU" min-width="140" show-overflow-tooltip />
+          <el-table-column label="状态" min-width="100">
+            <template #default="{ row }">
+              <el-tag :type="row.statusTagType" size="small" disable-transitions>
+                {{ row.statusLabel }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column
+            prop="reasonText"
+            label="停止/失败原因"
+            min-width="150"
+            show-overflow-tooltip
+          />
           <el-table-column prop="suggestedQty" label="建议补货量" min-width="100" align="right" />
           <el-table-column prop="dailyAvg" label="日均销量" min-width="90" align="right" />
           <el-table-column prop="netGap" label="净缺口" min-width="90" align="right" />
@@ -113,10 +133,21 @@
             min-width="120"
             show-overflow-tooltip
           />
-          <el-table-column label="操作" min-width="72" align="center">
+          <el-table-column label="操作" min-width="180" align="center">
             <template #default="{ row }">
               <el-button link type="primary" title="填入 SKU 与观察日" @click="fillCandidate(row)">
                 填入
+              </el-button>
+              <el-button
+                v-if="canRun"
+                link
+                type="success"
+                :loading="generatingSku === row.sku"
+                :disabled="Boolean(generatingSku) || scanning"
+                title="按扫描快照生成补货决策并进入供应链闭环"
+                @click="generateRunFromCandidate(row)"
+              >
+                生成补货决策
               </el-button>
             </template>
           </el-table-column>
@@ -134,12 +165,22 @@
           }}
         </p>
         <p v-else class="candidate-hint">页面打开后自动读取最近一次成功扫描结果。</p>
+        <div v-if="candidateTotal > 0" class="pagination-bar candidate-pagination">
+          <el-pagination
+            :current-page="candidatePage"
+            :page-size="candidatePageSize"
+            :total="candidateTotal"
+            layout="total, prev, pager, next"
+            background
+            @current-change="handleCandidatePageChange"
+          />
+        </div>
         <div v-if="candidateScan" class="candidate-meta-row">
           <p class="candidate-meta">
             最近成功扫描：{{ candidateScan.finishedAt }}（观察日 {{ candidateScan.asOf }}）；扫描
             {{ candidateScan.scannedCount }} 个 SKU，生成建议 {{ candidateScan.suggestedCount }} 个，无补货
             {{ candidateScan.noReplenishmentCount }} 个，停止 {{ candidateScan.stoppedCount }} 个，失败
-            {{ candidateScan.failedCount }} 个
+            {{ candidateScan.failedCount }} 个；有决策结果 {{ candidateTotal }} 个
           </p>
           <div class="candidate-meta-actions">
             <el-button link type="primary" size="small" @click="openHistory">查看历史</el-button>
@@ -193,7 +234,7 @@
           <el-table-column prop="noReplenishmentCount" label="无补货" min-width="70" align="right" />
           <el-table-column prop="stoppedCount" label="停止" min-width="60" align="right" />
           <el-table-column prop="failedCount" label="失败" min-width="60" align="right" />
-          <el-table-column label="操作" min-width="170">
+          <el-table-column label="操作" min-width="240">
             <template #default="{ row }">
               <el-button link type="primary" @click="viewScanItems(row)">查看明细</el-button>
               <el-button
@@ -205,6 +246,16 @@
                 @click="retryFailedScan(row)"
               >
                 重试失败项
+              </el-button>
+              <el-button
+                v-if="canDeleteScanRole"
+                link
+                type="danger"
+                :disabled="deletingScanId === row.scanId || row.status === 'running'"
+                :loading="deletingScanId === row.scanId"
+                @click="deleteScanRecord(row)"
+              >
+                删除
               </el-button>
             </template>
           </el-table-column>
@@ -417,13 +468,6 @@
 
       <el-empty v-else-if="!loading" description="暂无试算结果，请填写条件后点击「试算」" />
     </div>
-
-    <RunDecisionDialog
-      v-model="dialogVisible"
-      :role="store.role"
-      :defaults="runDefaults"
-      @created="handleRunCreated"
-    />
   </div>
 </template>
 
@@ -431,13 +475,16 @@
 /**
  * 补货决策页：查询表单调用只读试算接口，展示 19 项决策指标、
  * 策略判定、推荐供应商与理由、决策解释与停止条件高亮；
- * 有 run 权限时可发起实际运行（落库），成功后跳转运行记录页携带 runId。
+ * 待补货 SKU 推荐（最近成功批次有决策结果明细：状态筛选/分页/填入/按快照生成补货决策）、
+ * 扫描历史（删除/失败重试）与定时扫描配置、手动扫描。
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   createReplenishmentScan,
+  createRunFromScan,
+  deleteReplenishmentScan,
   fetchDemoDecision,
   fetchReplenishmentCandidates,
   fetchReplenishmentScan,
@@ -449,14 +496,15 @@ import {
 } from '@/api/supplyChain'
 import { useUserStore } from '@/stores/user'
 import DecisionDetail from '@/components/DecisionDetail.vue'
-import RunDecisionDialog from '@/components/RunDecisionDialog.vue'
 import { formatText, todayDateString } from '@/utils/format'
 import {
-  CANDIDATE_RESULT_LIMIT,
+  CANDIDATE_PAGE_SIZE,
   buildReplenishmentScanPayload,
-  canRunDecision
+  canRunDecision,
+  validateScanRunForm
 } from '@/utils/supplyChain'
 import {
+  CANDIDATE_STATUS_OPTIONS,
   SCAN_ITEM_STATUS_OPTIONS,
   buildCandidateRows,
   buildPolicySummary,
@@ -466,6 +514,7 @@ import {
   buildScanSummary,
   buildStopAlert,
   buildSupplierPanel,
+  canDeleteScan,
   canManageScanSchedule,
   resolveCandidateFill,
   validateScanScheduleForm
@@ -484,13 +533,19 @@ const form = reactive({
 const preview = ref(null)
 const loading = ref(false)
 const errorMessage = ref('')
-const dialogVisible = ref(false)
-// 待补货 SKU 推荐：读取最近一次成功扫描批次（纯数据库查询，页面打开即加载）
+// 待补货 SKU 推荐：分页读取最近成功批次中有决策结果的明细（纯数据库查询，页面打开即加载）
 const candidatesLoading = ref(false)
 const candidateError = ref('')
 const candidateRows = ref([])
 const candidatesLoaded = ref(false)
 const candidateScan = ref(null)
+const candidateStatusFilter = ref('')
+const candidatePage = ref(1)
+const candidatePageSize = CANDIDATE_PAGE_SIZE
+const candidateTotal = ref(0)
+// 推荐行「生成补货决策」与历史批次「删除」进行中标识
+const generatingSku = ref('')
+const deletingScanId = ref('')
 // 手动扫描：后台异步执行，轮询批次详情直到完成或失败
 const scanning = ref(false)
 const activeScan = ref(null)
@@ -526,6 +581,7 @@ let lastParams = {}
 
 const canRun = computed(() => canRunDecision(store.role))
 const canManageSchedule = computed(() => canManageScanSchedule(store.role))
+const canDeleteScanRole = computed(() => canDeleteScan(store.role))
 const scheduleView = computed(() => buildScanScheduleView(schedule.value))
 const stopAlert = computed(() => buildStopAlert(preview.value?.stopCondition))
 const policySummary = computed(() => buildPolicySummary(preview.value))
@@ -533,16 +589,14 @@ const supplierPanel = computed(() => buildSupplierPanel(preview.value))
 const explanationText = computed(() => formatText(preview.value?.explanation))
 const candidateEmptyText = computed(() =>
   candidateScan.value
-    ? '最近一次成功扫描未生成补货建议'
-    : '暂无成功扫描批次，点击「立即扫描」生成补货建议'
+    ? candidateStatusFilter.value
+      ? '当前状态筛选下暂无补货决策结果'
+      : '最近一次成功扫描未生成补货决策结果'
+    : '暂无成功扫描批次，点击「立即扫描」生成补货决策'
 )
-const runDefaults = computed(() => ({
-  sku: preview.value?.sku || '',
-  asOf: preview.value?.asOf || ''
-}))
 
 /**
- * 读取最近一次成功扫描批次的待补货建议（纯数据库查询，秒开）；失败时内联展示错误。
+ * 分页读取最近一次成功扫描批次中有决策结果的明细（纯数据库查询，秒开）；失败时内联展示错误。
  *
  * @returns {Promise<void>} 无返回值。
  */
@@ -552,20 +606,47 @@ async function loadCandidates() {
   candidateError.value = ''
   try {
     const data = await fetchReplenishmentCandidates(
-      { limit: CANDIDATE_RESULT_LIMIT },
+      {
+        status: candidateStatusFilter.value,
+        page: candidatePage.value,
+        pageSize: candidatePageSize
+      },
       { silent: true }
     )
     candidateRows.value = buildCandidateRows(data)
+    candidateTotal.value = Number(data?.total) || 0
     candidateScan.value = buildScanSummary(data?.scan)
     candidatesLoaded.value = true
   } catch (err) {
     candidateRows.value = []
+    candidateTotal.value = 0
     candidateScan.value = null
     candidatesLoaded.value = false
     candidateError.value = err?.message || '请稍后重试'
   } finally {
     candidatesLoading.value = false
   }
+}
+
+/**
+ * 推荐状态筛选变化：回到第 1 页重新加载。
+ *
+ * @returns {void}
+ */
+function handleCandidateStatusChange() {
+  candidatePage.value = 1
+  loadCandidates()
+}
+
+/**
+ * 推荐列表翻页。
+ *
+ * @param {number} nextPage 目标页码。
+ * @returns {void}
+ */
+function handleCandidatePageChange(nextPage) {
+  candidatePage.value = nextPage
+  loadCandidates()
 }
 
 /**
@@ -607,6 +688,7 @@ async function waitForScan(scanId) {
       activeScan.value = buildScanSummary(detail)
       if (detail?.status === 'completed') {
         ElMessage.success('补货扫描完成，已刷新推荐列表')
+        candidatePage.value = 1
         await loadCandidates()
         await refreshHistoryAfterScan()
         return
@@ -663,6 +745,100 @@ async function retryFailedScan(scan) {
     activeScan.value = null
   } finally {
     retryingScanId.value = ''
+  }
+}
+
+/**
+ * 按扫描快照为推荐行生成补货决策并跳转供应链闭环页：二次确认后调用快照创建运行接口。
+ * 幂等键自动生成，不向用户展示。
+ *
+ * @param {{ sku?: string }} row 推荐行。
+ * @returns {Promise<void>} 无返回值。
+ */
+async function generateRunFromCandidate(row) {
+  if (!canRun.value || generatingSku.value || scanning.value) return
+  const sku = formatText(row?.sku, '')
+  const scanId = candidateScan.value?.scanId || ''
+  if (!sku) return
+  if (!scanId) {
+    ElMessage.warning('缺少扫描批次，请先完成一次补货扫描')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `确认按扫描批次快照为 ${sku} 生成补货决策？将创建补货决策、采购计划（供应商推荐）与采购执行（采购单/审批或自动执行）；不重新读取 ERP，观察日取扫描批次观察日。`,
+      '生成补货决策',
+      { type: 'warning', confirmButtonText: '确认生成', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  const idempotencyKey = `scan-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  const checked = validateScanRunForm({ sku, idempotencyKey })
+  if (!checked.valid) {
+    ElMessage.warning(checked.errors.sku || '参数不完整')
+    return
+  }
+  generatingSku.value = sku
+  try {
+    const created = await createRunFromScan(scanId, checked.payload, { silent: true })
+    ElMessage.success(`已生成补货决策运行 ${created?.runId || ''}`)
+    if (created?.runId) {
+      router.push({
+        path: '/supply-chain-loop',
+        query: { runId: String(created.runId) }
+      })
+    }
+  } catch (err) {
+    ElMessage.error(err?.message || '生成补货决策失败')
+  } finally {
+    generatingSku.value = ''
+  }
+}
+
+/**
+ * 删除扫描批次及其明细（仅 planner，二次确认）；成功后刷新历史与推荐列表，
+ * 若删除的是当前选中批次则清空明细，当前页删空时回退上一页。
+ *
+ * @param {{ scanId?: string, status?: string }} row 扫描历史行。
+ * @returns {Promise<void>} 无返回值。
+ */
+async function deleteScanRecord(row) {
+  if (!canDeleteScanRole.value || deletingScanId.value) return
+  const scanId = row?.scanId || ''
+  if (!scanId) return
+  if (row.status === 'running') {
+    ElMessage.warning('扫描正在进行中，无法删除')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `确认删除扫描批次 ${scanId}？将同时删除该批次全部明细且不可恢复。`,
+      '删除扫描记录',
+      { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  deletingScanId.value = scanId
+  try {
+    await deleteReplenishmentScan(scanId, { silent: true })
+    ElMessage.success('扫描记录已删除')
+    if (selectedScan.value?.scanId === scanId) {
+      selectedScan.value = null
+      itemRows.value = []
+      itemsTotal.value = 0
+      itemsError.value = ''
+    }
+    if (historyRows.value.length === 1 && historyPage.value > 1) {
+      historyPage.value -= 1
+    }
+    candidatePage.value = 1
+    await Promise.all([loadHistory(), loadCandidates()])
+  } catch (err) {
+    ElMessage.error(err?.message || '删除扫描记录失败')
+  } finally {
+    deletingScanId.value = ''
   }
 }
 
@@ -894,21 +1070,6 @@ function retryPreview() {
   return loadPreview(lastParams)
 }
 
-/**
- * 运行补货决策成功后跳转运行记录页并携带 runId 定位详情。
- *
- * @param {Record<string, unknown>} detail 运行详情。
- * @returns {void}
- */
-function handleRunCreated(detail) {
-  const runId = detail && detail.runId
-  if (!runId) {
-    ElMessage.info('运行已创建，请在运行记录中查看')
-    return
-  }
-  router.push({ path: '/runs', query: { runId: String(runId) } })
-}
-
 // 页面打开时自动读取最近一次成功扫描结果（纯 DB 秒开）与定时扫描配置。
 onMounted(() => {
   loadCandidates()
@@ -927,25 +1088,19 @@ onBeforeUnmount(() => {
 }
 .page-header {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
+  align-items: center;
+  justify-content: center;
   padding: 20px 24px;
   border-radius: 14px;
   background: linear-gradient(120deg, #0f2a5c 0%, #1f5bd8 60%, #3a8dff 100%);
   color: #ffffff;
+  text-align: center;
   box-shadow: 0 10px 24px rgb(15 42 92 / 16%);
 }
 .page-header h2 {
-  margin: 0 0 6px;
-  font-size: 20px;
-}
-.page-header p {
   margin: 0;
-  max-width: 720px;
-  color: rgb(255 255 255 / 82%);
-  font-size: 13px;
-  line-height: 1.7;
+  font-size: 20px;
+  font-weight: 700;
 }
 .query-card,
 .candidate-card,
@@ -1108,6 +1263,20 @@ onBeforeUnmount(() => {
 .schedule-error {
   color: #c45656;
 }
+.candidate-filter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.candidate-status-select {
+  width: 150px;
+}
+.candidate-pagination {
+  margin-top: 10px;
+}
 .candidate-meta-row {
   display: flex;
   align-items: center;
@@ -1166,9 +1335,6 @@ onBeforeUnmount(() => {
   }
 }
 @media (max-width: 760px) {
-  .page-header {
-    flex-direction: column;
-  }
   .query-form,
   .result-grid {
     grid-template-columns: 1fr;

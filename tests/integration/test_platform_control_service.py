@@ -14,6 +14,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from contexts.platform_control.application.service import PlatformConsoleService
 from contexts.platform_control.domain.errors import (
     PolicyUnavailableError,
+    PolicyVersionInUseError,
+    PolicyVersionNotFoundError,
     UnknownActionError,
     UnknownModuleError,
 )
@@ -260,28 +262,47 @@ def test_overview_lists_modules_policies_stats_and_system_flags(session_factory)
         }
 
 
-def test_update_policy_validates_updates_overview_and_changes_route_decision(session_factory):
+def test_update_policy_creates_new_version_and_changes_route_decision(session_factory):
     with session_factory() as session:
         service = _service(session)
         policy = service.update_policy(
             auto_limit=Decimal("5000"),
             approval_limit=Decimal("100000"),
             autonomy_level=AutonomyLevel.ASSISTED,
+            actor="planner",
         )
         assert policy.module_key == "supply_chain"
-        assert policy.version == "v1"
+        assert policy.version == "v2"
+        assert policy.created_by == "planner"
         assert policy.thresholds.auto_limit == Decimal("5000")
         assert policy.thresholds.approval_limit == Decimal("100000")
         assert policy.autonomy_level is AutonomyLevel.ASSISTED
         view = service.overview()["modules"][0]["policy"]
+        assert view["version"] == "v2"
         assert view["auto_limit"] == "5000"
         assert view["approval_limit"] == "100000"
         assert view["autonomy_level"] == "assisted"
+        assert view["created_by"] == "planner"
         result = service.route_action(
             module="supply_chain", action="create_purchase_order", amount=Decimal("4000")
         )
         assert result.decision is PolicyDecision.DENY
         assert result.autonomy_level is AutonomyLevel.ASSISTED
+        assert result.policy_version == "v2"
+
+        # 同参数保存不新建版本。
+        same = service.update_policy(
+            auto_limit=Decimal("5000"),
+            approval_limit=Decimal("100000"),
+            autonomy_level=AutonomyLevel.ASSISTED,
+            actor="planner",
+        )
+        assert same.version == "v2"
+        versions = service.list_policy_versions()
+        assert [item.version for item in versions] == ["v2", "v1"]
+        assert [item.is_active for item in versions] == [True, False]
+        assert [item.created_by for item in versions] == ["planner", "system"]
+
         with pytest.raises(ValueError):
             service.update_policy(
                 auto_limit=Decimal("100000"),
@@ -300,5 +321,30 @@ def test_update_policy_validates_updates_overview_and_changes_route_decision(ses
                 approval_limit=Decimal("2"),
                 autonomy_level="bad",  # type: ignore[arg-type]
             )
-        # 校验失败不得改动已保存策略
+        # 校验失败不得改动已保存策略，也不产生新版本。
+        assert service.overview()["modules"][0]["policy"]["version"] == "v2"
         assert service.overview()["modules"][0]["policy"]["auto_limit"] == "5000"
+        assert [item.version for item in service.list_policy_versions()] == ["v2", "v1"]
+
+
+def test_delete_policy_version_guards_active_and_missing(session_factory):
+    with session_factory() as session:
+        service = _service(session)
+        service.update_policy(
+            auto_limit=Decimal("5000"),
+            approval_limit=Decimal("100000"),
+            autonomy_level=AutonomyLevel.ASSISTED,
+            actor="planner",
+        )
+        with pytest.raises(PolicyVersionInUseError):
+            service.delete_policy_version("v2")
+        service.update_policy(
+            auto_limit=Decimal("6000"),
+            approval_limit=Decimal("100000"),
+            autonomy_level=AutonomyLevel.ASSISTED,
+            actor="planner",
+        )
+        service.delete_policy_version("v2")
+        assert [item.version for item in service.list_policy_versions()] == ["v3", "v1"]
+        with pytest.raises(PolicyVersionNotFoundError):
+            service.delete_policy_version("v2")

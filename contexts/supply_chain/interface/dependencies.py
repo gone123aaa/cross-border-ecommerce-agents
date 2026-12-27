@@ -23,6 +23,7 @@ from contexts.supply_chain.domain.models import (
     ReplenishmentScanSchedule,
     Role,
     ScanInProgressError,
+    ScanRunningError,
     StopConditionError,
 )
 from contexts.supply_chain.domain.rules import check_permission
@@ -289,6 +290,7 @@ def translate_domain_errors() -> Iterator[None]:
         IdempotencyConflictError,
         StopConditionError,
         ScanInProgressError,
+        ScanRunningError,
     ) as exc:
         raise ConflictError(str(exc)) from exc
     except ValueError as exc:

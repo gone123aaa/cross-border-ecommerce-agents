@@ -82,6 +82,7 @@ class Permission(StrEnum):
     ROLLBACK_POLICY = "rollback_policy"
     CONFIGURE_AUTONOMY = "configure_autonomy"
     MANAGE_SCAN_SCHEDULE = "manage_scan_schedule"
+    DELETE_SCAN = "delete_scan"
 
 
 class ApprovalStatus(StrEnum):
@@ -197,6 +198,13 @@ class ScanInProgressError(DomainError):
 
     def __init__(self) -> None:
         super().__init__("已有补货扫描正在执行")
+
+
+class ScanRunningError(DomainError):
+    """扫描批次正在运行中，禁止删除。"""
+
+    def __init__(self) -> None:
+        super().__init__("扫描正在进行中，无法删除")
 
 
 class DataSourceError(RuntimeError):

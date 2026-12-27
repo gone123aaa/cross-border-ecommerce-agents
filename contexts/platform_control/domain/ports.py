@@ -25,14 +25,23 @@ class PlatformControlRepository(Protocol):
         """列出各模块生效策略。"""
         ...
 
-    def update_active_policy(
+    def create_policy_version(
         self,
         *,
         module_key: str,
         thresholds: PolicyThresholds,
         autonomy_level: AutonomyLevel,
+        created_by: str = "",
     ) -> ModulePolicy:
-        """原地修改模块当前生效策略（阈值与自治档），并同步供应链生效策略。"""
+        """保存策略：与当前生效版本不同时新建下一版本并同步供应链生效策略。"""
+        ...
+
+    def list_policy_versions(self, module_key: str) -> list[ModulePolicy]:
+        """列出模块全部策略版本（新版本在前）。"""
+        ...
+
+    def delete_policy_version(self, *, module_key: str, version: str) -> None:
+        """删除未生效且未被引用的策略版本（同时删除平台与供应链记录）。"""
         ...
 
     def append_ledger(self, entry: LedgerEntry) -> LedgerEntry:

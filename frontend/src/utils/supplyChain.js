@@ -395,18 +395,53 @@ export function buildDemoDecisionQuery(params = {}) {
   return query
 }
 
-/** 待补货 SKU 目标返回数量（与后端 limit 默认值一致，最大 50）。 */
-export const CANDIDATE_RESULT_LIMIT = 10
+/** 待补货 SKU 推荐分页默认与最大每页条数（与后端 pageSize 默认 50、最大 200 一致）。 */
+export const CANDIDATE_PAGE_SIZE = 50
+export const CANDIDATE_PAGE_SIZE_MAX = 200
+
+/** 待补货推荐允许的状态过滤值（只返回有决策结果的明细）。 */
+const CANDIDATE_STATUSES = Object.freeze([
+  'suggested',
+  'no_replenishment',
+  'stopped',
+  'failed'
+])
 
 /**
- * 构建待补货 SKU 查询参数：返回数量限制在 1~50，默认 10。
+ * 构建待补货 SKU 推荐查询参数：分页 page≥1、pageSize 1~200（默认 1/50），仅保留合法状态过滤。
  *
- * @param {{ limit?: unknown }} [params] 查询参数。
- * @returns {{ limit: number }} 查询参数对象。
+ * @param {{ status?: unknown, page?: unknown, pageSize?: unknown }} [params] 查询参数。
+ * @returns {{ page: number, pageSize: number, status?: string }} 查询参数对象。
  */
 export function buildReplenishmentCandidateQuery(params = {}) {
   const source = params && typeof params === 'object' ? params : {}
-  return { limit: toPositiveInt(source.limit, CANDIDATE_RESULT_LIMIT, 50) }
+  const query = {
+    page: toPositiveInt(source.page, 1, Number.MAX_SAFE_INTEGER),
+    pageSize: toPositiveInt(source.pageSize, CANDIDATE_PAGE_SIZE, CANDIDATE_PAGE_SIZE_MAX)
+  }
+  const status = cleanQueryValue(source.status)
+  if (status && CANDIDATE_STATUSES.includes(status)) query.status = status
+  return query
+}
+
+/**
+ * 校验按扫描快照生成补货决策/运行供应链的表单并生成 camelCase 载荷。
+ *
+ * @param {{ sku?: unknown, idempotencyKey?: unknown }|null|undefined} form 表单状态。
+ * @returns {{ valid: boolean, errors: Record<string, string>, payload: { sku: string, idempotencyKey: string } }} 校验结果与载荷。
+ */
+export function validateScanRunForm(form) {
+  const source = form && typeof form === 'object' ? form : {}
+  const sku = cleanQueryValue(source.sku)
+  const idempotencyKey = cleanQueryValue(source.idempotencyKey)
+  const errors = {}
+  if (!sku) errors.sku = '请选择商品 SKU'
+  if (!idempotencyKey) errors.idempotencyKey = '缺少幂等键'
+  return {
+    valid: Object.keys(errors).length === 0,
+    errors,
+    payload: { sku, idempotencyKey }
+  }
 }
 
 /**

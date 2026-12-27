@@ -215,29 +215,34 @@ def test_candidates_read_latest_completed_scan_without_erp_calls(tmp_path: Path)
     harness = Harness(tmp_path, master=master)
     try:
         service = harness.service()
-        empty = service.list_replenishment_candidates(limit=10)
+        empty = service.list_replenishment_candidates()
         assert empty.scan is None
         assert empty.items == []
-        assert empty.limit == 10
+        assert empty.total == 0
+        assert empty.page == 1
+        assert empty.page_size == 50
 
         scan = service.run_replenishment_scan(as_of=AS_OF, role=Role.PLANNER)
         # 后续任何 ERP 读取失败都不影响读库接口。
         master.errors["load_scan_context"] = DataSourceError("erp down")
         master.errors["daily_avg"] = DataSourceError("erp down")
 
-        result = harness.service().list_replenishment_candidates(limit=1)
+        result = harness.service().list_replenishment_candidates(page_size=1)
         assert result.scan is not None and result.scan.scan_id == scan.scan_id
         assert result.scan.as_of == AS_OF
         assert result.scan.status is ReplenishmentScanStatus.COMPLETED
         assert result.scan.suggested_count == 2
-        assert result.limit == 1
+        assert result.page_size == 1
+        assert result.total == 2
         assert [item.sku for item in result.items] == [SKU]
         assert result.items[0].status is ReplenishmentItemStatus.SUGGESTED
 
-        result_two = harness.service().list_replenishment_candidates(limit=10)
+        result_two = harness.service().list_replenishment_candidates()
         assert [item.sku for item in result_two.items] == [SKU, "SKU-2"]
         with pytest.raises(ValueError):
-            service.list_replenishment_candidates(limit=0)
+            service.list_replenishment_candidates(page=0)
+        with pytest.raises(ValueError):
+            service.list_replenishment_candidates(page_size=201)
     finally:
         harness.close()
 
@@ -341,7 +346,7 @@ def test_scan_uses_default_as_of_and_marks_all_failed_batch_failed(tmp_path: Pat
         assert harness.scan_repo().list_items(fatal.scan_id) == []
 
         # 推荐列表仍读取最近一次成功批次（first），不受失败批次影响。
-        candidates = harness.service().list_replenishment_candidates(limit=10)
+        candidates = harness.service().list_replenishment_candidates()
         assert candidates.scan is not None
         assert candidates.scan.scan_id == first.scan_id
         assert [item.sku for item in candidates.items] == [SKU]
@@ -362,7 +367,7 @@ def test_scan_start_blocks_concurrent_and_mark_interrupted_failed(tmp_path: Path
         assert started.status is ReplenishmentScanStatus.RUNNING
         assert started.finished_at is None
         # 运行中批次不作为成功结果返回。
-        assert harness.service().list_replenishment_candidates(limit=10).scan is None
+        assert harness.service().list_replenishment_candidates().scan is None
         with pytest.raises(ScanInProgressError):
             harness.service().start_replenishment_scan(as_of=AS_OF, role=Role.BUYER)
 

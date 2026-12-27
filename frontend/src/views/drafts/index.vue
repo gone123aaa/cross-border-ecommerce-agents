@@ -3,9 +3,9 @@
     <!-- 页面标题与刷新操作 -->
     <section class="page-header">
       <div>
-        <h1>补货建议</h1>
+        <h1>采购计划</h1>
         <p>
-          查看运行生成的补货草稿、关联决策与供应商评分；有运行权限且草稿处于「草稿」状态时，可生成采购订单。
+          查看运行生成的采购方案草稿、关联补货决策与推荐供应商评分；有运行权限且草稿处于「草稿」状态时，可生成采购订单。
         </p>
       </div>
       <div class="header-actions">
@@ -465,7 +465,7 @@ function goToOrder() {
     ElMessage.warning('未返回采购订单编号，请前往采购订单页查看')
     return
   }
-  router.push({ path: '/orders', query: { poId: String(poId) } })
+  router.push({ path: '/purchase-execution', query: { tab: 'orders', poId: String(poId) } })
 }
 
 onMounted(() => {
