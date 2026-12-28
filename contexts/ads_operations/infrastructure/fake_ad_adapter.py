@@ -35,6 +35,10 @@ class FakeAdTrafficRepository:
                     "currency": query.currency,
                     "attribution_window_days": query.attribution_window_days,
                     "campaign_id": query.campaign_id,
+                    "date_from": (
+                        query.date_from.isoformat() if query.date_from is not None else None
+                    ),
+                    "date_to": query.date_to.isoformat() if query.date_to is not None else None,
                 },
             )
         )
@@ -46,6 +50,15 @@ class FakeAdTrafficRepository:
         dropped_by_currency = 0
         dropped_by_window = 0
         for row in self.rows:
+            # 第 202 轮 G7：行带 business_date 时按查询日期窗口过滤（用于本期/前期环比）；
+            # 未带日期的既有夹具行保持原行为（始终返回）
+            if (
+                query.date_from is not None
+                and query.date_to is not None
+                and row.business_date is not None
+                and not (query.date_from <= row.business_date <= query.date_to)
+            ):
+                continue
             if row.dimension and row.dimension != query.dimension.value:
                 continue
             if query.campaign_id and str(row.campaign_id) != str(query.campaign_id).strip():

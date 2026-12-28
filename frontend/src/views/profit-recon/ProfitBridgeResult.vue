@@ -94,7 +94,7 @@
         </el-table-column>
       </el-table>
       <p v-if="invoiceEvidenceView.droppedInvoiceCount" class="invoice-hint">
-        本地过滤丢弃 {{ invoiceEvidenceView.droppedInvoiceCount }} 张无法归属到当前 SKU 的发票
+        本地过滤丢弃 {{ invoiceEvidenceView.droppedInvoiceCount }} 张无法归属到当前 SKU 的发票（含非采购/作废/期间外等）
       </p>
     </template>
 

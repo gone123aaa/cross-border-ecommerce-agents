@@ -8,7 +8,11 @@ from shared.infrastructure.config import Settings
 
 def _settings() -> Settings:
     # 测试显式构造配置，不依赖本机 .env。
-    return Settings(database_url="sqlite:///:memory:", jwt_secret="unit-test-jwt-secret")
+    return Settings(
+        _env_file=None,
+        database_url="sqlite:///:memory:",
+        jwt_secret="unit-test-jwt-secret",
+    )
 
 
 def test_health_returns_ok_envelope() -> None:

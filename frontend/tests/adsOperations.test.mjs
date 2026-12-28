@@ -19,12 +19,14 @@ import {
   buildGroupRows,
   buildInventoryCardView,
   buildContributionPrefillFromProfit,
+  hasInventoryPrefillValues,
   buildInventoryPrefillFromDecision,
   applyInventoryPrefill,
   buildObservationCutoffView,
   buildOperatingModeView,
   buildSearchTermReviewView,
   buildQualityItems,
+  buildSpendPeriodComparisonView,
   buildRefusalItems,
   buildWeightedRows,
   canApproveAdsExperiment,
@@ -892,4 +894,202 @@ test('第199轮4②：广告页接入利润桥带入（两步本地只读，不�
   assert.match(source, /从利润桥带入/)
   assert.match(source, /profitPrefillLoading/)
   assert.match(source, /profit_bridge/)
+})
+
+test('第202轮O197-1：供应商侧停止（no_compliant_supplier/budget_conflict）仍带入库存侧三字段，ETA 不产出', () => {
+  const base = {
+    sku: 'TEE-RD-S',
+    asOf: '2026-11-19',
+    onHand: 4,
+    fba: 8,
+    dailyAvg: 2,
+    targetArrivalDate: '2026-12-09'
+  }
+  for (const [code, label] of [
+    ['no_compliant_supplier', '无合规供应商'],
+    ['budget_conflict', '预算冲突']
+  ]) {
+    const prefill = buildInventoryPrefillFromDecision({ ...base, stopCondition: code })
+    assert.equal(prefill.stopped, true)
+    assert.equal(prefill.availableStock, 12)
+    assert.equal(prefill.dailySales, 2)
+    assert.equal(prefill.availableDays, 6)
+    assert.equal(prefill.replenishEta, undefined)
+    assert.ok(
+      prefill.warnings.includes(
+        `供应链试算在供应商侧停止（${label}）——库存侧数据仍带入，补货 ETA 未产出`
+      )
+    )
+    assert.equal(prefill.sourceNote, '')
+  }
+})
+
+test('第202轮O197-1：供应商侧停止时部分缺失只产出有效字段，ETA 缺失/非法走既有警告', () => {
+  const partial = buildInventoryPrefillFromDecision({
+    asOf: '2026-11-19',
+    onHand: 4,
+    dailyAvg: 0,
+    targetArrivalDate: '2026-12-09',
+    stopCondition: 'no_compliant_supplier'
+  })
+  assert.equal(partial.stopped, true)
+  assert.equal(partial.availableStock, undefined)
+  assert.equal(partial.availableDays, undefined)
+  assert.equal(partial.dailySales, 0)
+  assert.equal(partial.replenishEta, undefined)
+  assert.ok(partial.warnings.some((w) => w.includes('缺少库存字段')))
+  assert.ok(partial.warnings.some((w) => w.includes('无销量数据，覆盖天数不可算')))
+  assert.ok(partial.warnings.some((w) => w.includes('库存侧数据仍带入')))
+
+  const missingEta = buildInventoryPrefillFromDecision({
+    asOf: '2026-11-19',
+    onHand: 4,
+    fba: 8,
+    dailyAvg: 2,
+    stopCondition: 'budget_conflict'
+  })
+  assert.equal(missingEta.availableStock, 12)
+  assert.equal(missingEta.availableDays, 6)
+  assert.equal(missingEta.replenishEta, undefined)
+  assert.ok(missingEta.warnings.some((w) => w.includes('缺少目标到货日期')))
+  assert.ok(missingEta.warnings.some((w) => w.includes('预算冲突')))
+
+  const badEta = buildInventoryPrefillFromDecision({
+    asOf: '2026-11-19',
+    onHand: 4,
+    fba: 8,
+    dailyAvg: 2,
+    targetArrivalDate: '2026-02-30',
+    stopCondition: 'no_compliant_supplier'
+  })
+  assert.equal(badEta.availableStock, 12)
+  assert.equal(badEta.replenishEta, undefined)
+  assert.ok(badEta.warnings.some((w) => w.includes('日期非法')))
+
+  const allMissing = buildInventoryPrefillFromDecision({
+    asOf: '2026-11-19',
+    stopCondition: 'no_compliant_supplier'
+  })
+  assert.equal(allMissing.stopped, true)
+  assert.equal(allMissing.availableStock, undefined)
+  assert.equal(allMissing.dailySales, undefined)
+  assert.equal(allMissing.availableDays, undefined)
+  assert.equal(allMissing.replenishEta, undefined)
+  assert.equal(hasInventoryPrefillValues(allMissing), false)
+  assert.ok(allMissing.warnings.some((w) => w.includes('缺少库存字段')))
+  assert.ok(allMissing.warnings.some((w) => w.includes('无销量数据，覆盖天数不可算')))
+})
+
+test('第202轮O197-1：其他停止码仍整体短路不产出任何字段', () => {
+  const demo = {
+    asOf: '2026-11-19',
+    onHand: 4,
+    fba: 8,
+    dailyAvg: 2,
+    targetArrivalDate: '2026-12-09'
+  }
+  for (const [code, label] of [
+    ['missing_sales', '缺少销量数据'],
+    ['invalid_carton', '箱规无效'],
+    ['late_shipment', 'late_shipment']
+  ]) {
+    const prefill = buildInventoryPrefillFromDecision({ ...demo, stopCondition: code })
+    assert.equal(prefill.stopped, true)
+    assert.equal(prefill.availableStock, undefined)
+    assert.equal(prefill.dailySales, undefined)
+    assert.equal(prefill.availableDays, undefined)
+    assert.equal(prefill.replenishEta, undefined)
+    assert.equal(prefill.sourceNote, '')
+    assert.equal(prefill.warnings.length, 1)
+    assert.ok(prefill.warnings[0].includes(label))
+    assert.ok(prefill.warnings[0].includes('未带入库存与补货数据'))
+    assert.equal(hasInventoryPrefillValues(prefill), false)
+  }
+})
+
+test('第202轮O197-1：页面供应商侧停止有产出时仍应用预填并内联提示停因与已带入说明', async () => {
+  assert.equal(hasInventoryPrefillValues({ availableStock: 12 }), true)
+  assert.equal(hasInventoryPrefillValues({ dailySales: 0 }), true)
+  assert.equal(hasInventoryPrefillValues({}), false)
+  assert.equal(hasInventoryPrefillValues(null), false)
+
+  const { readFileSync } = await import('node:fs')
+  const source = readFileSync(
+    new URL('../src/views/ads-operations/index.vue', import.meta.url),
+    'utf8'
+  )
+  assert.match(source, /hasInventoryPrefillValues/)
+  assert.match(source, /prefill\.stopped/)
+  assert.match(source, /applyInventoryPrefill\(decisionForm, prefill\)/)
+})
+
+test('第202轮G7：buildSpendPeriodComparisonView 展示花费环比事实（降级/缺失不渲染）', async () => {
+  const view = buildSpendPeriodComparisonView({
+    spendPeriodComparison: {
+      available: true,
+      message: '',
+      note: 'ADS-002：花费上升不等于浪费——不设判定阈值、不输出「浪费/正常」结论。',
+      currentWindow: { from: '2026-01-08', to: '2026-01-14' },
+      previousWindow: { from: '2026-01-01', to: '2026-01-07' },
+      rows: [
+        {
+          currency: 'USD',
+          attributionWindowDays: 7,
+          spendCurrent: 16000,
+          spendPrevious: 12000,
+          spendChangePct: 33.33,
+          attributedSalesCurrent: 100000,
+          attributedSalesPrevious: 100000,
+          attributedSalesChangePct: 0
+        },
+        {
+          currency: 'CNY',
+          attributionWindowDays: 7,
+          spendCurrent: 4000,
+          spendPrevious: null,
+          spendChangePct: null,
+          attributedSalesCurrent: 10000,
+          attributedSalesPrevious: null,
+          attributedSalesChangePct: null
+        }
+      ]
+    }
+  })
+  assert.ok(view)
+  assert.equal(view.currentWindow, '2026-01-08~2026-01-14')
+  assert.equal(view.previousWindow, '2026-01-01~2026-01-07')
+  assert.match(view.note, /花费上升不等于浪费/)
+  assert.equal(view.rows.length, 2)
+  assert.equal(view.rows[0].currency, 'USD')
+  assert.equal(view.rows[0].window, '7 天')
+  assert.equal(view.rows[0].spendCurrent, '$160.00')
+  assert.equal(view.rows[0].spendPrevious, '$120.00')
+  assert.equal(view.rows[0].spendChange, '+33.33%')
+  assert.equal(view.rows[0].attributedSalesCurrent, '$1,000.00')
+  assert.equal(view.rows[0].attributedSalesPrevious, '$1,000.00')
+  assert.equal(view.rows[0].attributedSalesChange, '0.00%')
+  assert.equal(view.rows[1].currency, 'CNY')
+  assert.equal(view.rows[1].spendCurrent, '¥40.00')
+  assert.equal(view.rows[1].spendPrevious, '—')
+  assert.equal(view.rows[1].spendChange, '—')
+  assert.equal(view.rows[1].attributedSalesPrevious, '—')
+  assert.equal(view.rows[1].attributedSalesChange, '—')
+
+  assert.equal(
+    buildSpendPeriodComparisonView({
+      spendPeriodComparison: { available: false, message: '前期窗口无可用广告数据', rows: [] }
+    }),
+    null
+  )
+  assert.equal(buildSpendPeriodComparisonView({}), null)
+  assert.equal(buildSpendPeriodComparisonView(null), null)
+
+  const { readFileSync } = await import('node:fs')
+  const source = readFileSync(
+    new URL('../src/views/ads-operations/index.vue', import.meta.url),
+    'utf8'
+  )
+  assert.match(source, /buildSpendPeriodComparisonView/)
+  assert.match(source, /花费环比对照（ADS-002）/)
+  assert.match(source, /spendComparisonView/)
 })

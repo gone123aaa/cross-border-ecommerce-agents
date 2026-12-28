@@ -379,3 +379,27 @@ def test_custom_policy_thresholds_route_medium_amount_to_approval():
     assert decision.cargo_value == Decimal("10000")
     assert decision.risk_level == RiskLevel.MEDIUM
     assert decision.approval_route == ApprovalRoute.APPROVAL
+
+
+def test_n2_guard_explanation_case_insensitive_and_consistent_with_ads() -> None:
+    """N2：供应链守卫大小写不敏感，且与模块四守卫输出逐字一致（191 一致性延续）。"""
+    from contexts.ads_operations.domain.rules import guard_explanation as ads_guard
+    from contexts.supply_chain.domain.rules import guard_explanation as supply_guard
+
+    samples = [
+        (
+            "This Proves ads CaUsed waste; Confirmed Ineffective result; "
+            "Platform Error And OverCharge 说明。"
+        ),
+        "proves 与 PrOvEs 与 PROVES",
+        "SKU TEE-RD-S 建议补货 72 件，已证实且导致浪费。",
+        "ROAS 8.0，数据正常。",
+    ]
+    for sample in samples:
+        assert supply_guard(sample) == ads_guard(sample)
+
+    cleaned, hits = supply_guard("This Proves ads CaUsed waste.")
+    assert "【待验证假设】" in cleaned
+    for residual in ("proves", "caused"):
+        assert residual not in cleaned.lower()
+    assert {"proves", "caused"} <= set(hits)

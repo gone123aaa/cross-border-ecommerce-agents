@@ -483,3 +483,17 @@ test('第199轮用途2：buildInvoiceEvidenceView 展示有发票/待补/降级/
     assert.match(source, /invoiceEvidenceView/)
   }
 })
+
+test('第201轮O200-2：丢弃计数提示注明过滤口径（含非采购/作废/期间外等）', async () => {
+  const { readFileSync } = await import('node:fs')
+  for (const name of ['ProfitBridgeResult.vue', 'ReconciliationResult.vue']) {
+    const source = readFileSync(
+      new URL(`../src/views/profit-recon/${name}`, import.meta.url),
+      'utf8'
+    )
+    assert.match(
+      source,
+      /本地过滤丢弃 \{\{ invoiceEvidenceView\.droppedInvoiceCount \}\} 张无法归属到当前 SKU 的发票（含非采购\/作废\/期间外等）/
+    )
+  }
+})

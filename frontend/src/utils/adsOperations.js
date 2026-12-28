@@ -952,15 +952,28 @@ export function buildInventoryPrefillFromDecision(demo) {
     result.warnings.push('供应链试算未返回数据，未带入库存与补货信息')
     return result
   }
-  if (source.stopCondition) {
+  const stopCode = source.stopCondition ? String(source.stopCondition) : ''
+  // 第 202 轮 O197-1：供应商/预算阶段停止时 decision 已构建，库存侧数据仍有效
+  const supplierSideStop =
+    stopCode !== '' &&
+    (stopCode === 'no_compliant_supplier' || stopCode === 'budget_conflict')
+  if (stopCode && !supplierSideStop) {
     result.stopped = true
-    const code = String(source.stopCondition)
-    const label = STOP_REASON_LABELS[code]
-    result.warnings.push(`供应链试算已停止（${label || code}），未带入库存与补货数据`)
+    const label = STOP_REASON_LABELS[stopCode]
+    result.warnings.push(`供应链试算已停止（${label || stopCode}），未带入库存与补货数据`)
     return result
   }
-  const asOf = typeof source.asOf === 'string' && source.asOf.trim() ? source.asOf.trim() : ''
-  result.sourceNote = `补货 ETA = 观察日 + 交期，即今日下追单最早到货；来源：供应链试算（观察日 ${asOf || '—'}）`
+  if (supplierSideStop) {
+    result.stopped = true
+    const label = STOP_REASON_LABELS[stopCode]
+    result.warnings.push(
+      `供应链试算在供应商侧停止（${label || stopCode}）——库存侧数据仍带入，补货 ETA 未产出`
+    )
+  }
+  if (!supplierSideStop) {
+    const asOf = typeof source.asOf === 'string' && source.asOf.trim() ? source.asOf.trim() : ''
+    result.sourceNote = `补货 ETA = 观察日 + 交期，即今日下追单最早到货；来源：供应链试算（观察日 ${asOf || '—'}）`
+  }
 
   let availableStock
   if (isFiniteNumber(source.onHand) && isFiniteNumber(source.fba)) {
@@ -988,7 +1001,14 @@ export function buildInventoryPrefillFromDecision(demo) {
   }
 
   const rawEta = source.targetArrivalDate
-  if (rawEta === null || rawEta === undefined || rawEta === '') {
+  if (supplierSideStop) {
+    // 供应商侧停止即便 targetArrivalDate 有效也不产出 ETA；缺失/非法走既有 warning 分支
+    if (rawEta === null || rawEta === undefined || rawEta === '') {
+      result.warnings.push('缺少目标到货日期，补货 ETA 未带入')
+    } else if (!isValidIsoDate(rawEta)) {
+      result.warnings.push('目标到货日期非法，补货 ETA 未带入')
+    }
+  } else if (rawEta === null || rawEta === undefined || rawEta === '') {
     result.warnings.push('缺少目标到货日期，补货 ETA 未带入')
   } else if (!isValidIsoDate(rawEta)) {
     result.warnings.push('目标到货日期非法，补货 ETA 未带入')
@@ -996,6 +1016,19 @@ export function buildInventoryPrefillFromDecision(demo) {
     result.replenishEta = String(rawEta).trim()
   }
   return result
+}
+
+/**
+ * 第 202 轮 O197-1：判断预填结果是否实际产出了任意表单字段（用于供应商侧停止时决定是否应用预填）。
+ *
+ * @param {Record<string, unknown>|null|undefined} prefill 预填结果。
+ * @returns {boolean} 至少一个字段有效返回 true。
+ */
+export function hasInventoryPrefillValues(prefill) {
+  if (!prefill || typeof prefill !== 'object') return false
+  return ['availableStock', 'dailySales', 'availableDays', 'replenishEta'].some(
+    (key) => prefill[key] !== undefined && prefill[key] !== null && prefill[key] !== ''
+  )
 }
 
 /**
@@ -1072,4 +1105,56 @@ export function buildContributionPrefillFromProfit(record) {
   result.value = text
   result.sourceNote = `来自最新利润桥快照 ${id}（期间 ${start}~${end}，SKU ${skuText}，币种 ${currency}）：贡献率即广告前口径（advertising_fee 未扣）；原值 ${text}，不做单位换算`
   return result
+}
+
+/**
+ * 第 202 轮 G7：整理花费环比对照（ADS-002）展示视图。
+ *
+ * 降级（available=false）/旧快照无键/无行时返回 null（不渲染）；仅呈现两期事实变化，
+ * 不输出「浪费/正常」判定。
+ *
+ * @param {Record<string, unknown>|null|undefined} result 广告分析结果快照。
+ * @returns {{ rows: Array<Record<string, string>>, note: string, currentWindow: string, previousWindow: string }|null} 展示视图。
+ */
+export function buildSpendPeriodComparisonView(result) {
+  const comparison = result && typeof result === 'object' ? result.spendPeriodComparison : null
+  if (
+    !comparison ||
+    typeof comparison !== 'object' ||
+    Array.isArray(comparison) ||
+    comparison.available !== true
+  ) {
+    return null
+  }
+  const formatPctChange = (value) => {
+    if (value === null || value === undefined || value === '') return EMPTY_TEXT
+    const number = Number(value)
+    if (!Number.isFinite(number)) return EMPTY_TEXT
+    const sign = number > 0 ? '+' : ''
+    return `${sign}${number.toFixed(2)}%`
+  }
+  const formatWindow = (window) => {
+    if (!window || typeof window !== 'object') return EMPTY_TEXT
+    if (!window.from || !window.to) return EMPTY_TEXT
+    return `${window.from}~${window.to}`
+  }
+  const rows = (Array.isArray(comparison.rows) ? comparison.rows : [])
+    .filter((row) => row && typeof row === 'object')
+    .map((row) => ({
+      currency: formatText(row.currency),
+      window: `${formatInteger(row.attributionWindowDays)} 天`,
+      spendCurrent: formatCents(row.spendCurrent, row.currency),
+      spendPrevious: formatCents(row.spendPrevious, row.currency),
+      spendChange: formatPctChange(row.spendChangePct),
+      attributedSalesCurrent: formatCents(row.attributedSalesCurrent, row.currency),
+      attributedSalesPrevious: formatCents(row.attributedSalesPrevious, row.currency),
+      attributedSalesChange: formatPctChange(row.attributedSalesChangePct)
+    }))
+  if (!rows.length) return null
+  return {
+    rows,
+    note: comparison.note ? String(comparison.note) : '',
+    currentWindow: formatWindow(comparison.currentWindow),
+    previousWindow: formatWindow(comparison.previousWindow)
+  }
 }

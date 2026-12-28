@@ -856,3 +856,265 @@ def test_g3_analyze_reports_local_filter_dropped_rows_and_truncated_details(
         assert "已拉取 1 行" in truncated["message"]
         assert "已覆盖活动 1 个" in truncated["message"]
         assert "可能少采高花费活动" in truncated["message"]
+
+
+def _spend_row(
+    *,
+    business_date,
+    currency="USD",
+    window=7,
+    campaign_id=1,
+    keyword_text="kw",
+    spend_cents=1000,
+    sales_cents=5000,
+):
+    from datetime import date as date_cls
+
+    return AdTrafficRow(
+        dimension="keywords",
+        campaign_id=campaign_id,
+        keyword_text=keyword_text,
+        currency=currency,
+        attribution_window_days=window,
+        impressions=10000,
+        clicks=200,
+        attributed_orders=20,
+        spend_cents=spend_cents,
+        attributed_sales_cents=sales_cents,
+        business_date=date_cls.fromisoformat(business_date),
+    )
+
+
+def test_g7_spend_period_comparison_buckets_windows_facts_and_regression(
+    session_factory: sessionmaker[Session],
+) -> None:
+    """G7 ADS-002：主分析按 (币种, 窗口) 呈现本期/前期花费与归因销售环比事实，不设阈值结论。"""
+    from datetime import date
+
+    rows = [
+        _spend_row(
+            business_date="2026-01-08",
+            campaign_id=1,
+            keyword_text="a",
+            spend_cents=10000,
+            sales_cents=80000,
+        ),
+        _spend_row(
+            business_date="2026-01-14",
+            campaign_id=2,
+            keyword_text="b",
+            spend_cents=6000,
+            sales_cents=20000,
+        ),
+        _spend_row(
+            business_date="2026-01-05",
+            campaign_id=1,
+            keyword_text="a",
+            spend_cents=9000,
+            sales_cents=80000,
+        ),
+        _spend_row(
+            business_date="2026-01-01",
+            campaign_id=2,
+            keyword_text="b",
+            spend_cents=3000,
+            sales_cents=20000,
+        ),
+        _spend_row(
+            business_date="2026-01-10",
+            currency="CNY",
+            window=7,
+            campaign_id=3,
+            keyword_text="c",
+            spend_cents=4000,
+            sales_cents=10000,
+        ),
+        _spend_row(
+            business_date="2026-01-03",
+            currency="USD",
+            window=14,
+            campaign_id=4,
+            keyword_text="d",
+            spend_cents=2000,
+            sales_cents=5000,
+        ),
+    ]
+    traffic = FakeAdTrafficRepository(rows=rows)
+    query = AdTrafficQuery(
+        dimension=AdDimension.KEYWORDS,
+        date_from=date(2026, 1, 8),
+        date_to=date(2026, 1, 14),
+    )
+    with session_factory() as session:
+        service = AdsOperationsService(
+            traffic=traffic, analyses=SqlAdsAnalysisRepository(session)
+        )
+        run = service.analyze(query, role=AdsRole.PLANNER)
+        result = json.loads(run.result_json)
+
+        comparison = result["spendPeriodComparison"]
+        assert comparison["available"] is True
+        assert comparison["message"] == ""
+        assert comparison["currentWindow"] == {"from": "2026-01-08", "to": "2026-01-14"}
+        assert comparison["previousWindow"] == {"from": "2026-01-01", "to": "2026-01-07"}
+        assert "ADS-002" in comparison["note"]
+        assert "花费上升不等于浪费" in comparison["note"]
+        assert "不设判定阈值" in comparison["note"]
+        assert "不输出「浪费/正常」结论" in comparison["note"]
+
+        rows_by_key = {
+            (row["currency"], row["attributionWindowDays"]): row for row in comparison["rows"]
+        }
+        assert list(rows_by_key) == [("CNY", 7), ("USD", 7), ("USD", 14)]
+        for row in comparison["rows"]:
+            assert set(row) == {
+                "currency",
+                "attributionWindowDays",
+                "spendCurrent",
+                "spendPrevious",
+                "spendChangePct",
+                "attributedSalesCurrent",
+                "attributedSalesPrevious",
+                "attributedSalesChangePct",
+            }
+
+        usd7 = rows_by_key[("USD", 7)]
+        assert usd7["spendCurrent"] == 16000
+        assert usd7["spendPrevious"] == 12000
+        assert usd7["spendChangePct"] == 33.33
+        assert usd7["attributedSalesCurrent"] == 100000
+        assert usd7["attributedSalesPrevious"] == 100000
+        assert usd7["attributedSalesChangePct"] == 0.0
+
+        cny7 = rows_by_key[("CNY", 7)]
+        assert cny7["spendCurrent"] == 4000
+        assert cny7["spendPrevious"] is None
+        assert cny7["spendChangePct"] is None
+        assert cny7["attributedSalesCurrent"] == 10000
+        assert cny7["attributedSalesPrevious"] is None
+        assert cny7["attributedSalesChangePct"] is None
+
+        usd14 = rows_by_key[("USD", 14)]
+        assert usd14["spendCurrent"] is None
+        assert usd14["spendPrevious"] == 2000
+        assert usd14["spendChangePct"] is None
+        assert usd14["attributedSalesCurrent"] is None
+        assert usd14["attributedSalesPrevious"] == 5000
+        assert usd14["attributedSalesChangePct"] is None
+
+        # 本期/前期窗口日期与同筛选断言
+        traffic_calls = [call for call in traffic.calls if call[0] == "fetch_traffic"]
+        assert len(traffic_calls) == 2
+        assert traffic_calls[0][1]["date_from"] == "2026-01-08"
+        assert traffic_calls[0][1]["date_to"] == "2026-01-14"
+        assert traffic_calls[1][1]["date_from"] == "2026-01-01"
+        assert traffic_calls[1][1]["date_to"] == "2026-01-07"
+        for key in ("dimension", "currency", "attribution_window_days", "campaign_id"):
+            assert traffic_calls[1][1][key] == traffic_calls[0][1][key]
+
+        # 回归锁：既有 weightedAggregates/groups/阻断/拒绝/质量字段零变化
+        weighted = {
+            (item["currency"], item["attributionWindowDays"]): item["metrics"]
+            for item in result["weightedAggregates"]
+        }
+        assert set(weighted) == {("CNY", 7), ("USD", 7)}
+        assert weighted[("USD", 7)]["spendCents"] == 16000
+        assert weighted[("USD", 7)]["attributedSalesCents"] == 100000
+        assert weighted[("CNY", 7)]["spendCents"] == 4000
+        assert len(result["groups"]) == 3
+        assert result["blockedRecords"] == []
+        assert result["refusals"] == []
+        assert result["qualityIssues"] == []
+
+        decision = service.build_decision(run.analysis_id, role=AdsRole.PLANNER)
+        decision_result = json.loads(decision.result_json)
+        assert "spendPeriodComparison" not in decision_result
+        assert len(decision_result["diagnoses"]) == 2
+
+
+def test_g7_spend_comparison_degrades_on_previous_failure_empty_or_no_dates(
+    session_factory: sessionmaker[Session],
+) -> None:
+    """G7：前期拉取失败/全空/无日期窗口降级 available=false 不阻断，下钻不生成该区。"""
+    from datetime import date
+
+    class PreviousFailingTraffic(FakeAdTrafficRepository):
+        def fetch_traffic(self, query):
+            if (
+                query.date_from == date(2026, 1, 1)
+                and query.date_to == date(2026, 1, 7)
+            ):
+                self.calls.append(
+                    (
+                        "fetch_traffic",
+                        {
+                            "date_from": query.date_from.isoformat(),
+                            "date_to": query.date_to.isoformat(),
+                        },
+                    )
+                )
+                raise AdsDataSourceError("previous window unavailable")
+            return super().fetch_traffic(query)
+
+    query = AdTrafficQuery(
+        dimension=AdDimension.KEYWORDS,
+        date_from=date(2026, 1, 8),
+        date_to=date(2026, 1, 14),
+    )
+    current_rows = [
+        _spend_row(business_date="2026-01-08", spend_cents=10000, sales_cents=80000)
+    ]
+    with session_factory() as session:
+        failing = PreviousFailingTraffic(rows=current_rows)
+        service = AdsOperationsService(
+            traffic=failing, analyses=SqlAdsAnalysisRepository(session)
+        )
+        failed = json.loads(service.analyze(query, role=AdsRole.PLANNER).result_json)
+        degraded = failed["spendPeriodComparison"]
+        assert degraded["available"] is False
+        assert "AdsDataSourceError" in degraded["message"]
+        assert degraded["rows"] == []
+        assert degraded["currentWindow"] == {"from": "2026-01-08", "to": "2026-01-14"}
+        assert degraded["previousWindow"] == {"from": "2026-01-01", "to": "2026-01-07"}
+        assert failed["weightedAggregates"][0]["metrics"]["spendCents"] == 10000
+
+        empty = FakeAdTrafficRepository(rows=list(current_rows))
+        service_empty = AdsOperationsService(
+            traffic=empty, analyses=SqlAdsAnalysisRepository(session)
+        )
+        empty_result = json.loads(
+            service_empty.analyze(query, role=AdsRole.PLANNER).result_json
+        )
+        empty_cmp = empty_result["spendPeriodComparison"]
+        assert empty_cmp["available"] is False
+        assert "前期窗口" in empty_cmp["message"]
+        assert empty_cmp["rows"] == []
+        assert empty_result["weightedAggregates"][0]["metrics"]["spendCents"] == 10000
+
+        no_dates_traffic = FakeAdTrafficRepository(rows=sample_ad_rows())
+        service_no_dates = AdsOperationsService(
+            traffic=no_dates_traffic, analyses=SqlAdsAnalysisRepository(session)
+        )
+        no_dates = json.loads(
+            service_no_dates.analyze(AdTrafficQuery(), role=AdsRole.PLANNER).result_json
+        )
+        no_dates_cmp = no_dates["spendPeriodComparison"]
+        assert no_dates_cmp["available"] is False
+        assert "日期范围" in no_dates_cmp["message"]
+        assert no_dates_cmp["rows"] == []
+        assert len([c for c in no_dates_traffic.calls if c[0] == "fetch_traffic"]) == 1
+
+        drill_traffic = FakeAdTrafficRepository(rows=list(current_rows))
+        service_drill = AdsOperationsService(
+            traffic=drill_traffic, analyses=SqlAdsAnalysisRepository(session)
+        )
+        drill = json.loads(
+            service_drill.analyze(
+                query,
+                role=AdsRole.PLANNER,
+                parent_id="ads-parent",
+                kind=AnalysisKind.DRILLDOWN,
+            ).result_json
+        )
+        assert "spendPeriodComparison" not in drill
+        assert len([c for c in drill_traffic.calls if c[0] == "fetch_traffic"]) == 1

@@ -6,7 +6,7 @@ import json
 import logging
 import uuid
 from collections.abc import Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -162,6 +162,20 @@ def _refusal_payload(code: str, message: str, alternative: str) -> dict[str, str
     return {"code": code, "message": message, "alternative": alternative}
 
 
+ADS_002_SPEND_NOTE = (
+    "ADS-002：花费上升不等于浪费——本区块仅按币种与归因窗口呈现本期/前期花费与归因销售"
+    "变化事实（百分比两位小数）；不设判定阈值、不输出「浪费/正常」结论，"
+    "请结合样本量与业务证据判断。"
+)
+
+
+def _change_pct(current: int | None, previous: int | None) -> float | None:
+    """计算环比百分比（2 位小数）；任一期缺失或前期为 0 返回 None（不伪造、不除零）。"""
+    if current is None or previous is None or previous == 0:
+        return None
+    return round((current - previous) / previous * 100, 2)
+
+
 def _observation_cutoff_payload(query: AdTrafficQuery) -> dict[str, Any]:
     """把观察截点转为 camelCase 字典（G2）。"""
     cutoff = build_observation_cutoff(query)
@@ -270,6 +284,11 @@ class AdsOperationsService:
                 )
             )
 
+        # 第 202 轮 G7：主分析附花费环比对照（不含下钻）；失败降级不阻断、不改既有字段
+        spend_comparison: dict[str, Any] | None = None
+        if kind is AnalysisKind.ANALYSIS:
+            spend_comparison = self._build_spend_period_comparison(query, weighted_list)
+
         report_payload: dict[str, Any] | None = None
         try:
             report_payload = _report_payload(self._traffic.fetch_report("month"))
@@ -318,6 +337,8 @@ class AdsOperationsService:
             "createdBy": role.value,
             "createdAt": created_at.isoformat(),
         }
+        if spend_comparison is not None:
+            result["spendPeriodComparison"] = spend_comparison
         run = AnalysisRun(
             analysis_id=analysis_id,
             kind=kind,
@@ -329,6 +350,126 @@ class AdsOperationsService:
             created_at=created_at,
         )
         return self._analyses.save_run(run)
+
+    def _build_spend_period_comparison(
+        self, query: AdTrafficQuery, current_weighted: list[WeightedAggregate]
+    ) -> dict[str, Any]:
+        """G7 ADS-002：拉取前一等长窗口广告数据并生成花费/归因销售环比事实对照。
+
+        纪律：同维度同筛选、按 (币种, 归因窗口) 分桶、跨币种不合并；仅呈现事实变化
+        （百分比 2 位），不设判定阈值、不输出浪费/正常结论；前期缺桶时前期值与
+        百分比为 null；前期拉取失败/无可用数据时降级 available=false，不阻断分析。
+
+        Args:
+            query: 本期分析查询条件（需成对日期范围）。
+            current_weighted: 本期已计算的加权合计分组。
+
+        Returns:
+            spendPeriodComparison 字典（available/message/note/窗口/rows）。
+        """
+        note = ADS_002_SPEND_NOTE
+
+        def unavailable(
+            message: str,
+            current_window: dict[str, str | None],
+            previous_window: dict[str, str | None],
+        ) -> dict[str, Any]:
+            return {
+                "available": False,
+                "message": message,
+                "note": note,
+                "currentWindow": current_window,
+                "previousWindow": previous_window,
+                "rows": [],
+            }
+
+        if query.date_from is None or query.date_to is None:
+            empty_window: dict[str, str | None] = {"from": None, "to": None}
+            return unavailable(
+                "未指定日期范围，无法计算前一等长窗口花费环比",
+                empty_window,
+                {"from": None, "to": None},
+            )
+        length = (query.date_to - query.date_from).days + 1
+        prev_to = query.date_from - timedelta(days=1)
+        prev_from = prev_to - timedelta(days=length - 1)
+        current_window: dict[str, str | None] = {
+            "from": query.date_from.isoformat(),
+            "to": query.date_to.isoformat(),
+        }
+        previous_window: dict[str, str | None] = {
+            "from": prev_from.isoformat(),
+            "to": prev_to.isoformat(),
+        }
+        previous_query = AdTrafficQuery(
+            dimension=query.dimension,
+            date_from=prev_from,
+            date_to=prev_to,
+            store_id=query.store_id,
+            campaign_id=query.campaign_id,
+            sku=query.sku,
+            currency=query.currency,
+            attribution_window_days=query.attribution_window_days,
+        )
+        try:
+            previous_fetch = self._traffic.fetch_traffic(previous_query)
+        except Exception as exc:  # noqa: BLE001 - 可选环比增强失败降级，不阻断主分析
+            return unavailable(
+                f"前期窗口广告数据不可用，已降级（{type(exc).__name__}）",
+                current_window,
+                previous_window,
+            )
+        previous_rows = list(previous_fetch.rows)
+        if not previous_rows:
+            return unavailable("前期窗口无可用广告数据，无法对比", current_window, previous_window)
+        previous_groups, _blocked = group_rows_by_window_currency(previous_rows)
+        previous_scopes: dict[tuple[str, int], list[MetricGroup]] = {}
+        for group in previous_groups:
+            previous_scopes.setdefault(
+                (group.currency, group.attribution_window_days), []
+            ).append(group)
+        if not previous_scopes:
+            return unavailable("前期窗口无可用广告数据，无法对比", current_window, previous_window)
+        previous_map = {
+            key: aggregate_weighted(bucket) for key, bucket in previous_scopes.items()
+        }
+        current_map = {
+            (item.currency, item.attribution_window_days): item for item in current_weighted
+        }
+        rows: list[dict[str, Any]] = []
+        for currency, window in sorted(set(current_map) | set(previous_map)):
+            current = current_map.get((currency, window))
+            previous = previous_map.get((currency, window))
+            spend_current = current.metrics.spend_cents if current is not None else None
+            spend_previous = previous.metrics.spend_cents if previous is not None else None
+            sales_current = (
+                current.metrics.attributed_sales_cents if current is not None else None
+            )
+            sales_previous = (
+                previous.metrics.attributed_sales_cents if previous is not None else None
+            )
+            rows.append(
+                {
+                    "currency": currency,
+                    "attributionWindowDays": window,
+                    "spendCurrent": spend_current,
+                    "spendPrevious": spend_previous,
+                    "spendChangePct": _change_pct(spend_current, spend_previous),
+                    "attributedSalesCurrent": sales_current,
+                    "attributedSalesPrevious": sales_previous,
+                    "attributedSalesChangePct": _change_pct(
+                        sales_current, sales_previous
+                    ),
+                }
+            )
+        return {
+            "available": True,
+            "message": "",
+            "note": note,
+            "currentWindow": current_window,
+            "previousWindow": previous_window,
+            "rows": rows,
+        }
 
     def get_analysis(self, analysis_id: str, *, role: AdsRole) -> AnalysisRun | None:
         """按 ID 查询分析快照（只读权限）。"""

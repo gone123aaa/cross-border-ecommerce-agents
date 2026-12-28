@@ -62,6 +62,8 @@ def make_settings(tmp_path: Path, **overrides: object) -> Settings:
         "database_url": f"sqlite:///{tmp_path / 'api.db'}",
         "jwt_secret": TEST_JWT_SECRET,
         "replenishment_scheduler_enabled": False,
+        # N4：测试配置显式不读取本机 .env（CLAUDE.md §5.1）
+        "_env_file": None,
     }
     params.update(overrides)
     return Settings(**params)

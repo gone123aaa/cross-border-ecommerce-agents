@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -744,10 +745,9 @@ def guard_explanation(text: str) -> tuple[str, tuple[str, ...]]:
     cleaned = str(text or "")
     hits: list[str] = []
     for phrase, _code in _EXPLANATION_GUARDS:
-        if phrase.lower() in cleaned.lower():
+        # N2：检测与替换统一大小写不敏感（混合大小写命中同样替换为待验证提示）
+        pattern = re.compile(re.escape(phrase), re.IGNORECASE)
+        if pattern.search(cleaned):
             hits.append(phrase)
-            cleaned = cleaned.replace(phrase, "【待验证假设】")
-            upper = phrase.upper()
-            if upper != phrase:
-                cleaned = cleaned.replace(upper, "【待验证假设】")
+            cleaned = pattern.sub("【待验证假设】", cleaned)
     return cleaned, tuple(hits)

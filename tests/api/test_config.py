@@ -454,3 +454,21 @@ def test_supply_chain_llm_explanation_setting_defaults_false_and_env_override(
         jwt_secret="unit-test-jwt-secret",
     )
     assert enabled.supply_chain_llm_explanation_enabled is True
+
+
+def test_make_settings_and_health_settings_ignore_local_dotenv(tmp_path, monkeypatch) -> None:
+    """N4：ApiHarness 配置与 health 测试配置不隐式读取工作目录 .env。"""
+    from tests.api.api_support import make_settings
+    from tests.api.test_health import _settings as health_settings
+
+    (tmp_path / ".env").write_text(
+        "ERP_APP_ID=dotenv-leak\nLLM_MODEL=dotenv-model\nJWT_SECRET=dotenv-secret\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    settings = make_settings(tmp_path)
+    assert settings.erp_app_id == ""
+    assert settings.llm_model == ""
+    health = health_settings()
+    assert health.erp_app_id == ""
+    assert health.llm_model == ""

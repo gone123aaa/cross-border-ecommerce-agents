@@ -387,7 +387,7 @@ class ProfitReconService:
             order_cost_by_sku: 各 SKU 既有订单成本合计（CNY，取既有数据不重算）。
 
         Returns:
-            {available, message, note, droppedInvoiceCount, rows}。
+            {available, message, note, droppedInvoiceCount, droppedInvoiceLineCount, rows}。
         """
 
         def degraded(message: str) -> dict[str, Any]:

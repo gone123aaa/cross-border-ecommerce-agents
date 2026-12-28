@@ -273,3 +273,30 @@ def test_guard_explanation_handles_english_claims_and_negations() -> None:
     assert "其余事实不变。" in mixed_result.text
     assert "platform error" not in mixed_result.text.lower()
     assert "overcharge" not in mixed_result.text.lower()
+
+
+def test_n2_profit_guard_mixed_case_claims_replaced_with_canonical_terms() -> None:
+    """N2：利润守卫对混合大小写无证据表述同样整句替换，replaced_claims 返回词表原词。"""
+    unsafe = (
+        "差异 0.06 美元。Platform Error caused OverCharge; "
+        "PAYMENT HAS BEEN RECEIVED; Cost Has Been Reversed. 其余事实不变。"
+    )
+    result = guard_explanation(unsafe)
+    assert result.guarded is True
+    assert "差异 0.06 美元。" in result.text
+    assert "其余事实不变。" in result.text
+    lowered = result.text.lower()
+    for term in (
+        "platform error",
+        "overcharge",
+        "payment has been received",
+        "cost has been reversed",
+    ):
+        assert term not in lowered
+    assert {
+        "platform error",
+        "overcharge",
+        "payment has been received",
+        "cost has been reversed",
+    } <= set(result.replaced_claims)
+    assert "待验证假设" in result.text

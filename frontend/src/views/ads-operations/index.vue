@@ -125,6 +125,49 @@
               </el-table>
             </el-card>
 
+            <el-card v-if="spendComparisonView" shadow="never">
+              <template #header>
+                <div class="card-header">
+                  <strong>花费环比对照（ADS-002）</strong>
+                  <span class="meta-text">
+                    本期 {{ spendComparisonView.currentWindow }} · 前期 {{ spendComparisonView.previousWindow }}
+                  </span>
+                </div>
+              </template>
+              <el-alert
+                v-if="spendComparisonView.note"
+                :title="spendComparisonView.note"
+                type="info"
+                :closable="false"
+                class="block-gap"
+              />
+              <el-table :data="spendComparisonView.rows" size="small" stripe>
+                <el-table-column prop="currency" label="币种" min-width="70" />
+                <el-table-column prop="window" label="归因窗口" min-width="90" />
+                <el-table-column prop="spendCurrent" label="本期花费" min-width="110" align="right" />
+                <el-table-column prop="spendPrevious" label="前期花费" min-width="110" align="right" />
+                <el-table-column prop="spendChange" label="花费变化" min-width="100" align="right" />
+                <el-table-column
+                  prop="attributedSalesCurrent"
+                  label="本期归因销售"
+                  min-width="120"
+                  align="right"
+                />
+                <el-table-column
+                  prop="attributedSalesPrevious"
+                  label="前期归因销售"
+                  min-width="120"
+                  align="right"
+                />
+                <el-table-column
+                  prop="attributedSalesChange"
+                  label="归因销售变化"
+                  min-width="120"
+                  align="right"
+                />
+              </el-table>
+            </el-card>
+
             <el-card
               v-if="refusalItems.length || qualityItems.length || blockedRows.length"
               shadow="never"
@@ -781,6 +824,7 @@ import {
   buildBrandSeparationView,
   buildBudgetCapRows,
   buildContributionPrefillFromProfit,
+  hasInventoryPrefillValues,
   buildDecisionPayload,
   buildDiagnosisRows,
   buildDrilldownPayload,
@@ -794,6 +838,7 @@ import {
   buildQualityItems,
   buildRefusalItems,
   buildSearchTermReviewView,
+  buildSpendPeriodComparisonView,
   buildWeightedRows,
   canApproveAdsExperiment,
   canRunAdsAnalysis,
@@ -925,6 +970,7 @@ const reportView = computed(() => {
 })
 const diagnosisRows = computed(() => buildDiagnosisRows(decisionResult.value))
 const observationCutoffView = computed(() => buildObservationCutoffView(result.value))
+const spendComparisonView = computed(() => buildSpendPeriodComparisonView(result.value))
 const decisionCutoffView = computed(() => buildObservationCutoffView(decisionResult.value))
 const decisionSourceId = computed(
   () =>
@@ -1111,12 +1157,19 @@ async function handlePrefillFromSupplyChain() {
     if (typeof asOf === 'string' && asOf.trim()) params.asOf = asOf.trim()
     const demo = await fetchDemoDecision(params, { silent: true })
     const prefill = buildInventoryPrefillFromDecision(demo)
-    if (prefill.stopped) {
+    // 第 202 轮 O197-1：供应商侧停止（库存侧仍有效）时可产出三字段；其余停止或全缺仍不应用
+    const hasProduced = hasInventoryPrefillValues(prefill)
+    if (prefill.stopped && !hasProduced) {
       prefillError.value = prefill.warnings.join('；') || '供应链试算已停止，未带入数据'
       return
     }
     Object.assign(decisionForm, applyInventoryPrefill(decisionForm, prefill))
     prefillNote.value = prefill.sourceNote
+    if (prefill.stopped) {
+      prefillError.value = prefill.warnings.join('；') || '供应链试算在供应商侧停止'
+      prefillWarnings.value = []
+      return
+    }
     prefillWarnings.value = prefill.warnings
     if (prefill.warnings.length) {
       ElMessage.warning('部分字段未带入，请查看提示')

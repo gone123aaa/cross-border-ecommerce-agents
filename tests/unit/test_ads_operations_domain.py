@@ -466,3 +466,36 @@ def test_g3_local_filter_dropped_rows_and_truncated_coverage_details() -> None:
 
     no_drop = check_data_quality([_row()], AdTrafficQuery())
     assert "local_filter_dropped_rows" not in {issue.code for issue in no_drop}
+
+
+def test_n2_guard_explanation_replaces_mixed_case_variants_case_insensitively() -> None:
+    """N2：守卫检测与替换统一大小写不敏感，混合大小写命中一律替换且 hits 为词表原词。"""
+    from contexts.ads_operations.domain.rules import guard_explanation
+
+    mixed = (
+        "This Proves ads CaUsed waste; Confirmed Ineffective result; "
+        "Platform Error And OverCharge 说明。"
+    )
+    cleaned, hits = guard_explanation(mixed)
+    assert "【待验证假设】" in cleaned
+    assert "Proves" not in cleaned
+    assert "CaUsed" not in cleaned
+    assert "Confirmed Ineffective" not in cleaned
+    assert "Platform Error" not in cleaned
+    assert "OverCharge" not in cleaned
+    for residual in ("proves", "caused", "confirmed ineffective", "platform error", "overcharge"):
+        assert residual not in cleaned.lower()
+    assert {
+        "proves",
+        "caused",
+        "confirmed ineffective",
+        "platform error",
+        "overcharge",
+    } <= set(hits)
+    # 多次出现全部替换：精确大小写与任意混合均替换
+    repeated, repeated_hits = guard_explanation("proves 与 PrOvEs 与 PROVES")
+    assert "proves" not in repeated.lower()
+    assert repeated_hits == ("proves",)
+    # 未命中文本原样返回
+    untouched, untouched_hits = guard_explanation("ROAS 8.0，数据正常。")
+    assert untouched == "ROAS 8.0，数据正常。" and untouched_hits == ()
