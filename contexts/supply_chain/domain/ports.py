@@ -331,6 +331,15 @@ class RunRepository(Protocol):
 
 
 @runtime_checkable
+class LLMExplanationPort(Protocol):
+    """可选 LLM 解释端口：只改写确定性解释文本，不修改任何数字与结论。"""
+
+    def explain(self, *, system_prompt: str, user_prompt: str) -> str:
+        """调用解释模型并返回文本；失败抛出具体异常由应用层降级处理。"""
+        ...
+
+
+@runtime_checkable
 class IdempotencyKeyRepository(Protocol):
     """幂等键仓储端口：查询与登记。"""
 

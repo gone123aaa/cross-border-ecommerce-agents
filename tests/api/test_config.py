@@ -433,3 +433,24 @@ def test_replenishment_scheduler_settings_defaults_and_validation() -> None:
             jwt_secret="unit-test-jwt-secret",
             replenishment_scan_timezone="   ",
         )
+
+
+def test_supply_chain_llm_explanation_setting_defaults_false_and_env_override(
+    monkeypatch,
+) -> None:
+    """供应链 LLM 解释开关默认关闭，可通过环境变量显式开启。"""
+    monkeypatch.delenv("SUPPLY_CHAIN_LLM_EXPLANATION_ENABLED", raising=False)
+    cfg = Settings(
+        _env_file=None,
+        database_url="sqlite:///:memory:",
+        jwt_secret="unit-test-jwt-secret",
+    )
+    assert cfg.supply_chain_llm_explanation_enabled is False
+
+    monkeypatch.setenv("SUPPLY_CHAIN_LLM_EXPLANATION_ENABLED", "true")
+    enabled = Settings(
+        _env_file=None,
+        database_url="sqlite:///:memory:",
+        jwt_secret="unit-test-jwt-secret",
+    )
+    assert enabled.supply_chain_llm_explanation_enabled is True

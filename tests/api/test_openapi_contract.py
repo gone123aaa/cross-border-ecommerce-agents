@@ -31,6 +31,7 @@ FROZEN_ROUTES = {
     ("post", "/api/v1/supply-chain/runs"),
     ("get", "/api/v1/supply-chain/runs"),
     ("get", "/api/v1/supply-chain/runs/{runId}"),
+    ("post", "/api/v1/supply-chain/runs/{runId}/explanation"),
     ("post", "/api/v1/supply-chain/runs/{runId}/resume"),
     ("get", "/api/v1/supply-chain/drafts"),
     ("get", "/api/v1/supply-chain/drafts/{draftId}"),

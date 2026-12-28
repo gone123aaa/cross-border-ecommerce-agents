@@ -207,6 +207,10 @@ class ScanRunningError(DomainError):
         super().__init__("扫描正在进行中，无法删除")
 
 
+class LLMExplanationUnavailableError(DomainError):
+    """LLM 解释未启用或运行非终态时抛出（接口层映射为 409）。"""
+
+
 class DataSourceError(RuntimeError):
     """下游数据源（如 ERP）读取或响应异常；批量场景可按数据项隔离。"""
 
@@ -515,12 +519,30 @@ class Run:
     created_by: str = ""
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    # 可选 LLM 解释落库 JSON（第 191 轮）；未生成时为 None。
+    llm_explanation_json: str | None = None
 
     def __post_init__(self) -> None:
         if not self.run_id.strip() or not self.sku.strip():
             raise ValueError("run_id and sku are required")
         if not self.idempotency_key.strip():
             raise ValueError("idempotency_key is required")
+
+
+@dataclass(frozen=True)
+class RunLLMExplanation:
+    """运行级可选 LLM 解释结果（mode=llm|deterministic；降级时降级复用确定性解释）。"""
+
+    run_id: str
+    mode: str
+    text: str
+    guarded: bool = False
+    replaced_claims: tuple[str, ...] = ()
+    degraded: bool = False
+    message: str = ""
+    model: str = ""
+    saved_at: datetime | None = None
+    requested_by: str = ""
 
 
 @dataclass(frozen=True)

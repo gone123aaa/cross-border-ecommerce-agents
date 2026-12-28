@@ -26,6 +26,7 @@ from contexts.supply_chain.domain.models import (
 )
 from contexts.supply_chain.interface.dependencies import (
     SupplyChainContainer,
+    get_llm_explanation_enabled,
     get_service,
     get_supply_chain,
     require_permission,
@@ -45,6 +46,7 @@ from contexts.supply_chain.interface.schemas import (
     serialize_draft,
     serialize_draft_detail,
     serialize_ledger_entry,
+    serialize_llm_explanation,
     serialize_policy_version,
     serialize_policy_versions,
     serialize_preview,
@@ -399,6 +401,7 @@ def create_run_from_scan(
     body: ReplenishmentScanRunRequest,
     role: Role = _RUN,
     service: SupplyChainService = Depends(get_service),
+    llm_explanation_enabled: bool = Depends(get_llm_explanation_enabled),
 ) -> dict[str, Any]:
     """按指定扫描批次的明细快照创建补货运行（不重新调用 ERP 只读端口）。
 
@@ -425,7 +428,11 @@ def create_run_from_scan(
         if run is None:
             raise NotFoundError("扫描批次或明细不存在")
         checkpoint = service.get_run_checkpoint(run.run_id)
-    return ok(serialize_run_detail(run, checkpoint))
+    return ok(
+        serialize_run_detail(
+            run, checkpoint, llm_explanation_enabled=llm_explanation_enabled
+        )
+    )
 
 
 @router.post("/replenishment-scans/{scanId}/retry-failed")
@@ -578,6 +585,7 @@ def get_run(
     runId: str,
     _role: Role = _READ,
     service: SupplyChainService = Depends(get_service),
+    llm_explanation_enabled: bool = Depends(get_llm_explanation_enabled),
 ) -> dict[str, Any]:
     """返回运行详情：摘要 + 决策 + 供应商推荐 + 最新检查点。
 
@@ -589,7 +597,11 @@ def get_run(
         if run is None:
             raise NotFoundError("运行记录不存在")
         checkpoint = service.get_run_checkpoint(runId)
-    return ok(serialize_run_detail(run, checkpoint))
+    return ok(
+        serialize_run_detail(
+            run, checkpoint, llm_explanation_enabled=llm_explanation_enabled
+        )
+    )
 
 
 @router.get("/drafts")
@@ -800,6 +812,7 @@ def create_run(
     body: RunCreateRequest,
     role: Role = _RUN,
     service: SupplyChainService = Depends(get_service),
+    llm_explanation_enabled: bool = Depends(get_llm_explanation_enabled),
 ) -> dict[str, Any]:
     """运行一次补货决策（FR-019～FR-038、FR-041）。
 
@@ -820,7 +833,11 @@ def create_run(
             autonomy_level=body.autonomy_level,
         )
         checkpoint = service.get_run_checkpoint(run.run_id)
-    return ok(serialize_run_detail(run, checkpoint))
+    return ok(
+        serialize_run_detail(
+            run, checkpoint, llm_explanation_enabled=llm_explanation_enabled
+        )
+    )
 
 
 @router.post("/drafts/{draftId}/purchase-orders")
@@ -879,12 +896,41 @@ def reject_approval(
     return ok(serialize_approval(approval, run_id=run_id))
 
 
+@router.post("/runs/{runId}/explanation")
+def generate_run_explanation(
+    runId: str,
+    role: Role = _RUN,
+    service: SupplyChainService = Depends(get_service),
+) -> dict[str, Any]:
+    """为终态运行生成并保存可选 LLM 解释（planner/buyer）。
+
+    Args:
+        runId: 运行记录 ID。
+        role: 通过 run 权限校验的角色（planner/buyer）。
+        service: 请求级供应链应用服务。
+
+    Returns:
+        统一响应包装的解释结果（runId/mode/text/guarded/replacedClaims/degraded/
+        message/model/savedAt/requestedBy）。
+
+    Raises:
+        NotFoundError: 运行记录不存在。
+        ConflictError: 开关未开启或运行非终态（409/40900）。
+    """
+    with translate_domain_errors():
+        if service.get_run(runId) is None:
+            raise NotFoundError("运行记录不存在")
+        explanation = service.generate_run_llm_explanation(runId, role=role)
+    return ok(serialize_llm_explanation(explanation))
+
+
 @router.post("/runs/{runId}/resume")
 def resume_run(
     runId: str,
     body: ResumeRequest | None = None,
     role: Role = _RESUME,
     service: SupplyChainService = Depends(get_service),
+    llm_explanation_enabled: bool = Depends(get_llm_explanation_enabled),
 ) -> dict[str, Any]:
     """审批通过后续跑运行：写 ERP 并生成到货跟踪（仅 planner，FR-035/037）。
 
@@ -903,7 +949,11 @@ def resume_run(
             raise NotFoundError("运行记录不存在")
         run = service.resume_run(runId, as_of, role=role)
         checkpoint = service.get_run_checkpoint(run.run_id)
-    return ok(serialize_run_detail(run, checkpoint))
+    return ok(
+        serialize_run_detail(
+            run, checkpoint, llm_explanation_enabled=llm_explanation_enabled
+        )
+    )
 
 
 @router.post("/policy-versions/{version}/rollback")

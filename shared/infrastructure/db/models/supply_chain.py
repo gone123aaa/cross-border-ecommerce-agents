@@ -66,6 +66,7 @@ class RunModel(Base):
     supplier_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     approval_route: Mapped[str | None] = mapped_column(String(32), nullable=True)
     explanation: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    llm_explanation_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(

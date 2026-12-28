@@ -314,9 +314,74 @@
 
           <el-card shadow="never" class="detail-card">
             <template #header>
-              <strong>决策解释</strong>
+              <div class="card-header">
+                <strong>决策解释</strong>
+                <el-tag type="info" effect="light" disable-transitions>
+                  确定性模板
+                </el-tag>
+              </div>
             </template>
             <p class="explanation-text">{{ explanationText }}</p>
+          </el-card>
+
+          <el-card
+            v-if="llmExplanationView || canExplainRun"
+            shadow="never"
+            class="detail-card"
+          >
+            <template #header>
+              <div class="card-header">
+                <strong>LLM 解释（可选）</strong>
+                <el-button
+                  v-if="canExplainRun"
+                  type="primary"
+                  size="small"
+                  :loading="explaining"
+                  :disabled="explaining"
+                  @click="handleExplain"
+                >
+                  生成 LLM 解释
+                </el-button>
+              </div>
+            </template>
+            <div v-if="explanationError" class="inline-error" role="alert">
+              <span>{{ explanationError }}</span>
+            </div>
+            <template v-if="llmExplanationView">
+              <div class="llm-explanation-head">
+                <el-tag
+                  :type="llmExplanationView.degraded ? 'warning' : 'success'"
+                  effect="light"
+                  disable-transitions
+                >
+                  {{ llmExplanationView.modeLabel }}
+                </el-tag>
+                <span v-if="llmExplanationView.guardedLabel" class="explanation-meta">
+                  {{ llmExplanationView.guardedLabel }}
+                </span>
+                <span v-if="llmExplanationView.model" class="explanation-meta">
+                  模型：{{ llmExplanationView.model }}
+                </span>
+                <span v-if="llmExplanationView.savedAt" class="explanation-meta">
+                  保存时间：{{ llmExplanationView.savedAt }}
+                </span>
+              </div>
+              <el-alert
+                v-if="llmExplanationView.degraded"
+                :title="llmExplanationView.degradedHint"
+                type="warning"
+                show-icon
+                :closable="false"
+                class="degraded-alert"
+              />
+              <p class="explanation-text">{{ llmExplanationView.text }}</p>
+              <p v-if="llmExplanationView.message" class="explanation-meta">
+                {{ llmExplanationView.message }}
+              </p>
+            </template>
+            <p v-else-if="canExplainRun && !explanationError" class="hint">
+              可选：由 LLM 在确定性解释基础上改写为自然语言（只解释不演算、不改数字与结论）；默认关闭，由后端配置控制。
+            </p>
           </el-card>
 
           <el-card shadow="never" class="detail-card">
@@ -374,6 +439,7 @@ import {
   fetchReplenishmentCandidates,
   fetchRunDetail,
   fetchRuns,
+  generateRunExplanation,
   resumeRun
 } from '@/api/supplyChain'
 import DecisionDetail from '@/components/DecisionDetail.vue'
@@ -398,6 +464,9 @@ import {
   buildLoopFormOptions,
   buildLoopNextActions,
   buildLoopTimeline,
+  buildRunExplanationError,
+  buildRunExplanationView,
+  canGenerateRunExplanation,
   isLoopRunTerminal,
   resolvePendingApprovalId
 } from '@/utils/supplyChainLoop'
@@ -439,12 +508,20 @@ const detail = ref(null)
 const detailLoading = ref(false)
 const detailError = ref('')
 const resuming = ref(false)
+const explaining = ref(false)
+const explanationError = ref('')
 let activeRunId = ''
 
 const summaryItems = computed(() => buildRunSummaryItems(detail.value))
 const stopAlert = computed(() => buildStopAlert(detail.value?.stopReason))
 const supplierPanel = computed(() => buildSupplierPanel(detail.value))
 const explanationText = computed(() => formatText(detail.value?.explanation))
+const canExplainRun = computed(() =>
+  canGenerateRunExplanation(detail.value, store.role)
+)
+const llmExplanationView = computed(() =>
+  buildRunExplanationView(detail.value?.llmExplanation)
+)
 const checkpointView = computed(() => buildCheckpointView(detail.value?.checkpoint))
 const timeline = computed(() => buildLoopTimeline(detail.value))
 const nextActions = computed(() => buildLoopNextActions(detail.value, store.role))
@@ -608,6 +685,7 @@ async function loadDetail(runId) {
   activeRunId = runId
   detailLoading.value = true
   detailError.value = ''
+  explanationError.value = ''
   try {
     const data = await fetchRunDetail(runId, { silent: true })
     if (activeRunId !== runId) return
@@ -648,6 +726,37 @@ function reloadDetail() {
 }
 
 /**
+ * 为当前终态运行生成并保存可选 LLM 解释；失败时内联展示 409 或降级/请求错误。
+ *
+ * @returns {Promise<void>}
+ */
+async function handleExplain() {
+  if (explaining.value || !detail.value || !canExplainRun.value) return
+  const runId = resolveQueryRunId(detail.value.runId)
+  if (!runId) {
+    explanationError.value = '缺少运行 ID，无法生成 LLM 解释'
+    return
+  }
+  explaining.value = true
+  explanationError.value = ''
+  try {
+    const explanation = await generateRunExplanation(runId, { silent: true })
+    if (activeRunId === runId) {
+      detail.value = { ...detail.value, llmExplanation: explanation }
+    }
+    if (explanation?.degraded) {
+      ElMessage.warning('LLM 解释已降级为确定性解释')
+    } else {
+      ElMessage.success('已生成 LLM 解释')
+    }
+  } catch (err) {
+    explanationError.value = buildRunExplanationError(err)
+  } finally {
+    explaining.value = false
+  }
+}
+
+/**
  * 抽屉关闭：清理详情状态并移除路由 query.runId。
  *
  * @returns {void}
@@ -658,6 +767,8 @@ function handleDrawerClosed() {
   detailError.value = ''
   detailLoading.value = false
   resuming.value = false
+  explaining.value = false
+  explanationError.value = ''
   if (route.query.runId !== undefined) {
     const nextQuery = { ...route.query }
     delete nextQuery.runId
@@ -959,6 +1070,22 @@ onMounted(() => {
   font-size: 13px;
   line-height: 1.7;
   white-space: pre-wrap;
+}
+.llm-explanation-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.explanation-meta {
+  margin: 0;
+  color: #6b7280;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.degraded-alert {
+  margin-bottom: 10px;
 }
 .payload-text {
   margin: 10px 0 0;

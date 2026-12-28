@@ -704,3 +704,50 @@ def compute_next_scan_run(
     if candidate <= local_now:
         candidate = candidate + timedelta(days=1)
     return candidate.astimezone(UTC)
+
+
+_EXPLANATION_GUARDS: tuple[tuple[str, str], ...] = (
+    ("平台错误", "platform_error"),
+    ("平台多收费", "platform_overcharge"),
+    ("已收款", "payment_received"),
+    ("已到账", "payment_arrived"),
+    ("已冲回成本", "cost_reversed"),
+    ("已证实", "confirmed_claim"),
+    ("证明", "prove_claim"),
+    ("导致", "causal_claim"),
+    ("必然", "certain_claim"),
+    ("一定无效", "certain_ineffective"),
+    ("完全无效", "certain_ineffective"),
+    ("浪费", "waste_claim"),
+    ("platform error", "platform_error"),
+    ("overcharge", "platform_overcharge"),
+    ("payment has been received", "payment_received"),
+    ("cost has been reversed", "cost_reversed"),
+    ("proves", "prove_claim"),
+    ("caused", "causal_claim"),
+    ("confirmed ineffective", "certain_ineffective"),
+)
+
+
+def guard_explanation(text: str) -> tuple[str, tuple[str, ...]]:
+    """解释守卫：把无证据因果/确定结论替换为待验证提示，并返回命中词。
+
+    沿模块四（ads_operations）守卫语义：命中词替换为「【待验证假设】」，
+    不改动数字与字段值。
+
+    Args:
+        text: 模型生成的解释文本。
+
+    Returns:
+        (守卫后的文本, 命中的替换词元组)。
+    """
+    cleaned = str(text or "")
+    hits: list[str] = []
+    for phrase, _code in _EXPLANATION_GUARDS:
+        if phrase.lower() in cleaned.lower():
+            hits.append(phrase)
+            cleaned = cleaned.replace(phrase, "【待验证假设】")
+            upper = phrase.upper()
+            if upper != phrase:
+                cleaned = cleaned.replace(upper, "【待验证假设】")
+    return cleaned, tuple(hits)

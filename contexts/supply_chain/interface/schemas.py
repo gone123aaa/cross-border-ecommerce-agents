@@ -21,6 +21,7 @@ from contexts.supply_chain.application.services import (
     PolicyVersionsView,
     ReplenishmentCandidateScan,
     ReplenishmentScanScheduleView,
+    llm_explanation_payload,
 )
 from contexts.supply_chain.domain.models import (
     ActionLedgerEntry,
@@ -36,6 +37,7 @@ from contexts.supply_chain.domain.models import (
     ReplenishmentScanItem,
     Run,
     RunCheckpoint,
+    RunLLMExplanation,
 )
 from contexts.supply_chain.domain.rules import parse_daily_time
 
@@ -431,12 +433,27 @@ def serialize_checkpoint(checkpoint: RunCheckpoint | None) -> dict[str, Any] | N
     }
 
 
-def serialize_run_detail(run: Run, checkpoint: RunCheckpoint | None) -> dict[str, Any]:
-    """把运行记录转为详情字典：摘要 + 决策 + 供应商推荐 + 最新检查点。"""
+def serialize_llm_explanation(explanation: RunLLMExplanation) -> dict[str, Any]:
+    """把运行级 LLM 解释结果转为 camelCase 响应字典。"""
+    return llm_explanation_payload(explanation)
+
+
+def serialize_run_detail(
+    run: Run,
+    checkpoint: RunCheckpoint | None,
+    *,
+    llm_explanation_enabled: bool = False,
+) -> dict[str, Any]:
+    """把运行记录转为详情字典：摘要 + 决策 + 供应商推荐 + 检查点 + 可选 LLM 解释。"""
     payload = serialize_run_summary(run)
     payload["decision"] = serialize_decision_json(run.decision_json)
     payload["supplier"] = serialize_supplier_json(run.supplier_json)
     payload["checkpoint"] = serialize_checkpoint(checkpoint)
+    saved_explanation = _json_loads(run.llm_explanation_json)
+    payload["llmExplanation"] = (
+        saved_explanation if isinstance(saved_explanation, dict) else None
+    )
+    payload["llmExplanationEnabled"] = bool(llm_explanation_enabled)
     return payload
 
 

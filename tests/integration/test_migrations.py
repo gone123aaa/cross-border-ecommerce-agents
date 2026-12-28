@@ -230,7 +230,7 @@ def test_profit_migration_preserves_existing_tables_and_supports_snapshot_versio
         } == {("analysis_type", "business_date"), ("created_by",)}
         with engine.connect() as conn:
             assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-                "0008_policy_version_created_by"
+                "0009_run_llm_explanation"
             )
             assert conn.execute(text("SELECT is_active FROM policy_versions")).scalar_one() == 0
 
@@ -337,7 +337,7 @@ def test_policy_version_created_by_migration_backfills_and_downgrade(
         assert "created_by" not in {
             column["name"] for column in inspector.get_columns("platform_policy_versions")
         }
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, "0008_policy_version_created_by")
         inspector = inspect(engine)
         assert "created_by" in {
             column["name"] for column in inspector.get_columns("policy_versions")
@@ -370,5 +370,53 @@ def test_policy_version_created_by_migration_backfills_and_downgrade(
             assert conn.execute(
                 text("SELECT version FROM policy_versions ORDER BY id")
             ).all() == [("v1",)]
+    finally:
+        engine.dispose()
+
+
+def test_run_llm_explanation_migration_keeps_legacy_rows_null(tmp_path: Path) -> None:
+    """迁移 0009：runs 新增可空 llm_explanation_json，既有无值行保持 NULL，可降级。"""
+    url = _db_url(tmp_path)
+    cfg = _alembic_config(url)
+    command.upgrade(cfg, "0008_policy_version_created_by")
+
+    engine = create_db_engine(url)
+    try:
+        inspector = inspect(engine)
+        assert "llm_explanation_json" not in {
+            column["name"] for column in inspector.get_columns("runs")
+        }
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO runs (id, sku, as_of, idempotency_key, status, "
+                    "explanation, created_by, created_at, updated_at) VALUES "
+                    "('legacy-run', 'SKU-LEGACY', '2026-03-31', 'legacy-key', "
+                    "'stopped', '历史解释', 'planner', "
+                    "'2026-03-31 00:00:00', '2026-03-31 00:00:00')"
+                )
+            )
+        command.upgrade(cfg, "head")
+        inspector = inspect(engine)
+        columns = {column["name"]: column for column in inspector.get_columns("runs")}
+        assert "llm_explanation_json" in columns
+        assert columns["llm_explanation_json"]["nullable"] is True
+        with engine.connect() as conn:
+            assert conn.execute(
+                text("SELECT llm_explanation_json FROM runs WHERE id = 'legacy-run'")
+            ).scalar_one() is None
+            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
+                "0009_run_llm_explanation"
+            )
+
+        command.downgrade(cfg, "0008_policy_version_created_by")
+        inspector = inspect(engine)
+        assert "llm_explanation_json" not in {
+            column["name"] for column in inspector.get_columns("runs")
+        }
+        with engine.connect() as conn:
+            assert conn.execute(
+                text("SELECT explanation FROM runs WHERE id = 'legacy-run'")
+            ).scalar_one() == "历史解释"
     finally:
         engine.dispose()

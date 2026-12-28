@@ -5,9 +5,14 @@ import {
   LOOP_STEP_STATUS_LABELS,
   LOOP_STEP_STATUS_TAG_TYPES,
   LOOP_TERMINAL_STATUSES,
+  RUN_EXPLANATION_DEGRADED_HINT,
+  RUN_EXPLANATION_MODE_LABELS,
   buildLoopFormOptions,
   buildLoopNextActions,
   buildLoopTimeline,
+  buildRunExplanationError,
+  buildRunExplanationView,
+  canGenerateRunExplanation,
   isLoopRunTerminal,
   resolvePendingApprovalId
 } from '../src/utils/supplyChainLoop.js'
@@ -303,4 +308,96 @@ test('isLoopRunTerminal 与 resolvePendingApprovalId 纯函数', () => {
   )
   assert.equal(resolvePendingApprovalId({ checkpoint: { payload: {} } }), '')
   assert.equal(resolvePendingApprovalId(null), '')
+})
+
+
+test('canGenerateRunExplanation 校验开关、终态与 run 权限', () => {
+  const base = { status: 'completed', llmExplanationEnabled: true }
+  assert.equal(canGenerateRunExplanation(base, 'planner'), true)
+  assert.equal(canGenerateRunExplanation(base, 'buyer'), true)
+  assert.equal(canGenerateRunExplanation(base, 'viewer'), false)
+  assert.equal(canGenerateRunExplanation(base, 'finance'), false)
+  assert.equal(canGenerateRunExplanation(base, 'unknown'), false)
+  assert.equal(canGenerateRunExplanation(base, null), false)
+
+  assert.equal(
+    canGenerateRunExplanation({ ...base, llmExplanationEnabled: false }, 'planner'),
+    false
+  )
+  assert.equal(canGenerateRunExplanation({ status: 'completed' }, 'planner'), false)
+  assert.equal(
+    canGenerateRunExplanation({ ...base, status: 'running' }, 'planner'),
+    false
+  )
+  assert.equal(
+    canGenerateRunExplanation({ ...base, status: 'pending_approval' }, 'planner'),
+    false
+  )
+  assert.equal(
+    canGenerateRunExplanation({ ...base, status: 'stopped' }, 'planner'),
+    true
+  )
+  assert.equal(
+    canGenerateRunExplanation({ ...base, status: 'failed' }, 'planner'),
+    true
+  )
+  assert.equal(canGenerateRunExplanation(null, 'planner'), false)
+  assert.equal(canGenerateRunExplanation([], 'planner'), false)
+})
+
+test('buildRunExplanationView 标注模式、守卫与降级文案', () => {
+  assert.deepEqual(RUN_EXPLANATION_MODE_LABELS, {
+    llm: 'LLM 解释',
+    deterministic: '确定性模板'
+  })
+  assert.ok(RUN_EXPLANATION_DEGRADED_HINT.includes('降级'))
+
+  const llm = buildRunExplanationView({
+    mode: 'llm',
+    text: ' 建议补货 72 件，货值 2808 CNY ',
+    guarded: true,
+    replacedClaims: ['已证实', '导致'],
+    degraded: false,
+    message: '',
+    model: 'gpt-test',
+    savedAt: '2026-12-28T00:00:00+00:00',
+    requestedBy: 'planner'
+  })
+  assert.equal(llm.modeLabel, 'LLM 解释')
+  assert.equal(llm.text, '建议补货 72 件，货值 2808 CNY')
+  assert.equal(llm.guarded, true)
+  assert.ok(llm.guardedLabel.includes('已证实'))
+  assert.equal(llm.degradedHint, '')
+  assert.equal(llm.model, 'gpt-test')
+  assert.equal(llm.requestedBy, 'planner')
+
+  const degraded = buildRunExplanationView({
+    mode: 'deterministic',
+    text: '确定性解释',
+    degraded: true,
+    message: 'LLM 解释失败，已降级为确定性模板'
+  })
+  assert.equal(degraded.modeLabel, '确定性模板')
+  assert.equal(degraded.degraded, true)
+  assert.ok(degraded.degradedHint.includes('降级'))
+  assert.equal(degraded.guardedLabel, '')
+  assert.ok(degraded.message.includes('已降级'))
+
+  assert.equal(buildRunExplanationView(null), null)
+  assert.equal(buildRunExplanationView('bad'), null)
+  assert.equal(buildRunExplanationView([]), null)
+})
+
+test('buildRunExplanationError 保留 409 明确文案并提供兜底', () => {
+  assert.equal(
+    buildRunExplanationError({ message: '未启用供应链 LLM 解释' }),
+    '未启用供应链 LLM 解释'
+  )
+  assert.equal(
+    buildRunExplanationError({ status: 409, message: '仅终态运行可生成 LLM 解释' }),
+    '仅终态运行可生成 LLM 解释'
+  )
+  assert.ok(buildRunExplanationError({ status: 409 }).includes('无法生成'))
+  assert.ok(buildRunExplanationError(null).includes('失败'))
+  assert.ok(buildRunExplanationError('  ').includes('失败'))
 })

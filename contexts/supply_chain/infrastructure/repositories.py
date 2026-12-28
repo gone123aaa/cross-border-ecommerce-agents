@@ -493,6 +493,7 @@ def _run_to_domain(row: RunModel) -> Run:
         created_by=row.created_by,
         created_at=_as_utc(row.created_at),
         updated_at=_as_utc(row.updated_at),
+        llm_explanation_json=row.llm_explanation_json,
     )
 
 
@@ -542,6 +543,7 @@ class SqlRunRepository:
         row.supplier_json = run.supplier_json
         row.approval_route = run.approval_route.value if run.approval_route is not None else None
         row.explanation = run.explanation
+        row.llm_explanation_json = run.llm_explanation_json
         row.created_by = run.created_by
         row.updated_at = utcnow()
         _commit(self._session)

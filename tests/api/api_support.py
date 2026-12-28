@@ -84,6 +84,7 @@ class ApiHarness:
         seed: bool = True,
         master_data: Any | None = None,
         erp: Any | None = None,
+        supply_chain_explainer: Any | None = None,
         product_research: Any | None = None,
         llm: Any | None = None,
         amazon: Any | None = None,
@@ -109,6 +110,7 @@ class ApiHarness:
             self.session_factory,
             master_data=self.master,
             erp=self.erp,
+            explainer=supply_chain_explainer,
         )
         self.ads_traffic = (
             ads_traffic if ads_traffic is not None else FakeAdTrafficRepository()

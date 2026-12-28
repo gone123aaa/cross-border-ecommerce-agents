@@ -3,7 +3,7 @@
  * 四步闭环时间线（补货决策 → 采购计划 → 采购执行 → 到货跟踪）与下一步动作。
  * 不依赖 Vue / Element Plus，便于用 Node 内置测试运行器直接测试。
  */
-import { EMPTY_TEXT, formatDate } from './format.js'
+import { EMPTY_TEXT, formatDate, formatText } from './format.js'
 import { BUSINESS_ROLES, PERMISSIONS, hasPermission } from './permission.js'
 import {
   ARRIVAL_STATUS_LABELS,
@@ -334,4 +334,85 @@ export function buildLoopNextActions(detail, role) {
     }
   }
   return actions
+}
+
+
+/** 运行级解释模式中文标签。 */
+export const RUN_EXPLANATION_MODE_LABELS = Object.freeze({
+  llm: 'LLM 解释',
+  deterministic: '确定性模板'
+})
+
+/** LLM 解释降级提示文案。 */
+export const RUN_EXPLANATION_DEGRADED_HINT =
+  'LLM 解释已降级为确定性解释，数字与结论保持不变。'
+
+/**
+ * 判断运行详情是否展示「生成 LLM 解释」入口：
+ * 需同时满足后端开关已开启、运行到终态且当前角色具备 run 权限。
+ *
+ * @param {Record<string, unknown>|null|undefined} detail 运行详情。
+ * @param {string} role 当前角色。
+ * @returns {boolean} 可展示入口返回 true。
+ */
+export function canGenerateRunExplanation(detail, role) {
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return false
+  if (detail.llmExplanationEnabled !== true) return false
+  if (!isLoopRunTerminal(detail)) return false
+  return BUSINESS_ROLES.includes(role) && hasPermission(role, PERMISSIONS.RUN)
+}
+
+/**
+ * 整理运行级 LLM 解释展示数据（模式标签、守卫与降级提示等）。
+ *
+ * @param {Record<string, unknown>|null|undefined} explanation 解释对象。
+ * @returns {object|null} 展示数据；缺失返回 null。
+ */
+export function buildRunExplanationView(explanation) {
+  if (!explanation || typeof explanation !== 'object' || Array.isArray(explanation)) {
+    return null
+  }
+  const mode = cleanText(explanation.mode)
+  const replacedClaims = Array.isArray(explanation.replacedClaims)
+    ? explanation.replacedClaims.map((item) => cleanText(item)).filter(Boolean)
+    : []
+  const guarded = Boolean(explanation.guarded)
+  const degraded = Boolean(explanation.degraded)
+  return {
+    mode,
+    modeLabel: RUN_EXPLANATION_MODE_LABELS[mode] || '确定性模板',
+    text: formatText(explanation.text),
+    guarded,
+    guardedLabel: guarded
+      ? `已守卫替换无证据表述${replacedClaims.length ? `：${replacedClaims.join('、')}` : ''}`
+      : '',
+    replacedClaims,
+    degraded,
+    degradedHint: degraded ? RUN_EXPLANATION_DEGRADED_HINT : '',
+    message: formatText(explanation.message, ''),
+    model: formatText(explanation.model, ''),
+    savedAt: formatText(explanation.savedAt, ''),
+    requestedBy: formatText(explanation.requestedBy, '')
+  }
+}
+
+/**
+ * 整理生成 LLM 解释失败时的展示文案（保留后端 409 明确说明并提供兜底）。
+ *
+ * @param {unknown} error 请求错误对象或文案。
+ * @returns {string} 可展示错误文案。
+ */
+export function buildRunExplanationError(error) {
+  if (typeof error === 'string') {
+    const text = error.trim()
+    return text || '生成 LLM 解释失败，请稍后重试'
+  }
+  const source = error && typeof error === 'object' ? error : {}
+  const message = cleanText(source.message)
+  if (message) return message
+  const status = Number(
+    source.status ?? (source.response && source.response.status) ?? NaN
+  )
+  if (status === 409) return '当前无法生成 LLM 解释（可能未启用或运行尚未结束）'
+  return '生成 LLM 解释失败，请稍后重试'
 }

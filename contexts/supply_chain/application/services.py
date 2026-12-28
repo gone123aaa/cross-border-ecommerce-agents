@@ -33,6 +33,7 @@ from contexts.supply_chain.domain.models import (
     InventorySnapshot,
     LedgerAggregate,
     LedgerFilter,
+    LLMExplanationUnavailableError,
     Permission,
     PolicyDecision,
     PolicyEvaluation,
@@ -53,6 +54,7 @@ from contexts.supply_chain.domain.models import (
     Role,
     Run,
     RunCheckpoint,
+    RunLLMExplanation,
     RunStatus,
     ScanInProgressError,
     ScanRunningError,
@@ -69,6 +71,7 @@ from contexts.supply_chain.domain.ports import (
     IdempotencyKeyRepository,
     InTransitRepository,
     InventoryRepository,
+    LLMExplanationPort,
     PolicyVersionRepository,
     PurchaseOrderRepository,
     ReplenishmentRecommendationRepository,
@@ -89,6 +92,7 @@ from contexts.supply_chain.domain.rules import (
     compute_replenishment,
     create_purchase_order,
     evaluate_policy,
+    guard_explanation,
     purchase_order_status_from_approval,
     purchase_order_status_from_erp,
     select_supplier,
@@ -195,6 +199,19 @@ _POLICY_DECISION_TEXT: dict[PolicyDecision, str] = {
     PolicyDecision.MULTI_APPROVAL: "策略判定：需多人会签（multi_approval）",
     PolicyDecision.DENY: "策略判定：拒绝执行（deny）",
 }
+
+# 可选 LLM 解释：仅终态运行可生成；降级复用既有确定性解释。
+_EXPLANATION_TERMINAL_STATUSES = frozenset(
+    {RunStatus.COMPLETED, RunStatus.STOPPED, RunStatus.FAILED}
+)
+
+# 供应链 LLM 解释系统提示词：只解释不演算，不得改数字/结论。（第 191 轮定稿）
+_SUPPLY_CHAIN_EXPLANATION_SYSTEM_PROMPT = (
+    "你是跨境电商供应链计划解释助手。只解释、不演算：只能把给定的规则引擎运行结果"
+    "与确定性解释改写为简洁中文说明；不得修改或新增任何数字、金额、货值、数量、"
+    "风险等级、审批路由、状态或结论，所有数字必须原样来自输入字段；不得给出无证据的"
+    "因果或确定性结论；不得建议绕过审批或自动执行采购，只可提示按审批路由人工处理。"
+)
 
 # 9.2.4 审批链：按审批路由确定所需审批角色。
 _REQUIRED_APPROVERS_BY_ROUTE: dict[ApprovalRoute, tuple[str, ...]] = {
@@ -602,8 +619,11 @@ class SupplyChainService:
         idempotency_keys: IdempotencyKeyRepository,
         policies: PolicyVersionRepository,
         budget: Decimal = Decimal("10000"),
+        explainer: LLMExplanationPort | None = None,
+        llm_explanation_enabled: bool = False,
+        llm_model: str = "",
     ) -> None:
-        """注入读写端口与预算配置。"""
+        """注入读写端口、预算配置与可选 LLM 解释依赖。"""
         self._sales = sales
         self._inventory = inventory
         self._in_transit = in_transit
@@ -625,6 +645,9 @@ class SupplyChainService:
         self._idempotency_keys = idempotency_keys
         self._policies = policies
         self._budget = budget
+        self._explainer = explainer
+        self._llm_explanation_enabled = bool(llm_explanation_enabled)
+        self._llm_model = llm_model.strip()
 
     # ------------------------------------------------------------------
     # 内部辅助
@@ -879,6 +902,140 @@ class SupplyChainService:
     def get_run(self, run_id: str) -> Run | None:
         """按 ID 查询运行记录，不存在返回 None。"""
         return self._runs.get(run_id)
+
+    def generate_run_llm_explanation(
+        self, run_id: str, *, role: Role
+    ) -> RunLLMExplanation:
+        """为终态运行生成可选 LLM 解释；已有 LLM 模式解释直接返回，确定性降级可重试。
+
+        仅已保存解释为 `mode=llm` 时直接返回（同一运行不重复调用模型）；
+        `mode=deterministic` 的降级结果下次调用会重试模型，成功则覆盖为 llm，
+        仍失败则覆盖保存新的降级结果（对齐模块四降级去重语义）。
+
+        Args:
+            run_id: 运行 ID。
+            role: 操作角色，需具备 run 权限（planner/buyer）。
+
+        Returns:
+            解释结果（mode=llm 或 deterministic；含守卫替换与保存时间等）。
+
+        Raises:
+            PermissionDenied: 角色无 run 权限。
+            ValueError: 运行记录不存在（接口路由层已前置检查并返回 404；
+                该分支仅在直接调用服务时触发）。
+            LLMExplanationUnavailableError: 开关未开启或运行非终态（接口层映射 409）。
+        """
+        check_permission(role, Permission.RUN)
+        run = self._runs.get(run_id)
+        if run is None:
+            raise ValueError("运行记录不存在")
+        if not self._llm_explanation_enabled:
+            raise LLMExplanationUnavailableError(
+                "未启用供应链 LLM 解释"
+                "（SUPPLY_CHAIN_LLM_EXPLANATION_ENABLED=false）"
+            )
+        if run.status not in _EXPLANATION_TERMINAL_STATUSES:
+            raise LLMExplanationUnavailableError(
+                f"仅终态运行可生成 LLM 解释（当前状态：{run.status.value}）"
+            )
+        existing = _load_saved_llm_explanation(run_id, run.llm_explanation_json)
+        if existing is not None and existing.mode == "llm":
+            return existing
+
+        deterministic = _deterministic_run_explanation(run)
+        saved_at = datetime.now(UTC)
+        if self._explainer is None:
+            explanation = RunLLMExplanation(
+                run_id=run.run_id,
+                mode="deterministic",
+                text=deterministic,
+                degraded=True,
+                message="LLM 解释未配置，已降级为确定性模板",
+                model="",
+                saved_at=saved_at,
+                requested_by=role.value,
+            )
+        else:
+            user_prompt = self._build_explanation_user_prompt(run, deterministic)
+            try:
+                raw_text = self._explainer.explain(
+                    system_prompt=_SUPPLY_CHAIN_EXPLANATION_SYSTEM_PROMPT,
+                    user_prompt=user_prompt,
+                )
+            except Exception as exc:  # 解释失败一律降级，不阻塞运行与历史
+                explanation = RunLLMExplanation(
+                    run_id=run.run_id,
+                    mode="deterministic",
+                    text=deterministic,
+                    degraded=True,
+                    message=f"LLM 解释失败，已降级为确定性模板：{exc.__class__.__name__}",
+                    model="",
+                    saved_at=saved_at,
+                    requested_by=role.value,
+                )
+            else:
+                cleaned, replaced = guard_explanation(raw_text)
+                if not cleaned.strip():
+                    explanation = RunLLMExplanation(
+                        run_id=run.run_id,
+                        mode="deterministic",
+                        text=deterministic,
+                        degraded=True,
+                        message="LLM 返回空解释，已降级为确定性模板",
+                        model="",
+                        saved_at=saved_at,
+                        requested_by=role.value,
+                    )
+                else:
+                    explanation = RunLLMExplanation(
+                        run_id=run.run_id,
+                        mode="llm",
+                        text=cleaned,
+                        guarded=bool(replaced),
+                        replaced_claims=replaced,
+                        degraded=False,
+                        message="",
+                        model=self._llm_model,
+                        saved_at=saved_at,
+                        requested_by=role.value,
+                    )
+        payload = llm_explanation_payload(explanation)
+        updated = replace(
+            run,
+            llm_explanation_json=json.dumps(
+                payload, ensure_ascii=False, sort_keys=True
+            ),
+        )
+        self._runs.save(updated)
+        return explanation
+
+    def _build_explanation_user_prompt(self, run: Run, deterministic: str) -> str:
+        """拼装 LLM 解释输入：只提供既有字段与确定性解释，不重算任何数字。"""
+        checkpoint = self._runs.get_checkpoint(run.run_id)
+        lines = [
+            "以下为规则引擎已确定的运行字段，请仅据此解释，不得演算或改数字：",
+            f"SKU：{run.sku}",
+            f"观察日：{run.as_of.isoformat()}",
+            f"状态：{run.status.value}",
+            (
+                f"停止原因：{run.stop_reason.value}"
+                if run.stop_reason is not None
+                else "停止原因：无"
+            ),
+            (
+                f"审批路由：{run.approval_route.value}"
+                if run.approval_route is not None
+                else "审批路由：无"
+            ),
+            f"确定性解释：{deterministic}",
+            f"决策快照（JSON）：{run.decision_json or '无'}",
+            f"供应商推荐（JSON）：{run.supplier_json or '无'}",
+        ]
+        if checkpoint is not None:
+            lines.append(
+                f"最新检查点（{checkpoint.step}）：{checkpoint.payload_json}"
+            )
+        return "\n".join(lines)
 
     def list_replenishment_candidates(
         self,
@@ -3248,6 +3405,84 @@ class SupplyChainService:
                 return self._fail_run(current, exc)
 
 
+def llm_explanation_payload(explanation: RunLLMExplanation) -> dict[str, Any]:
+    """把运行级 LLM 解释转为落库/响应用的 camelCase 字典。"""
+    return {
+        "runId": explanation.run_id,
+        "mode": explanation.mode,
+        "text": explanation.text,
+        "guarded": explanation.guarded,
+        "replacedClaims": list(explanation.replaced_claims),
+        "degraded": explanation.degraded,
+        "message": explanation.message,
+        "model": explanation.model,
+        "savedAt": (
+            explanation.saved_at.isoformat()
+            if explanation.saved_at is not None
+            else None
+        ),
+        "requestedBy": explanation.requested_by,
+    }
+
+
+def _load_saved_llm_explanation(
+    run_id: str, raw: str | None
+) -> RunLLMExplanation | None:
+    """解析已落库的 LLM 解释 JSON；缺失或非法返回 None。"""
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    mode = data.get("mode")
+    text = data.get("text")
+    if mode not in ("llm", "deterministic") or not isinstance(text, str):
+        return None
+    saved_at: datetime | None = None
+    raw_saved_at = data.get("savedAt")
+    if isinstance(raw_saved_at, str) and raw_saved_at.strip():
+        try:
+            parsed = datetime.fromisoformat(raw_saved_at.strip().replace("Z", "+00:00"))
+        except ValueError:
+            parsed = None
+        if parsed is not None:
+            saved_at = parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    raw_replaced = data.get("replacedClaims")
+    replaced = (
+        tuple(str(item) for item in raw_replaced if isinstance(item, str))
+        if isinstance(raw_replaced, list)
+        else ()
+    )
+    raw_message = data.get("message")
+    raw_model = data.get("model")
+    raw_requested = data.get("requestedBy")
+    return RunLLMExplanation(
+        run_id=str(data.get("runId") or run_id),
+        mode=mode,
+        text=text,
+        guarded=bool(data.get("guarded")),
+        replaced_claims=replaced,
+        degraded=bool(data.get("degraded")),
+        message=raw_message if isinstance(raw_message, str) else "",
+        model=raw_model if isinstance(raw_model, str) else "",
+        saved_at=saved_at,
+        requested_by=raw_requested if isinstance(raw_requested, str) else "",
+    )
+
+
+def _deterministic_run_explanation(run: Run) -> str:
+    """确定性解释：优先复用运行已保存解释，缺失时按既有 build_explanation 兜底。"""
+    text = run.explanation.strip() if isinstance(run.explanation, str) else ""
+    if text:
+        return text
+    if run.stop_reason is not None:
+        return build_explanation(sku=run.sku, stop_reason=run.stop_reason)
+    return f"SKU {run.sku} 暂无补货决策结果，无法生成解释。"
+
+
 __all__ = [
     "DashboardOverview",
     "DecisionPreview",
@@ -3255,5 +3490,6 @@ __all__ = [
     "PolicyVersionsView",
     "SupplyChainService",
     "build_explanation",
+    "llm_explanation_payload",
     "query_ledger",
 ]

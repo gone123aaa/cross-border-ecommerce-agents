@@ -221,6 +221,18 @@ export function fetchRunDetail(runId, config = {}) {
 }
 
 /**
+ * 为终态运行生成并保存可选 LLM 解释（未开启或非终态返回 409）。
+ *
+ * @param {string} runId 运行 ID
+ * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方内联展示错误）
+ * @returns {Promise<Record<string, unknown>>} 解释结果（mode/text/guarded/replacedClaims/degraded/savedAt 等）
+ * @throws {Error} 请求失败时 reject
+ */
+export function generateRunExplanation(runId, config = {}) {
+  return request.post(`${BASE}/runs/${encodePath(runId)}/explanation`, null, config)
+}
+
+/**
  * 分页查询补货草稿（可按状态过滤）。
  *
  * @param {{ status?: string, page?: number, pageSize?: number }} [params] 过滤与分页参数

@@ -18,6 +18,7 @@ from contexts.supply_chain.domain.models import (
     DataSourceError,
     IdempotencyConflictError,
     IllegalTransitionError,
+    LLMExplanationUnavailableError,
     Permission,
     PermissionDenied,
     ReplenishmentScanSchedule,
@@ -26,10 +27,14 @@ from contexts.supply_chain.domain.models import (
     ScanRunningError,
     StopConditionError,
 )
+from contexts.supply_chain.domain.ports import LLMExplanationPort
 from contexts.supply_chain.domain.rules import check_permission
 from contexts.supply_chain.infrastructure.erp_read_adapter import ErpReadAdapter
 from contexts.supply_chain.infrastructure.erp_write_adapter import ErpWriteAdapter
 from contexts.supply_chain.infrastructure.fake_erp_write import FakeErpWriteAdapter
+from contexts.supply_chain.infrastructure.llm_explainer import (
+    OpenAICompatibleExplainer,
+)
 from contexts.supply_chain.infrastructure.repositories import (
     SqlActionLedgerRepository,
     SqlApprovalRepository,
@@ -62,6 +67,7 @@ class SupplyChainContainer:
         *,
         master_data: object | None = None,
         erp: object | None = None,
+        explainer: LLMExplanationPort | None = None,
     ) -> None:
         """保存配置、会话工厂与可选的测试适配器覆盖项。
 
@@ -70,13 +76,16 @@ class SupplyChainContainer:
             session_factory: 控制面数据库会话工厂。
             master_data: 可选的只读主数据端口实现（测试注入）；缺省使用 ErpReadAdapter。
             erp: 可选的 ERP 读写端口实现（测试注入）；缺省按写开关选择 Fake/真实适配器。
+            explainer: 可选的 LLM 解释端口实现（测试注入）；缺省按开关与配置懒创建。
         """
         self._settings = settings
         self._session_factory = session_factory
         self._master_override = master_data
         self._erp_override = erp
+        self._explainer_override = explainer
         self._master: object | None = None
         self._erp: object | None = None
+        self._explainer: LLMExplanationPort | None = explainer
 
     @property
     def settings(self) -> Settings:
@@ -138,6 +147,26 @@ class SupplyChainContainer:
                 )
         return self._master, self._erp
 
+    def _resolve_explainer(self) -> LLMExplanationPort | None:
+        """按配置解析可选 LLM 解释端口：显式注入优先；开启且配置完整时懒创建。"""
+        if self._explainer is not None:
+            return self._explainer
+        cfg = self._settings
+        if (
+            cfg.supply_chain_llm_explanation_enabled
+            and cfg.llm_base_url.strip()
+            and cfg.llm_api_key.strip()
+            and cfg.llm_model.strip()
+        ):
+            self._explainer = OpenAICompatibleExplainer(
+                cfg.llm_base_url,
+                cfg.llm_api_key,
+                cfg.llm_model,
+                timeout=cfg.llm_timeout_seconds,
+                tls_verify=True,
+            )
+        return self._explainer
+
     def service(self, session: Session) -> SupplyChainService:
         """构造绑定给定数据库会话的供应链应用服务。
 
@@ -170,6 +199,11 @@ class SupplyChainContainer:
             idempotency_keys=SqlIdempotencyKeyRepository(session),
             policies=SqlPolicyVersionRepository(session),
             budget=Decimal(str(self._settings.erp_budget_cny)),
+            explainer=self._resolve_explainer(),
+            llm_explanation_enabled=(
+                self._settings.supply_chain_llm_explanation_enabled
+            ),
+            llm_model=self._settings.llm_model,
         )
 
 
@@ -179,6 +213,7 @@ def build_supply_chain_container(
     *,
     master_data: object | None = None,
     erp: object | None = None,
+    explainer: LLMExplanationPort | None = None,
 ) -> SupplyChainContainer:
     """构造供应链服务容器。
 
@@ -192,7 +227,11 @@ def build_supply_chain_container(
         供应链服务容器。
     """
     return SupplyChainContainer(
-        settings, session_factory, master_data=master_data, erp=erp
+        settings,
+        session_factory,
+        master_data=master_data,
+        erp=erp,
+        explainer=explainer,
     )
 
 
@@ -218,6 +257,13 @@ def get_supply_chain(request: Request) -> SupplyChainContainer:
     container = build_supply_chain_container(settings, session_factory)
     request.app.state.supply_chain = container
     return container
+
+
+def get_llm_explanation_enabled(
+    container: SupplyChainContainer = Depends(get_supply_chain),
+) -> bool:
+    """返回供应链 LLM 解释开关状态（供运行详情序列化与前端入口可见性）。"""
+    return bool(container.settings.supply_chain_llm_explanation_enabled)
 
 
 def get_service(
@@ -301,6 +347,7 @@ def translate_domain_errors() -> Iterator[None]:
         StopConditionError,
         ScanInProgressError,
         ScanRunningError,
+        LLMExplanationUnavailableError,
     ) as exc:
         raise ConflictError(str(exc)) from exc
     except ValueError as exc:

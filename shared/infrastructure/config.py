@@ -46,6 +46,8 @@ class Settings(BaseSettings):
     # 补货定时扫描：每日执行时间的时区解释与应用内调度线程开关。
     replenishment_scan_timezone: str = "Asia/Shanghai"
     replenishment_scheduler_enabled: bool = True
+    # 供应链计划（模块三）：可选 LLM 解释默认关闭；开启且 LLM 配置完整时懒创建解释适配器。
+    supply_chain_llm_explanation_enabled: bool = False
 
     # 广告与经营（模块四）：可选 LLM 解释默认关闭；广告事实分页上限防一次拉取过大。
     ads_llm_explanation_enabled: bool = False
