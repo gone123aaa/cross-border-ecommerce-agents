@@ -50,9 +50,9 @@ import { computed } from 'vue'
 import {
   ANALYSIS_KIND_LABELS,
   ANALYSIS_KIND_TAG_TYPES,
+  buildSensitivityBaselineItems,
   buildSensitivityRows
 } from '@/utils/profitRecon'
-import { EMPTY_TEXT } from '@/utils/format'
 import ExplanationBlock from './ExplanationBlock.vue'
 import AssumptionsBlock from './AssumptionsBlock.vue'
 import ModelBoundaryNotice from './ModelBoundaryNotice.vue'
@@ -66,19 +66,9 @@ const kindLabel = computed(
   () => ANALYSIS_KIND_LABELS[props.record.analysisType] || props.record.analysisType
 )
 const kindTag = computed(() => ANALYSIS_KIND_TAG_TYPES[props.record.analysisType] || 'info')
-const baselineMetrics = computed(() => {
-  const baseline = result.value.baseline || {}
-  return [
-    { key: 'orderAmount', label: '基准订单额', value: baseline.orderAmount ?? EMPTY_TEXT },
-    { key: 'netSales', label: '基准净销售', value: baseline.netSales ?? EMPTY_TEXT },
-    {
-      key: 'contributionProfit',
-      label: '基准贡献利润',
-      value: baseline.contributionProfit ?? EMPTY_TEXT
-    },
-    { key: 'contributionRate', label: '基准贡献率', value: baseline.contributionRate ?? EMPTY_TEXT }
-  ]
-})
+const baselineMetrics = computed(() =>
+  buildSensitivityBaselineItems(result.value.baseline || {})
+)
 const rows = computed(() => buildSensitivityRows(result.value.rows || []))
 const issues = computed(() => result.value.issues || [])
 const explanation = computed(() => result.value.explanation || null)

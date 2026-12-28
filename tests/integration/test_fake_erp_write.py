@@ -251,3 +251,13 @@ def test_container_keeps_injected_erp_override():
     _master, erp = container._resolve_adapters()
 
     assert erp is injected
+
+
+def test_fake_erp_skips_existing_po_numbers_after_restart():
+    """Fake ERP 适配器按本地已有采购单号延续序号，避免重启后生成重复 PO 号。"""
+    adapter = FakeErpWriteAdapter(existing_po_nos=["PO-2026-0001", "PO-2026-0003"])
+    receipt = adapter.create_purchase_order(
+        _request(idempotency_key="idem-after-restart")
+    )
+    assert receipt.status == "confirmed"
+    assert receipt.po_no == "PO-2026-0004"

@@ -7,7 +7,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
+from typing import Any
 
 from contexts.product_research.application.dto import (
     ExecutionPath,
@@ -100,6 +102,8 @@ class ProductResearchOrchestrator:
         max_llm_calls: int | None = None,
         selected_steps: Sequence[PipelineStep] | None = None,
         overseas_sources: Sequence[str] = (),
+        additional_params: Mapping[str, Any] | None = None,
+        step_listener: Callable[[PipelineStep, StepOutput], None] | None = None,
     ) -> ResearchResult:
         """执行一次选品调研请求。
 
@@ -108,6 +112,8 @@ class ProductResearchOrchestrator:
             marketplace: 调用方显式指定的站点；提供时优先于 LLM 识别结果。
             language: 报告/回答语言；未提供时默认中文。
             max_llm_calls: 本次请求的 LLM 调用上限；未提供时使用构造时的默认值。
+            additional_params: 可选显式工具参数，覆盖 LLM 推断的同名参数。
+            step_listener: 可选步骤回调（完成/失败/跳过/提前终止时触发）。
 
         Returns:
             ResearchResult，包含实际执行路径、状态、输出、报告或回答与说明。
@@ -116,7 +122,11 @@ class ProductResearchOrchestrator:
             DomainError: 输入为空或显式站点不受支持（不调用 LLM）。
         """
         # 先校验输入与显式站点，避免无效请求消耗 LLM 调用
-        validated = build_intent_result(query, Intent.QNA, query, marketplace)
+        explicit_params = dict(additional_params) if additional_params else {}
+        validated = _merge_additional_params(
+            build_intent_result(query, Intent.QNA, query, marketplace),
+            explicit_params,
+        )
         limit = self._max_llm_calls if max_llm_calls is None else max_llm_calls
         limit = max(0, int(limit))
 
@@ -138,7 +148,9 @@ class ProductResearchOrchestrator:
                 message=f"意图识别时 LLM 调用预算已用尽：{exc}",
             )
 
-        intent_result = recognition.intent_result
+        intent_result = _merge_additional_params(
+            recognition.intent_result, explicit_params
+        )
         used_calls = recognition.llm_calls
         messages = [recognition.message] if recognition.message else []
         path = execution_path_for(intent_result.intent)
@@ -152,10 +164,16 @@ class ProductResearchOrchestrator:
                 messages,
                 selected_steps=selected_steps,
                 overseas_sources=tuple(overseas_sources),
+                step_listener=step_listener,
             )
         if path is ExecutionPath.SINGLE_STEP:
             return self._run_single_step(
-                intent_result, used_calls, limit, language, messages
+                intent_result,
+                used_calls,
+                limit,
+                language,
+                messages,
+                step_listener=step_listener,
             )
         return self._run_qna(intent_result, used_calls, limit, language, messages)
 
@@ -192,6 +210,7 @@ class ProductResearchOrchestrator:
         *,
         selected_steps: Sequence[PipelineStep] | None = None,
         overseas_sources: tuple[str, ...] = (),
+        step_listener: Callable[[PipelineStep, StepOutput], None] | None = None,
     ) -> ResearchResult:
         """执行九步 Pipeline 并调用报告生成。"""
         pipeline_result = Pipeline(
@@ -210,6 +229,7 @@ class ProductResearchOrchestrator:
                 frozenset(selected_steps) if selected_steps is not None else None
             ),
             overseas_sources=overseas_sources,
+            step_listener=step_listener,
         )
         report_result = generate_report(
             self._llm,
@@ -267,6 +287,8 @@ class ProductResearchOrchestrator:
         limit: int,
         language: str | None,
         messages: list[str],
+        *,
+        step_listener: Callable[[PipelineStep, StepOutput], None] | None = None,
     ) -> ResearchResult:
         """执行单工具步骤；执行失败时降级为通用问答。"""
         step = plan_for_intent(intent_result.intent)[0]
@@ -286,12 +308,14 @@ class ProductResearchOrchestrator:
             )
         except LLMBudgetExceededError as exc:
             fail_message = f"{step.value} 单工具执行失败：LLM 调用预算已用尽：{exc}"
+            failed_output = failed_step_output(step, fail_message)
             fail_step(state, step, fail_message)
+            _notify_step(step_listener, step, failed_output)
             stop_pipeline_after_end(state, StopReason.LLM_BUDGET_EXCEEDED)
             return self._degrade_single_step_to_qna(
                 intent_result,
                 step,
-                outputs={step: failed_step_output(step, fail_message)},
+                outputs={step: failed_output},
                 state=state,
                 reason=f"单工具 {step.value} 执行失败，已降级为通用问答：{exc}",
                 used_calls=used_calls,
@@ -302,11 +326,13 @@ class ProductResearchOrchestrator:
             )
         except Exception as exc:  # 单工具失败降级为通用问答，不向上抛出
             fail_message = f"{step.value} 单工具执行失败：{exc}"
+            failed_output = failed_step_output(step, fail_message)
             fail_step(state, step, fail_message)
+            _notify_step(step_listener, step, failed_output)
             return self._degrade_single_step_to_qna(
                 intent_result,
                 step,
-                outputs={step: failed_step_output(step, fail_message)},
+                outputs={step: failed_output},
                 state=state,
                 reason=f"单工具 {step.value} 执行失败，已降级为通用问答：{exc}",
                 used_calls=used_calls,
@@ -323,6 +349,7 @@ class ProductResearchOrchestrator:
             confidence=output.confidence,
             message=output.message,
         )
+        _notify_step(step_listener, step, output)
         total_calls = used_calls + output.llm_calls
         notes = list(messages)
         if total_calls > limit:
@@ -371,6 +398,35 @@ class ProductResearchOrchestrator:
             llm_calls=used_calls + qna.llm_calls,
             message=_join_messages(notes),
         )
+
+
+def _notify_step(
+    listener: Callable[[PipelineStep, StepOutput], None] | None,
+    step: PipelineStep,
+    output: StepOutput,
+) -> None:
+    """步骤回调存在时通知监听器。"""
+    if listener is not None:
+        listener(step, output)
+
+
+def _merge_additional_params(
+    intent_result: IntentResult,
+    explicit_params: Mapping[str, Any],
+) -> IntentResult:
+    """合并显式工具参数（覆盖 LLM 推断的同名参数）；显式为空时原样返回。
+
+    Args:
+        intent_result: 意图识别结果。
+        explicit_params: 调用方显式传入的附加参数。
+
+    Returns:
+        合并后的意图结果。
+    """
+    if not explicit_params:
+        return intent_result
+    merged = {**intent_result.additional_params, **explicit_params}
+    return replace(intent_result, additional_params=merged)
 
 
 def _join_messages(messages: list[str]) -> str:

@@ -4,9 +4,9 @@
       <div>
         <h1>供应链闭环</h1>
         <p>
-          从最近成功扫描批次的决策结果按快照一键运行供应链：补货决策 → 采购计划（供应商推荐）→
-          采购执行（采购单/审批或自动执行）→ 到货跟踪；下方运行记录与详情展示四步时间线、检查点与下一步操作。
-          默认使用 FakeErpWriteAdapter，不触达真实 ERP 写接口。
+          选择有决策结果的 SKU 一键执行供应链完整流程：补货决策 → 采购计划（供应商推荐）→
+          采购执行（采购单/审批）→ 到货跟踪；需人工审批的运行可在详情中由计划员「审批通过并续跑」直接写入
+          ERP（本地 Fake 写，不触达真实 ERP）并生成到货跟踪。
         </p>
       </div>
       <div class="header-actions">
@@ -69,7 +69,7 @@
           </el-button>
         </el-form-item>
         <p v-if="!loopFormOptions.available && !candidatesLoading" class="hint">
-          先在「补货决策」页完成一次成功扫描后再运行供应链。
+          {{ loopEmptyHint }}
         </p>
         <p v-else class="hint">
           按扫描批次已保存的决策与供应商快照创建运行，不重新读取 ERP；审批路由按当前生效策略判定。
@@ -117,10 +117,18 @@
           </el-table-column>
           <el-table-column prop="createdBy" label="创建人" min-width="80" />
           <el-table-column prop="createdAt" label="创建时间" min-width="160" />
-          <el-table-column label="操作" min-width="100" fixed="right">
+          <el-table-column label="操作" min-width="110" fixed="right">
             <template #default="{ row }">
-              <el-button link type="primary" @click="selectRun(row.runId)">
-                查看闭环
+              <el-button
+                v-if="isLoopRunTerminal(row)"
+                link
+                type="primary"
+                @click="selectRun(row.runId)"
+              >
+                查看结果
+              </el-button>
+              <el-button v-else link type="success" @click="selectRun(row.runId)">
+                继续执行
               </el-button>
             </template>
           </el-table-column>
@@ -158,7 +166,16 @@
           <div v-if="nextActions.length" class="drawer-actions">
             <template v-for="action in nextActions" :key="action.key">
               <el-button
-                v-if="action.key === 'resume'"
+                v-if="action.key === 'approve_and_resume'"
+                type="primary"
+                :loading="resuming"
+                :disabled="resuming"
+                @click="handleApproveAndResume"
+              >
+                {{ action.label }}
+              </el-button>
+              <el-button
+                v-else-if="action.key === 'resume'"
                 type="primary"
                 :loading="resuming"
                 :disabled="resuming"
@@ -182,7 +199,7 @@
               </el-button>
             </template>
             <span class="action-hint">
-              待审批的运行需先在审批中心通过，再由计划员续跑写入 ERP 与到货；终态运行不会重复执行。
+              计划员可在本页直接审批通过并续跑写入 ERP 与到货；终态运行不会重复执行。
             </span>
           </div>
 
@@ -352,6 +369,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
+  approveApproval,
   createRunFromScan,
   fetchReplenishmentCandidates,
   fetchRunDetail,
@@ -379,7 +397,9 @@ import {
 import {
   buildLoopFormOptions,
   buildLoopNextActions,
-  buildLoopTimeline
+  buildLoopTimeline,
+  isLoopRunTerminal,
+  resolvePendingApprovalId
 } from '@/utils/supplyChainLoop'
 
 const route = useRoute()
@@ -392,6 +412,11 @@ const canRun = computed(() => canRunDecision(store.role))
 const candidatesLoading = ref(false)
 const candidateError = ref('')
 const loopFormOptions = ref(buildLoopFormOptions(null))
+const loopEmptyHint = computed(() =>
+  loopFormOptions.value.scanId
+    ? '最近成功扫描的「建议补货」SKU 均已生成采购订单或暂无可运行项'
+    : '先在「补货决策」页完成一次成功扫描后再运行供应链。'
+)
 const form = reactive({ sku: '' })
 const runError = ref('')
 const runningRun = ref(false)
@@ -438,14 +463,16 @@ async function loadCandidates() {
       { page: 1, pageSize: 200 },
       { silent: true }
     )
-    loopFormOptions.value = buildLoopFormOptions(data)
+    let runsData = null
+    try {
+      runsData = await fetchRuns({ page: 1, pageSize: 100 }, { silent: true })
+    } catch {
+      runsData = null
+    }
+    loopFormOptions.value = buildLoopFormOptions(data, runsData)
     const values = loopFormOptions.value.options.map((item) => item.value)
     if (!values.includes(form.sku)) {
-      // 默认优先选中「已生成建议」的 SKU，方便演示完整闭环
-      const preferred =
-        loopFormOptions.value.options.find((item) => item.status === 'suggested') ||
-        loopFormOptions.value.options[0]
-      form.sku = preferred?.value || ''
+      form.sku = values[0] || ''
     }
   } catch (err) {
     loopFormOptions.value = buildLoopFormOptions(null)
@@ -494,7 +521,7 @@ async function handleRunSupplyChain() {
     )
     const runId = resolveQueryRunId(created?.runId)
     ElMessage.success(runId ? `已生成运行 ${runId}` : '已生成运行')
-    await loadList()
+    await Promise.all([loadList(), loadCandidates()])
     if (runId) selectRun(runId)
   } catch (err) {
     ElMessage.error(err?.message || '运行供应链失败')
@@ -635,6 +662,64 @@ function handleDrawerClosed() {
     const nextQuery = { ...route.query }
     delete nextQuery.runId
     router.replace({ path: '/supply-chain-loop', query: nextQuery })
+  }
+}
+
+/**
+ * 审批通过并续跑（仅 planner 对待审批运行）：先调用审批通过（若审批单已通过则忽略冲突），
+ * 再续跑写入本地 Fake ERP 并生成到货跟踪；根据最终运行状态提示结果并刷新详情与列表。
+ *
+ * @returns {Promise<void>}
+ */
+async function handleApproveAndResume() {
+  if (resuming.value || !detail.value) return
+  const runId = resolveQueryRunId(detail.value.runId)
+  if (!runId) {
+    ElMessage.warning('缺少运行 ID，无法执行')
+    return
+  }
+  const approvalId = resolvePendingApprovalId(detail.value)
+  try {
+    await ElMessageBox.confirm(
+      `确认审批通过并续跑运行 ${runId}？将先通过审批单，再写入本地 Fake ERP 并生成到货跟踪（不触达真实 ERP）。`,
+      '审批通过并续跑',
+      { type: 'warning', confirmButtonText: '确认执行', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  resuming.value = true
+  try {
+    let approveError = null
+    if (approvalId) {
+      try {
+        await approveApproval(approvalId, { silent: true })
+      } catch (err) {
+        // 审批单可能已在审批中心通过（再审批会报状态冲突），继续尝试续跑并以其结果为准。
+        approveError = err
+      }
+    }
+    const resumed = await resumeRun(runId, {}, { silent: true })
+    if (resumed?.status === 'completed') {
+      ElMessage.success('已审批通过并续跑写入 ERP（Fake）与到货跟踪')
+    } else if (resumed?.status === 'stopped') {
+      ElMessage.warning(
+        `运行已停止：${buildStopAlert(resumed?.stopReason).label || resumed?.explanation || '请查看详情'}`
+      )
+    } else if (resumed?.status === 'pending_approval') {
+      ElMessage.warning(
+        approveError?.message
+          ? `审批未完成：${approveError.message}`
+          : '审批尚未通过，运行保持待审批，请确认审批状态后重试'
+      )
+    } else {
+      ElMessage.info('已执行续跑，请查看最新状态')
+    }
+    await Promise.all([loadDetail(runId), loadList()])
+  } catch (err) {
+    ElMessage.error(err?.message || '审批并续跑失败')
+  } finally {
+    resuming.value = false
   }
 }
 

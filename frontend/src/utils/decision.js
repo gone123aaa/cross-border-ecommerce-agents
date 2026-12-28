@@ -155,7 +155,7 @@ export const SCAN_TRIGGER_LABELS = Object.freeze({
 
 /** 补货扫描明细状态中文名与标签色。 */
 export const SCAN_ITEM_STATUS_LABELS = Object.freeze({
-  suggested: '已生成建议',
+  suggested: '建议补货',
   no_replenishment: '无需补货',
   stopped: '已停止',
   failed: '失败'
@@ -171,7 +171,7 @@ const SCAN_ITEM_STATUS_TAG_TYPES = Object.freeze({
 /** 扫描明细状态筛选选项（空值表示全部）。 */
 export const SCAN_ITEM_STATUS_OPTIONS = Object.freeze([
   { value: '', label: '全部状态' },
-  { value: 'suggested', label: '已生成建议' },
+  { value: 'suggested', label: '建议补货' },
   { value: 'no_replenishment', label: '无需补货' },
   { value: 'stopped', label: '已停止' },
   { value: 'failed', label: '失败' }
@@ -180,7 +180,7 @@ export const SCAN_ITEM_STATUS_OPTIONS = Object.freeze([
 /** 待补货 SKU 推荐状态筛选选项（仅含可生成决策结果的状态，空值表示全部）。 */
 export const CANDIDATE_STATUS_OPTIONS = Object.freeze([
   { value: '', label: '全部状态' },
-  { value: 'suggested', label: '已生成建议' },
+  { value: 'suggested', label: '建议补货' },
   { value: 'no_replenishment', label: '无需补货' },
   { value: 'stopped', label: '已停止' }
 ])
@@ -221,13 +221,71 @@ export function buildCandidateRows(data) {
         netGap: formatInteger(item.netGap),
         cargoValue: formatCurrency(item.cargoValue, currency),
         riskLevel: labelOf(RISK_LEVEL_LABELS, item.riskLevel, EMPTY_TEXT),
-        approvalRoute: labelOf(APPROVAL_ROUTE_LABELS, item.approvalRoute, EMPTY_TEXT),
+        approvalRoute:
+          item.approvalRoute === 'deny'
+            ? '拒绝执行'
+            : labelOf(APPROVAL_ROUTE_LABELS, item.approvalRoute, EMPTY_TEXT),
         recommendedSupplier: formatText(item.recommendedSupplier),
-        urgency: formatText(item.urgency),
         statusText: formatText(item.statusText),
         suggestedPurchaseDate: formatDate(item.suggestedPurchaseDate)
       }
     })
+}
+
+/**
+ * 为推荐行标注「补货决策是否已生成」：按 SKU + 扫描观察日匹配已有运行记录。
+ * 已匹配到的行携带最新运行 ID，供前端区分「已生成 / 未生成」并跳转查看闭环；
+ * 已生成行的审批路由改为展示运行的实际路由（策略拒绝且无停止原因时展示拒绝执行），
+ * 未生成行保留按当前生效策略重算的路由，避免推荐表与供应链闭环页不一致。
+ *
+ * @param {Array<Record<string, unknown>>} rows buildCandidateRows 生成的行。
+ * @param {{ items?: Array<object> }|null|undefined} runsData 运行记录列表响应（新记录在前）。
+ * @param {{ asOf?: string }|null|undefined} scan 扫描批次摘要（含格式化观察日）。
+ * @returns {Array<Record<string, unknown>>} 带 decisionGenerated / decisionLabel / decisionTagType / generatedRunId 的行。
+ */
+export function applyCandidateDecisionState(rows, runsData, scan) {
+  const list = Array.isArray(rows) ? rows : []
+  const runItems =
+    runsData && typeof runsData === 'object' && Array.isArray(runsData.items)
+      ? runsData.items
+      : []
+  const scanAsOf = scan && typeof scan.asOf === 'string' ? scan.asOf.trim() : ''
+  const runMap = new Map()
+  for (const run of runItems) {
+    if (!run || typeof run !== 'object' || Array.isArray(run)) continue
+    const sku = formatText(run.sku, '')
+    const runId = formatText(run.runId, '')
+    if (!sku || !runId) continue
+    const key = `${sku}::${formatDate(run.asOf)}`
+    if (!runMap.has(key)) {
+      const status = typeof run.status === 'string' ? run.status.trim() : ''
+      const approvalRoute =
+        typeof run.approvalRoute === 'string' ? run.approvalRoute.trim() : ''
+      const stopReason = typeof run.stopReason === 'string' ? run.stopReason.trim() : ''
+      runMap.set(key, { runId, status, approvalRoute, stopReason })
+    }
+  }
+  return list.map((row) => {
+    const hit = scanAsOf ? runMap.get(`${row.sku}::${scanAsOf}`) : null
+    let approvalRoute = row.approvalRoute
+    if (hit) {
+      if (hit.approvalRoute) {
+        approvalRoute = labelOf(APPROVAL_ROUTE_LABELS, hit.approvalRoute, approvalRoute)
+      } else if (hit.status === 'stopped' && !hit.stopReason) {
+        // 策略拒绝的运行无审批路由且无停止原因，展示拒绝执行。
+        approvalRoute = labelOf(APPROVAL_ROUTE_LABELS, 'deny', '拒绝执行')
+      }
+    }
+    return {
+      ...row,
+      approvalRoute,
+      decisionGenerated: Boolean(hit),
+      decisionLabel: hit ? '已生成' : '未生成',
+      decisionTagType: hit ? 'success' : 'info',
+      generatedRunId: hit ? hit.runId : '',
+      generatedRunStatus: hit ? hit.status : ''
+    }
+  })
 }
 
 /**
@@ -324,7 +382,10 @@ export function buildScanItemRows(data) {
         netGap: formatInteger(item.netGap),
         cargoValue: formatCurrency(item.cargoValue, currency),
         riskLevel: labelOf(RISK_LEVEL_LABELS, item.riskLevel, EMPTY_TEXT),
-        approvalRoute: labelOf(APPROVAL_ROUTE_LABELS, item.approvalRoute, EMPTY_TEXT),
+        approvalRoute:
+          item.approvalRoute === 'deny'
+            ? '拒绝执行'
+            : labelOf(APPROVAL_ROUTE_LABELS, item.approvalRoute, EMPTY_TEXT),
         recommendedSupplier: formatText(item.recommendedSupplier),
         urgency: formatText(item.urgency),
         statusText: formatText(item.statusText),

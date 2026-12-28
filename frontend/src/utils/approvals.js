@@ -7,6 +7,7 @@ import { ROLE_LABELS } from './permission.js'
 import {
   APPROVAL_STATUS_LABELS,
   buildPageQuery,
+  canPerformAction,
   labelOf
 } from './supplyChain.js'
 
@@ -81,6 +82,7 @@ export function buildApprovalList(data) {
     .map((item) => ({
       approvalId: formatText(item.approvalId),
       poId: formatText(item.poId),
+      runId: formatText(item.runId, ''),
       route: typeof item.route === 'string' ? item.route.trim() : '',
       policyVersion: formatText(item.policyVersion),
       status: typeof item.status === 'string' ? item.status.trim() : '',
@@ -92,4 +94,17 @@ export function buildApprovalList(data) {
   const rawTotal = Number(source.total)
   const total = Number.isFinite(rawTotal) && rawTotal >= 0 ? rawTotal : rows.length
   return { rows, total }
+}
+
+/**
+ * 判断角色是否可对已通过的审批单执行续跑写 ERP：仅具备 resumeRun 权限且审批单已通过、
+ * 带关联运行 ID 时可操作。
+ *
+ * @param {string} role 当前角色。
+ * @param {{ status?: string, runId?: string }|null|undefined} row 审批单行。
+ * @returns {boolean} 可续跑返回 true。
+ */
+export function canResumeApproval(role, row) {
+  if (!row || row.status !== 'approved' || !row.runId) return false
+  return canPerformAction(role, 'resumeRun')
 }

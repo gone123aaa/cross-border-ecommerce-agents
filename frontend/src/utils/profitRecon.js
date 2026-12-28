@@ -2,7 +2,7 @@
  * 利润与对账纯函数：枚举标签、金额展示、扣费状态与结果摘要格式化。
  * 不依赖 Vue / Element Plus / ECharts，便于用 Node 内置测试运行器直接测试。
  */
-import { EMPTY_TEXT, formatText } from './format.js'
+import { EMPTY_TEXT, formatDecimal, formatText } from './format.js'
 import { PERMISSIONS, hasPermission } from './permission.js'
 import { labelOf, tagTypeOf } from './supplyChain.js'
 
@@ -69,7 +69,7 @@ export function buildDeductionRows(deductions = []) {
   return deductions.map((line) => ({
     key: formatText(line.key),
     label: formatText(line.label),
-    amount: line.amount ?? EMPTY_TEXT,
+    amount: formatDecimal(line.amount),
     status: line.status,
     statusLabel: labelOf(DEDUCTION_STATUS_LABELS, line.status, EMPTY_TEXT),
     statusTag: tagTypeOf(DEDUCTION_STATUS_TAG_TYPES, line.status, 'info'),
@@ -90,9 +90,9 @@ export function buildReconRows(rows = []) {
     period: row.key?.period
       ? `${row.key.period.start ?? ''} ~ ${row.key.period.end ?? ''}`
       : EMPTY_TEXT,
-    expected: row.expected ?? EMPTY_TEXT,
-    actual: row.actual ?? EMPTY_TEXT,
-    difference: row.difference ?? EMPTY_TEXT,
+    expected: formatDecimal(row.expected),
+    actual: formatDecimal(row.actual),
+    difference: formatDecimal(row.difference),
     unit: row.unit ?? EMPTY_TEXT,
     orderIds: (row.orderRecordIds ?? []).join(', ') || EMPTY_TEXT,
     receivableIds: (row.receivableRecordIds ?? []).join(', ') || EMPTY_TEXT,
@@ -109,11 +109,11 @@ export function buildReconRows(rows = []) {
 /** 利润桥指标卡（订单额、净销售、贡献利润、贡献率、结算）。 */
 export function buildBridgeMetrics(result = {}) {
   return [
-    { key: 'orderAmount', label: '订单额', value: result.orderAmount ?? EMPTY_TEXT, tagType: 'primary' },
-    { key: 'netSales', label: '净销售', value: result.netSales ?? EMPTY_TEXT, tagType: 'success' },
-    { key: 'contributionProfit', label: '贡献利润', value: result.contributionProfit ?? EMPTY_TEXT, tagType: 'success' },
-    { key: 'contributionRate', label: '贡献率', value: result.contributionRate ?? EMPTY_TEXT, tagType: 'warning' },
-    { key: 'settlement', label: '结算', value: result.settlement ?? EMPTY_TEXT, tagType: 'info' }
+    { key: 'orderAmount', label: '订单额', value: formatDecimal(result.orderAmount), tagType: 'primary' },
+    { key: 'netSales', label: '净销售', value: formatDecimal(result.netSales), tagType: 'success' },
+    { key: 'contributionProfit', label: '贡献利润', value: formatDecimal(result.contributionProfit), tagType: 'success' },
+    { key: 'contributionRate', label: '贡献率', value: formatDecimal(result.contributionRate), tagType: 'warning' },
+    { key: 'settlement', label: '结算', value: formatDecimal(result.settlement), tagType: 'info' }
   ]
 }
 
@@ -168,10 +168,10 @@ export function buildSkuRows(perSku = []) {
     const issueCodes = Array.isArray(row?.issueCodes) ? row.issueCodes : []
     return {
       sku: formatText(row?.sku),
-      orderAmount: row?.orderAmount ?? EMPTY_TEXT,
-      netSales: row?.netSales ?? EMPTY_TEXT,
-      contributionProfit: row?.contributionProfit ?? EMPTY_TEXT,
-      contributionRate: row?.contributionRate ?? EMPTY_TEXT,
+      orderAmount: formatDecimal(row?.orderAmount),
+      netSales: formatDecimal(row?.netSales),
+      contributionProfit: formatDecimal(row?.contributionProfit),
+      contributionRate: formatDecimal(row?.contributionRate),
       statusLabel: complete ? '完整' : '不完整',
       statusTag: complete ? 'success' : 'warning',
       issueText: issueCodes.join(', ')
@@ -183,9 +183,9 @@ export function buildSkuRows(perSku = []) {
 export function buildSkuTotalItems(total = {}) {
   return [
     { key: 'skuCount', label: 'SKU 数量', value: formatText(total.skuCount ?? 0) },
-    { key: 'netSales', label: '合计净销售', value: total.netSales ?? EMPTY_TEXT },
-    { key: 'contributionProfit', label: '合计贡献利润', value: total.contributionProfit ?? EMPTY_TEXT },
-    { key: 'contributionRate', label: '合计贡献率', value: total.contributionRate ?? EMPTY_TEXT }
+    { key: 'netSales', label: '合计净销售', value: formatDecimal(total.netSales) },
+    { key: 'contributionProfit', label: '合计贡献利润', value: formatDecimal(total.contributionProfit) },
+    { key: 'contributionRate', label: '合计贡献率', value: formatDecimal(total.contributionRate) }
   ]
 }
 
@@ -244,11 +244,11 @@ export function buildFeeDisputeRows(block = {}) {
     orderSn: row?.orderSn ?? EMPTY_TEXT,
     feeType: row?.feeType ?? EMPTY_TEXT,
     date: row?.date ?? EMPTY_TEXT,
-    amount: row?.amount ?? EMPTY_TEXT,
+    amount: formatDecimal(row?.amount),
     region: row?.region ?? EMPTY_TEXT,
     productSpec: row?.productSpec ?? EMPTY_TEXT,
     feeRateVersion: row?.feeRateVersion ?? EMPTY_TEXT,
-    calculatedDifference: row?.calculatedDifference ?? EMPTY_TEXT,
+    calculatedDifference: formatDecimal(row?.calculatedDifference),
     attachments: row?.attachments ?? EMPTY_TEXT,
     owner: row?.owner ?? EMPTY_TEXT,
     status: row?.status ?? EMPTY_TEXT,
@@ -266,11 +266,11 @@ export function buildRefundCostRows(block = {}) {
     currency: row?.currency ?? EMPTY_TEXT,
     reason: row?.reason ?? EMPTY_TEXT,
     state: row?.state ?? EMPTY_TEXT,
-    refundAmount: row?.refundAmount ?? EMPTY_TEXT,
-    amount: row?.refundAmount ?? EMPTY_TEXT,
-    requested: row?.requested ?? EMPTY_TEXT,
-    authorized: row?.authorized ?? EMPTY_TEXT,
-    actual: row?.actual ?? EMPTY_TEXT,
+    refundAmount: formatDecimal(row?.refundAmount),
+    amount: formatDecimal(row?.refundAmount),
+    requested: formatDecimal(row?.requested),
+    authorized: formatDecimal(row?.authorized),
+    actual: formatDecimal(row?.actual),
     evidenceStatus: row?.evidenceStatus ?? EMPTY_TEXT,
     inspectionRecord: row?.inspectionRecord ?? '待补',
     inventoryDisposal: row?.inventoryDisposal ?? '待补',
@@ -285,15 +285,33 @@ export function buildSensitivityRows(rows = []) {
   return rows.map((row) => ({
     factor: row?.factor ?? EMPTY_TEXT,
     factorLabel: row?.factorLabel ?? row?.factor ?? EMPTY_TEXT,
-    delta: row?.delta ?? EMPTY_TEXT,
+    delta: formatDecimal(row?.delta),
     direction: row?.direction,
     directionLabel: labelOf(SENSITIVITY_DIRECTION_LABELS, row?.direction, EMPTY_TEXT),
-    adjustedProfit: row?.adjustedProfit ?? EMPTY_TEXT,
-    profitChange: row?.profitChange ?? EMPTY_TEXT,
-    adjustedRate: row?.adjustedRate ?? EMPTY_TEXT,
+    adjustedProfit: formatDecimal(row?.adjustedProfit),
+    profitChange: formatDecimal(row?.profitChange),
+    adjustedRate: formatDecimal(row?.adjustedRate),
     responsibleAction: row?.responsibleAction || EMPTY_TEXT,
     note: row?.note || ''
   }))
+}
+
+/** FR-053 敏感性基准指标卡（数值保留 2 位小数）。 */
+export function buildSensitivityBaselineItems(baseline = {}) {
+  return [
+    { key: 'orderAmount', label: '基准订单额', value: formatDecimal(baseline?.orderAmount) },
+    { key: 'netSales', label: '基准净销售', value: formatDecimal(baseline?.netSales) },
+    {
+      key: 'contributionProfit',
+      label: '基准贡献利润',
+      value: formatDecimal(baseline?.contributionProfit)
+    },
+    {
+      key: 'contributionRate',
+      label: '基准贡献率',
+      value: formatDecimal(baseline?.contributionRate)
+    }
+  ]
 }
 
 /** 待验证假设状态中文名与标签色。 */
@@ -321,9 +339,9 @@ export function buildRefreshChangeRows(comparison = {}) {
   return changes.map((item) => ({
     key: formatText(item?.key),
     label: formatText(item?.label || item?.key),
-    previous: item?.previous ?? EMPTY_TEXT,
-    current: item?.current ?? EMPTY_TEXT,
-    delta: item?.delta ?? EMPTY_TEXT
+    previous: formatDecimal(item?.previous),
+    current: formatDecimal(item?.current),
+    delta: formatDecimal(item?.delta)
   }))
 }
 
@@ -336,7 +354,7 @@ export function buildRowDiffRows(comparison = {}) {
     rows.push({
       type: '新增',
       orderSn: formatText(item?.orderSn),
-      detail: `${statusLabel}，预期 ${item?.expected ?? EMPTY_TEXT}，实际 ${item?.actual ?? EMPTY_TEXT}，差额 ${item?.difference ?? EMPTY_TEXT}`
+      detail: `${statusLabel}，预期 ${formatDecimal(item?.expected)}，实际 ${formatDecimal(item?.actual)}，差额 ${formatDecimal(item?.difference)}`
     })
   }
   for (const item of comparison.rowsRemoved || []) {
@@ -344,7 +362,7 @@ export function buildRowDiffRows(comparison = {}) {
     rows.push({
       type: '移除',
       orderSn: formatText(item?.orderSn),
-      detail: `${statusLabel}，预期 ${item?.expected ?? EMPTY_TEXT}，实际 ${item?.actual ?? EMPTY_TEXT}，差额 ${item?.difference ?? EMPTY_TEXT}`
+      detail: `${statusLabel}，预期 ${formatDecimal(item?.expected)}，实际 ${formatDecimal(item?.actual)}，差额 ${formatDecimal(item?.difference)}`
     })
   }
   for (const item of comparison.rowsChanged || []) {
@@ -353,7 +371,7 @@ export function buildRowDiffRows(comparison = {}) {
     rows.push({
       type: '变更',
       orderSn: formatText(item?.orderSn),
-      detail: `${prevLabel}→${curLabel}，差额 ${item?.previousDifference ?? EMPTY_TEXT} → ${item?.currentDifference ?? EMPTY_TEXT}`
+      detail: `${prevLabel}→${curLabel}，差额 ${formatDecimal(item?.previousDifference)} → ${formatDecimal(item?.currentDifference)}`
     })
   }
   return rows
@@ -378,9 +396,9 @@ export function buildAssumptionRows(assumptions = []) {
       evidenceCompleteLabel: row?.evidenceComplete ? '是' : '否',
       confirmedCause: row?.confirmedCause || EMPTY_TEXT,
       orderSn: row?.orderSn ?? EMPTY_TEXT,
-      expected: row?.expected ?? EMPTY_TEXT,
-      actual: row?.actual ?? EMPTY_TEXT,
-      difference: row?.difference ?? EMPTY_TEXT
+      expected: formatDecimal(row?.expected),
+      actual: formatDecimal(row?.actual),
+      difference: formatDecimal(row?.difference)
     }
   })
 }

@@ -224,6 +224,33 @@ class _Repo:
         self.records.append(record)
         return record
 
+    def update_run(self, record):
+        for index, existing in enumerate(self.records):
+            if existing.run_id == record.run_id:
+                self.records[index] = record
+                return record
+        self.records.append(record)
+        return record
+
+    def append_step(self, run_id, step):
+        for index, existing in enumerate(self.records):
+            if existing.run_id != run_id:
+                continue
+            steps = list(existing.steps)
+            for position, current in enumerate(steps):
+                if current.step == step.step:
+                    steps[position] = step
+                    break
+            else:
+                steps.append(step)
+            from dataclasses import replace
+
+            self.records[index] = replace(existing, steps=tuple(steps))
+            return
+
+    def mark_running_runs_failed(self, message):
+        return 0
+
     def get(self, run_id):
         return None
 

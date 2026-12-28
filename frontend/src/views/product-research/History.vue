@@ -72,7 +72,7 @@
         <el-table-column prop="query" label="调研问题" min-width="180" show-overflow-tooltip />
         <el-table-column prop="keyword" label="关键词" min-width="120" show-overflow-tooltip />
         <el-table-column prop="intentLabel" label="识别意图" min-width="100" />
-        <el-table-column prop="marketplaceLabel" label="站点" min-width="80" />
+        <el-table-column prop="marketplaceLabel" label="亚马逊站点" min-width="100" />
         <el-table-column label="状态" min-width="90">
           <template #default="{ row }">
             <el-tag

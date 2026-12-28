@@ -4,9 +4,12 @@ import test from 'node:test'
 import {
   LOOP_STEP_STATUS_LABELS,
   LOOP_STEP_STATUS_TAG_TYPES,
+  LOOP_TERMINAL_STATUSES,
   buildLoopFormOptions,
   buildLoopNextActions,
-  buildLoopTimeline
+  buildLoopTimeline,
+  isLoopRunTerminal,
+  resolvePendingApprovalId
 } from '../src/utils/supplyChainLoop.js'
 
 test('闭环步骤状态标签冻结且覆盖全部状态', () => {
@@ -34,12 +37,28 @@ test('buildLoopFormOptions 从推荐接口构建 SKU 选项并带入扫描观察
   assert.equal(form.available, true)
   assert.deepEqual(
     form.options.map((item) => [item.value, item.statusLabel]),
-    [
-      ['SKU-A', '已生成建议'],
-      ['SKU-B', '无需补货'],
-      ['SKU-C', '已停止']
-    ]
+    [['SKU-A', '建议补货']]
   )
+  // 已生成采购订单（同 SKU + 扫描观察日存在运行）的建议补货 SKU 不再进入下拉
+  const afterOrder = buildLoopFormOptions(
+    {
+      scan: { scanId: 'scan-1', asOf: '2026-11-19' },
+      items: [
+        { sku: 'SKU-A', status: 'suggested', suggestedQty: 12 },
+        { sku: 'SKU-D', status: 'suggested', suggestedQty: 8 }
+      ]
+    },
+    { items: [{ runId: 'run-a', sku: 'SKU-A', asOf: '2026-11-19', status: 'completed' }] }
+  )
+  assert.deepEqual(afterOrder.options.map((item) => item.value), ['SKU-D'])
+  const otherDate = buildLoopFormOptions(
+    {
+      scan: { scanId: 'scan-1', asOf: '2026-11-19' },
+      items: [{ sku: 'SKU-A', status: 'suggested', suggestedQty: 12 }]
+    },
+    { items: [{ runId: 'run-old', sku: 'SKU-A', asOf: '2026-11-18', status: 'completed' }] }
+  )
+  assert.deepEqual(otherDate.options.map((item) => item.value), ['SKU-A'])
 
   assert.deepEqual(buildLoopFormOptions(null), {
     scanId: '',
@@ -48,12 +67,12 @@ test('buildLoopFormOptions 从推荐接口构建 SKU 选项并带入扫描观察
     options: [],
     available: false
   })
-  const noScan = buildLoopFormOptions({ scan: null, items: [{ sku: 'SKU-A' }] })
+  const noScan = buildLoopFormOptions({ scan: null, items: [{ sku: 'SKU-A', status: 'suggested' }] })
   assert.equal(noScan.available, false)
   assert.equal(noScan.options.length, 1)
   const invalidAsOf = buildLoopFormOptions({
     scan: { scanId: 'scan-2', asOf: '—' },
-    items: [{ sku: 'SKU-A' }]
+    items: [{ sku: 'SKU-A', status: 'suggested' }]
   })
   assert.equal(invalidAsOf.asOf, '')
   assert.equal(invalidAsOf.asOfLabel, '—')
@@ -209,10 +228,26 @@ test('buildLoopNextActions 按角色与状态生成下一步', () => {
   const pendingDetail = {
     status: 'pending_approval',
     decision: { suggestedQty: 10 },
+    checkpoint: {
+      step: 'pending_approval',
+      payload: { po_id: 'po-1', approval_id: 'apr-1' }
+    }
+  }
+  assert.deepEqual(buildLoopNextActions(pendingDetail, 'planner'), [
+    {
+      key: 'approve_and_resume',
+      label: '审批通过并续跑（写 ERP/到货）',
+      type: 'primary'
+    }
+  ])
+  // 已通过但未续跑（检查点仍带审批单 ID）同样支持一步审批并续跑；无审批单 ID 时退回续跑按钮
+  const pendingNoApproval = {
+    status: 'pending_approval',
+    decision: { suggestedQty: 10 },
     checkpoint: { step: 'pending_approval', payload: { po_id: 'po-1' } }
   }
   assert.deepEqual(
-    buildLoopNextActions(pendingDetail, 'planner').map((item) => item.key),
+    buildLoopNextActions(pendingNoApproval, 'planner').map((item) => item.key),
     ['resume', 'approvals']
   )
   assert.deepEqual(
@@ -243,4 +278,29 @@ test('buildLoopNextActions 按角色与状态生成下一步', () => {
   assert.deepEqual(buildLoopNextActions(noNeedDetail, 'planner'), [])
   assert.deepEqual(buildLoopNextActions(null, 'planner'), [])
   assert.deepEqual(buildLoopNextActions([], 'planner'), [])
+})
+
+
+test('isLoopRunTerminal 与 resolvePendingApprovalId 纯函数', () => {
+  assert.deepEqual([...LOOP_TERMINAL_STATUSES], ['completed', 'stopped', 'failed'])
+  assert.equal(isLoopRunTerminal({ status: 'completed' }), true)
+  assert.equal(isLoopRunTerminal({ status: 'stopped' }), true)
+  assert.equal(isLoopRunTerminal({ status: 'failed' }), true)
+  assert.equal(isLoopRunTerminal({ status: 'pending_approval' }), false)
+  assert.equal(isLoopRunTerminal({ status: 'running' }), false)
+  assert.equal(isLoopRunTerminal('completed'), true)
+  assert.equal(isLoopRunTerminal(null), false)
+
+  assert.equal(
+    resolvePendingApprovalId({
+      checkpoint: { payload: { approval_id: ' apr-1 ' } }
+    }),
+    'apr-1'
+  )
+  assert.equal(
+    resolvePendingApprovalId({ checkpoint: { payload: { approvalId: 'apr-2' } } }),
+    'apr-2'
+  )
+  assert.equal(resolvePendingApprovalId({ checkpoint: { payload: {} } }), '')
+  assert.equal(resolvePendingApprovalId(null), '')
 })

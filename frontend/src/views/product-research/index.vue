@@ -5,9 +5,9 @@
       <div>
         <h1>选品调研发起</h1>
         <p>
-          输入选品问题或关键词，系统识别意图后同步执行九步 Pipeline、单工具分析或通用问答；
+          输入选品问题或关键词，系统识别意图后在后台执行九步 Pipeline、单工具分析或通用问答；
           相同参数在 6 小时缓存有效期内复用结果（命中时新建历史记录并标记缓存命中）。
-          返回后展示步骤进度、来源与置信度标识、关键图表与调研报告。不展示伪造的实时进度。
+          执行中实时轮询展示步骤进度，完成后展示来源与置信度标识、关键图表与调研报告；不展示伪造的实时进度。
         </p>
       </div>
     </section>
@@ -17,7 +17,7 @@
       <template #header>
         <div class="card-header">
           <strong>调研输入</strong>
-          <span class="muted">站点可选，留空由后端按问题推断；输出语言默认中文</span>
+          <span class="muted">亚马逊站点可选，留空由后端按问题推断；输出语言默认中文</span>
         </div>
       </template>
 
@@ -40,12 +40,12 @@
             :maxlength="RESEARCH_QUERY_MAX_LENGTH"
             show-word-limit
             resize="vertical"
-            placeholder="例如：评估美国站无线充电器市场是否值得进入，关注趋势、竞品和利润"
+            placeholder="例如：评估亚马逊美国站无线充电器市场是否值得进入，关注趋势、竞品和利润"
           />
         </el-form-item>
 
         <div class="form-row">
-          <el-form-item label="目标站点" :error="errors.marketplace" class="form-col">
+          <el-form-item label="目标站点（亚马逊）" :error="errors.marketplace" class="form-col">
             <el-select
               v-model="form.marketplace"
               clearable
@@ -107,6 +107,189 @@
             强制刷新（跳过 6 小时缓存并覆盖写入，仅计划员可用）
           </el-checkbox>
         </el-form-item>
+
+        <el-collapse v-model="advancedOpen" class="advanced-collapse">
+          <el-collapse-item name="advanced">
+            <template #title>
+              <span class="advanced-title">高级参数（可选，覆盖自动识别）</span>
+            </template>
+            <p class="advanced-hint">
+              留空表示由意图识别自动推断；填写的参数会覆盖自动识别结果，并计入缓存键。
+            </p>
+            <div class="param-group">
+              <h4>利润参数</h4>
+              <div class="param-grid">
+                <el-form-item label="售价（美元）" :error="errors.additionalParams?.selling_price">
+                  <el-input
+                    v-model="form.additionalParams.selling_price"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    clearable
+                    placeholder="如 29.99"
+                  />
+                </el-form-item>
+                <el-form-item label="成本价" :error="errors.additionalParams?.cost_price">
+                  <el-input
+                    v-model="form.additionalParams.cost_price"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    clearable
+                    placeholder="如 8.5"
+                  />
+                </el-form-item>
+                <el-form-item label="重量（lb）" :error="errors.additionalParams?.weight_lb">
+                  <el-input
+                    v-model="form.additionalParams.weight_lb"
+                    type="number"
+                    min="0"
+                    step="0.1"
+                    clearable
+                    placeholder="如 1.0"
+                  />
+                </el-form-item>
+                <el-form-item label="尺寸档位" :error="errors.additionalParams?.size_tier">
+                  <el-select
+                    v-model="form.additionalParams.size_tier"
+                    clearable
+                    placeholder="默认 small_standard"
+                    class="full-width"
+                  >
+                    <el-option
+                      v-for="option in SIZE_TIER_OPTIONS"
+                      :key="option.value"
+                      :label="option.label"
+                      :value="option.value"
+                    />
+                  </el-select>
+                </el-form-item>
+                <el-form-item label="目标利润率" :error="errors.additionalParams?.target_margin">
+                  <el-input
+                    v-model="form.additionalParams.target_margin"
+                    type="number"
+                    min="0"
+                    max="1"
+                    step="0.01"
+                    clearable
+                    placeholder="0~1，默认 0.25"
+                  />
+                </el-form-item>
+              </div>
+            </div>
+            <div class="param-group">
+              <h4>供应商参数</h4>
+              <div class="param-grid">
+                <el-form-item label="供应商平台" :error="errors.additionalParams?.platform">
+                  <el-select
+                    v-model="form.additionalParams.platform"
+                    clearable
+                    placeholder="默认 1688"
+                    class="full-width"
+                  >
+                    <el-option
+                      v-for="option in SUPPLIER_PLATFORM_OPTIONS"
+                      :key="option.value"
+                      :label="option.label"
+                      :value="option.value"
+                    />
+                  </el-select>
+                </el-form-item>
+                <el-form-item label="价格上限" :error="errors.additionalParams?.max_price">
+                  <el-input
+                    v-model="form.additionalParams.max_price"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    clearable
+                    placeholder="可选"
+                  />
+                </el-form-item>
+                <el-form-item
+                  label="起订量上限"
+                  :error="errors.additionalParams?.min_order_quantity"
+                >
+                  <el-input
+                    v-model="form.additionalParams.min_order_quantity"
+                    type="number"
+                    min="1"
+                    step="1"
+                    clearable
+                    placeholder="可选"
+                  />
+                </el-form-item>
+              </div>
+            </div>
+            <div class="param-group">
+              <h4>评论 / 关键词 / 样本 / 类目 / 趋势</h4>
+              <div class="param-grid">
+                <el-form-item label="最大评论数" :error="errors.additionalParams?.max_reviews">
+                  <el-input
+                    v-model="form.additionalParams.max_reviews"
+                    type="number"
+                    min="1"
+                    step="1"
+                    clearable
+                    placeholder="如 20"
+                  />
+                </el-form-item>
+                <el-form-item label="关键词数量" :error="errors.additionalParams?.keyword_count">
+                  <el-input
+                    v-model="form.additionalParams.keyword_count"
+                    type="number"
+                    min="1"
+                    step="1"
+                    clearable
+                    placeholder="如 10"
+                  />
+                </el-form-item>
+                <el-form-item label="样本数量" :error="errors.additionalParams?.product_count">
+                  <el-input
+                    v-model="form.additionalParams.product_count"
+                    type="number"
+                    min="1"
+                    step="1"
+                    clearable
+                    placeholder="如 10"
+                  />
+                </el-form-item>
+                <el-form-item label="类目名称" :error="errors.additionalParams?.category_name">
+                  <el-input
+                    v-model="form.additionalParams.category_name"
+                    maxlength="100"
+                    clearable
+                    placeholder="如 Home & Kitchen"
+                  />
+                </el-form-item>
+                <el-form-item label="类目深度" :error="errors.additionalParams?.depth">
+                  <el-input
+                    v-model="form.additionalParams.depth"
+                    type="number"
+                    min="1"
+                    step="1"
+                    clearable
+                    placeholder="默认 2"
+                  />
+                </el-form-item>
+                <el-form-item label="趋势时间范围" :error="errors.additionalParams?.timeframe">
+                  <el-input
+                    v-model="form.additionalParams.timeframe"
+                    maxlength="16"
+                    clearable
+                    placeholder="如 12m / 3m / 30d"
+                  />
+                </el-form-item>
+              </div>
+            </div>
+            <el-alert
+              v-if="errors.additionalParams?._form"
+              :title="errors.additionalParams._form"
+              type="error"
+              :closable="false"
+              show-icon
+            />
+          </el-collapse-item>
+        </el-collapse>
       </el-form>
 
       <div class="form-actions">
@@ -120,7 +303,7 @@
         </el-button>
         <el-button :disabled="submitting" @click="handleReset">清空重置</el-button>
         <span v-if="submitting" class="action-hint">
-          调研请求正在同步执行（可能包含多次外部数据查询与 LLM 分析），请耐心等待完成后查看结果。
+          调研在后台执行，页面约每 1.5 秒刷新步骤进度；期间请勿重复提交，完成后自动展示完整结果。
         </span>
       </div>
 
@@ -160,11 +343,11 @@
       </el-card>
     </section>
 
-    <!-- 执行中占位（同步请求，不伪造步骤进度） -->
+    <!-- 首次提交占位（尚未拿到运行记录或结果时） -->
     <div
-      v-if="submitting"
+      v-if="submitting && !runResult"
       v-loading="true"
-      element-loading-text="正在同步执行选品调研，完成后将展示步骤明细与报告..."
+      element-loading-text="正在创建选品调研运行，随后将实时展示步骤进度..."
       class="running-placeholder"
       aria-live="polite"
     ></div>
@@ -177,6 +360,20 @@
           在独立结果页查看 →
         </router-link>
       </div>
+      <el-alert
+        v-if="!isRunTerminal"
+        :title="pollHint"
+        type="info"
+        show-icon
+        :closable="false"
+        class="poll-alert"
+      />
+      <div v-if="pollError" class="inline-error" role="alert">
+        <span>实时进度刷新失败：{{ pollError }}</span>
+        <el-button size="small" :loading="submitting" @click="resumePolling">
+          继续获取进度
+        </el-button>
+      </div>
       <ResearchRunResult :run="runResult" />
     </template>
   </div>
@@ -184,27 +381,65 @@
 
 <script setup>
 /**
- * 选品调研发起页：填写问题与站点并调用 POST /product-research/runs 同步执行调研；
- * 提交期间展示加载占位，返回后内联展示完整结果（步骤进度、降级来源标识、图表与报告），
- * 并提供按运行 ID 查看结果详情与跳转到独立结果详情页的入口；只读角色禁用提交并由后端 403 兜底。
+ * 选品调研发起页：填写问题与站点并调用 POST /product-research/runs 创建调研；
+ * 缓存命中直接展示 completed 结果，未命中时轮询 GET 详情（约 1.5s）实时展示步骤进度，
+ * 到达终态后展示完整结果；轮询期间禁用重复提交，卸载时清理定时器。
+ * 只读角色禁用提交并由后端 403 兜底。
  */
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { createResearchRun } from '@/api/productResearch'
+import { createResearchRun, fetchResearchRunDetail } from '@/api/productResearch'
 import ResearchRunResult from '@/components/ResearchRunResult.vue'
 import { useUserStore } from '@/stores/user'
 import {
   MARKETPLACE_OPTIONS,
   OVERSEAS_SOURCE_OPTIONS,
   RESEARCH_DATA_SOURCE_OPTIONS,
+  RESEARCH_POLL_INTERVAL_MS,
   RESEARCH_QUERY_MAX_LENGTH,
   RESEARCH_STEP_OPTIONS,
+  buildResearchPollHint,
   buildRunDetailPath,
   canManageCache,
   canRunResearch,
+  isResearchRunTerminal,
   validateResearchForm
 } from '@/utils/productResearch'
+
+const SIZE_TIER_OPTIONS = Object.freeze([
+  { value: 'small_standard', label: '小号标准件（small_standard）' },
+  { value: 'large_standard', label: '大号标准件（large_standard）' },
+  { value: 'oversize', label: '大件（oversize）' }
+])
+const SUPPLIER_PLATFORM_OPTIONS = Object.freeze([
+  { value: '1688', label: '1688' },
+  { value: 'alibaba', label: 'Alibaba' }
+])
+
+/**
+ * 构造高级参数表单默认值（全部留空表示由意图识别自动推断）。
+ *
+ * @returns {Record<string, string>} 高级参数表单对象。
+ */
+function createAdditionalParams() {
+  return {
+    timeframe: '',
+    selling_price: '',
+    cost_price: '',
+    weight_lb: '',
+    size_tier: '',
+    target_margin: '',
+    platform: '',
+    max_price: '',
+    min_order_quantity: '',
+    max_reviews: '',
+    keyword_count: '',
+    product_count: '',
+    category_name: '',
+    depth: ''
+  }
+}
 
 const route = useRoute()
 const router = useRouter()
@@ -217,14 +452,22 @@ const form = reactive({
   forceRefresh: false,
   dataSource: 'auto',
   steps: RESEARCH_STEP_OPTIONS.map((option) => option.value),
-  overseasSources: []
+  overseasSources: [],
+  additionalParams: createAdditionalParams()
 })
+const advancedOpen = ref([])
 const errors = ref({})
 const submitting = ref(false)
 const submitError = ref('')
+const pollError = ref('')
 const runResult = ref(null)
 // 最近一次校验通过的载荷，供失败重试复用
 let lastPayload = null
+// 轮询状态：timer 可清理、seq 丢弃过期响应、unmounted 阻止卸载后继续轮询
+let pollTimer = null
+let pollResolver = null
+let pollSeq = 0
+let unmounted = false
 
 // 按运行 ID 查询结果的状态：跳转到独立结果详情页
 const lookupRunId = ref('')
@@ -235,6 +478,8 @@ const lookupCardRef = ref(null)
 const canRun = computed(() => canRunResearch(store.role))
 const canManageCacheFlag = computed(() => canManageCache(store.role))
 const detailPath = computed(() => buildRunDetailPath(runResult.value?.runId))
+const isRunTerminal = computed(() => isResearchRunTerminal(runResult.value?.status))
+const pollHint = computed(() => buildResearchPollHint(runResult.value))
 
 // 通过 ?lookup=1 进入（如首页「选品调研结果」快捷入口）时聚焦运行 ID 输入框并滚动到查询卡片
 watch(
@@ -278,26 +523,135 @@ async function handleSubmit() {
 }
 
 /**
- * 执行调研请求：静默请求（错误在页面内联展示），成功后保存运行详情并提示。
+ * 停止轮询并清理定时器；递增序号让在途响应失效。
  *
- * @param {{ query: string, marketplace?: string, forceRefresh?: boolean }} payload 已校验请求载荷。
+ * @returns {void}
+ */
+function stopPolling() {
+  pollSeq += 1
+  if (pollTimer !== null) {
+    clearTimeout(pollTimer)
+    pollTimer = null
+  }
+  if (pollResolver) {
+    const resolve = pollResolver
+    pollResolver = null
+    resolve(false)
+  }
+}
+
+/**
+ * 可取消的轮询等待：定时器清理时 resolve(false)。
+ *
+ * @param {number} ms 等待毫秒数。
+ * @returns {Promise<boolean>} true 继续轮询；false 已取消。
+ */
+function waitInterval(ms) {
+  return new Promise((resolve) => {
+    pollResolver = resolve
+    pollTimer = setTimeout(() => {
+      pollTimer = null
+      pollResolver = null
+      resolve(true)
+    }, ms)
+  })
+}
+
+/**
+ * 轮询运行详情直到终态；请求失败记录 pollError 并停止。
+ *
+ * @param {string} runId 运行 ID。
+ * @param {number} seq 轮询序号。
+ * @returns {Promise<Record<string, unknown>|null>} 终态详情或 null。
+ */
+async function waitForRun(runId, seq) {
+  while (!unmounted && seq === pollSeq) {
+    const shouldContinue = await waitInterval(RESEARCH_POLL_INTERVAL_MS)
+    if (!shouldContinue || unmounted || seq !== pollSeq) return null
+    try {
+      const detail = await fetchResearchRunDetail(runId, { silent: true })
+      if (seq !== pollSeq || unmounted) return null
+      runResult.value = detail
+      if (isResearchRunTerminal(detail?.status)) return detail
+    } catch (err) {
+      if (seq !== pollSeq || unmounted) return null
+      pollError.value = err?.message || '请稍后重试'
+      return null
+    }
+  }
+  return null
+}
+
+/**
+ * 通知终态提示。
+ *
+ * @param {Record<string, unknown>|null|undefined} final 终态运行详情。
+ * @returns {void}
+ */
+function notifyRunFinished(final) {
+  if (final?.status === 'failed') {
+    ElMessage.error('调研执行失败，请查看步骤说明')
+    return
+  }
+  if (final?.cached) {
+    ElMessage.success('命中运行级缓存，已返回结果')
+    return
+  }
+  ElMessage.success('调研完成，已生成结果')
+}
+
+/**
+ * 创建调研并在需要时轮询至终态：缓存命中直接展示，轮询期间保持提交禁用。
+ *
+ * @param {{ query: string, marketplace?: string, forceRefresh?: boolean, additionalParams?: Record<string, unknown> }} payload 已校验请求载荷。
  * @returns {Promise<void>} 无返回值
  */
 async function executeRun(payload) {
+  stopPolling()
+  const seq = pollSeq
   submitting.value = true
   submitError.value = ''
+  pollError.value = ''
+  runResult.value = null
   try {
-    const data = await createResearchRun(payload, { silent: true })
-    runResult.value = data
-    ElMessage.success(
-      data?.cached ? '命中运行级缓存，已返回结果' : '调研完成，已生成结果'
-    )
+    const created = await createResearchRun(payload, { silent: true })
+    if (seq !== pollSeq || unmounted) return
+    runResult.value = created
+    let final = created
+    if (!isResearchRunTerminal(created?.status)) {
+      final = await waitForRun(created?.runId, seq)
+      if (seq !== pollSeq || unmounted) return
+      if (!final) {
+        submitting.value = false
+        return
+      }
+    }
+    submitting.value = false
+    notifyRunFinished(final)
   } catch (err) {
+    if (seq !== pollSeq || unmounted) return
     runResult.value = null
     submitError.value = err?.message || '请稍后重试'
-  } finally {
     submitting.value = false
   }
+}
+
+/**
+ * 轮询出错后继续获取当前 running 运行的进度。
+ *
+ * @returns {Promise<void>} 无返回值
+ */
+async function resumePolling() {
+  const runId = runResult.value?.runId
+  if (!runId || submitting.value) return
+  stopPolling()
+  const seq = pollSeq
+  submitting.value = true
+  pollError.value = ''
+  const final = await waitForRun(runId, seq)
+  if (seq !== pollSeq || unmounted) return
+  submitting.value = false
+  if (final) notifyRunFinished(final)
 }
 
 /**
@@ -317,17 +671,26 @@ async function handleRetry() {
  */
 function handleReset() {
   if (submitting.value) return
+  stopPolling()
   form.query = ''
   form.marketplace = ''
   form.forceRefresh = false
   form.dataSource = 'auto'
   form.steps = RESEARCH_STEP_OPTIONS.map((option) => option.value)
   form.overseasSources = []
+  form.additionalParams = createAdditionalParams()
+  advancedOpen.value = []
   errors.value = {}
   submitError.value = ''
+  pollError.value = ''
   lastPayload = null
   runResult.value = null
 }
+
+onUnmounted(() => {
+  unmounted = true
+  stopPolling()
+})
 </script>
 
 <style scoped>
@@ -379,6 +742,34 @@ function handleReset() {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
 }
+.advanced-collapse {
+  margin-top: 4px;
+  border-radius: 10px;
+  border-color: #e6e8eb;
+}
+.advanced-title {
+  font-weight: 600;
+  color: #1f2d3d;
+}
+.advanced-hint {
+  margin: 0 0 12px;
+  color: #697483;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.param-group + .param-group {
+  margin-top: 14px;
+}
+.param-group h4 {
+  margin: 0 0 10px;
+  color: #1f2d3d;
+  font-size: 13px;
+}
+.param-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px 16px;
+}
 .full-width {
   width: 100%;
 }
@@ -394,6 +785,9 @@ function handleReset() {
   color: #697483;
   font-size: 12px;
   line-height: 1.6;
+}
+.poll-alert {
+  border-radius: 10px;
 }
 .inline-error {
   display: flex;
@@ -451,8 +845,14 @@ function handleReset() {
 .detail-link:hover {
   text-decoration: underline;
 }
+@media (max-width: 960px) {
+  .param-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 @media (max-width: 760px) {
-  .form-row {
+  .form-row,
+  .param-grid {
     grid-template-columns: minmax(0, 1fr);
   }
   .card-header {

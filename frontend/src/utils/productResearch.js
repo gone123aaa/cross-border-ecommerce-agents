@@ -14,13 +14,13 @@ import {
 import { PERMISSIONS, hasPermission } from './permission.js'
 import { buildPageQuery, labelOf, tagTypeOf } from './supplyChain.js'
 
-/** 目标站点中文名映射。 */
+/** 目标站点中文名映射（标明亚马逊站点）。 */
 export const MARKETPLACE_LABELS = Object.freeze({
-  US: '美国站',
-  UK: '英国站',
-  DE: '德国站',
-  JP: '日本站',
-  CA: '加拿大站'
+  US: '亚马逊美国站',
+  UK: '亚马逊英国站',
+  DE: '亚马逊德国站',
+  JP: '亚马逊日本站',
+  CA: '亚马逊加拿大站'
 })
 
 /** 目标站点下拉选项，顺序与后端枚举一致。 */
@@ -261,6 +261,13 @@ export const REVIEW_SENTIMENT_LABELS = Object.freeze({
   negative: '负面'
 })
 
+/** 评论情感图表颜色（对齐 Element Plus success/info/danger 标签色）。 */
+export const REVIEW_SENTIMENT_COLORS = Object.freeze({
+  positive: '#67c23a',
+  neutral: '#909399',
+  negative: '#f56c6c'
+})
+
 /** 供应链维度评分分档说明（与后端 score_supply_chain 口径一致）。 */
 export const SUPPLY_CHAIN_TIER_NOTE =
   '供应链维度按可用供应商数量分档：≥5 家 90 分、3–4 家 75 分、1–2 家 60 分、0 家或不可用 0 分'
@@ -269,6 +276,7 @@ export const SUPPLY_CHAIN_TIER_NOTE =
 const RESEARCH_PARAM_LABELS = Object.freeze({
   timeframe: '时间范围',
   product_count: '样本数量',
+  keyword_count: '关键词数量',
   selling_price: '售价',
   cost_price: '成本价',
   weight_lb: '重量（lb）',
@@ -278,11 +286,49 @@ const RESEARCH_PARAM_LABELS = Object.freeze({
   duty_rate: '关税率',
   commission_rate: '佣金率',
   target_margin: '目标利润率',
-  currency: '币种'
+  currency: '币种',
+  max_reviews: '最大评论数',
+  asins: 'ASIN 列表',
+  category_name: '类目名称',
+  depth: '类目深度',
+  platform: '供应商平台',
+  min_price: '供应商最低价',
+  max_price: '供应商最高价',
+  min_order_quantity: '最小起订量',
+  supplier_count: '供应商数量'
 })
 
 /** 调研问题最大长度（与后端请求校验一致）。 */
 export const RESEARCH_QUERY_MAX_LENGTH = 1000
+
+/** 运行中调研的详情轮询间隔（毫秒）。 */
+export const RESEARCH_POLL_INTERVAL_MS = 1500
+
+/**
+ * 判断调研运行状态是否为终态（终态后停止轮询）。
+ *
+ * @param {unknown} status 运行状态字符串。
+ * @returns {boolean} completed/stopped/failed 返回 true，其余返回 false。
+ */
+export function isResearchRunTerminal(status) {
+  return status === 'completed' || status === 'stopped' || status === 'failed'
+}
+
+/**
+ * 生成运行中调研的轮询提示文案；终态返回空字符串。
+ *
+ * @param {Record<string, unknown>|null|undefined} run 运行详情或摘要。
+ * @returns {string} 轮询提示文案或空字符串。
+ */
+export function buildResearchPollHint(run) {
+  const source = asObject(run)
+  if (isResearchRunTerminal(source.status)) return ''
+  const progress = buildStepProgress(source.steps)
+  if (progress.total > 0) {
+    return `调研执行中：已完成 ${progress.completed}/${progress.total} 步，失败 ${progress.failed} 步，跳过 ${progress.skipped} 步，结束后自动展示完整结果`
+  }
+  return '调研执行中：正在识别意图并执行步骤，页面每 1.5 秒自动刷新'
+}
 
 /**
  * 判断角色是否可发起选品调研（需要 run 权限，viewer 不可发起）。
@@ -387,6 +433,8 @@ export function validateResearchForm(form) {
     errors.overseasSources = '选择海外补充数据时需要同时勾选市场概览'
   }
 
+  const additionalParams = validateAdditionalParams(source.additionalParams, errors)
+
   const payload = { query }
   if (marketplace) payload.marketplace = marketplace
   if (source.forceRefresh === true) payload.forceRefresh = true
@@ -395,7 +443,175 @@ export function validateResearchForm(form) {
   if (overseasSources && overseasSources.length > 0) {
     payload.overseasSources = overseasSources
   }
+  if (additionalParams) payload.additionalParams = additionalParams
   return { valid: Object.keys(errors).length === 0, errors, payload }
+}
+
+/** 高级参数白名单（与后端 additionalParams 校验表一致）。 */
+const ADDITIONAL_PARAM_KEYS = Object.freeze({
+  timeframe: 'string',
+  selling_price: 'nonnegative',
+  cost_price: 'nonnegative',
+  weight_lb: 'nonnegative',
+  storage_fee: 'nonnegative',
+  shipping_cost: 'nonnegative',
+  duty_rate: 'rate',
+  commission_rate: 'rate',
+  target_margin: 'rate',
+  size_tier: 'size_tier',
+  currency: 'currency',
+  product_count: 'positive_int',
+  keyword_count: 'positive_int',
+  max_reviews: 'positive_int',
+  asins: 'asins',
+  category_name: 'category_name',
+  depth: 'positive_int',
+  platform: 'platform',
+  min_price: 'nonnegative',
+  max_price: 'nonnegative',
+  min_order_quantity: 'positive_int',
+  supplier_count: 'positive_int'
+})
+
+const ADDITIONAL_SIZE_TIERS = Object.freeze([
+  'small_standard',
+  'large_standard',
+  'oversize'
+])
+const ADDITIONAL_SUPPLIER_PLATFORMS = Object.freeze(['1688', 'alibaba'])
+
+/**
+ * 校验并规范化表单附加参数；空值键不入载荷，未知键或非法值写入 errors.additionalParams。
+ *
+ * @param {unknown} raw 表单 additionalParams。
+ * @param {Record<string, unknown>} errors 表单错误对象（原地写入 additionalParams 字段错误）。
+ * @returns {Record<string, unknown>|null} 规范化后的非空附加参数，或 null。
+ */
+function validateAdditionalParams(raw, errors) {
+  if (raw === undefined || raw === null) return null
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    errors.additionalParams = { _form: '高级参数必须是对象' }
+    return null
+  }
+  const fieldErrors = {}
+  const normalized = {}
+  for (const [key, rawValue] of Object.entries(raw)) {
+    const kind = ADDITIONAL_PARAM_KEYS[key]
+    if (!kind) {
+      fieldErrors[key] = '不支持的参数'
+      continue
+    }
+    if (rawValue === undefined || rawValue === null) continue
+    if (typeof rawValue === 'string' && !rawValue.trim()) continue
+    if (Array.isArray(rawValue) && rawValue.length === 0) continue
+
+    if (kind === 'string' || kind === 'currency' || kind === 'category_name') {
+      if (typeof rawValue !== 'string') {
+        fieldErrors[key] = '必须是字符串'
+        continue
+      }
+      const text = rawValue.trim()
+      if (kind === 'string') {
+        if (!text) {
+          fieldErrors[key] = '不能为空'
+          continue
+        }
+        if (text.length > 16) {
+          fieldErrors[key] = '长度不能超过 16 个字符'
+          continue
+        }
+        normalized[key] = text
+      } else if (kind === 'currency') {
+        if (text.length > 8) {
+          fieldErrors[key] = '长度不能超过 8 个字符'
+          continue
+        }
+        normalized[key] = text.toUpperCase()
+      } else {
+        if (text.length > 100) {
+          fieldErrors[key] = '长度不能超过 100 个字符'
+          continue
+        }
+        if (text) normalized[key] = text
+      }
+      continue
+    }
+
+    if (kind === 'size_tier' || kind === 'platform') {
+      if (typeof rawValue !== 'string') {
+        fieldErrors[key] = '必须是字符串'
+        continue
+      }
+      const text = rawValue.trim().toLowerCase()
+      const allowed = kind === 'size_tier' ? ADDITIONAL_SIZE_TIERS : ADDITIONAL_SUPPLIER_PLATFORMS
+      if (!allowed.includes(text)) {
+        fieldErrors[key] = kind === 'size_tier' ? '尺寸档位不合法' : '供应商平台不合法'
+        continue
+      }
+      normalized[key] = text
+      continue
+    }
+
+    if (kind === 'asins') {
+      let items
+      if (Array.isArray(rawValue)) {
+        items = rawValue.map((item) => (typeof item === 'string' ? item.trim() : ''))
+        if (items.some((item) => !item)) {
+          fieldErrors[key] = 'ASIN 列表每项必须是非空字符串'
+          continue
+        }
+      } else if (typeof rawValue === 'string') {
+        items = rawValue
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean)
+      } else {
+        fieldErrors[key] = 'ASIN 列表必须是字符串列表'
+        continue
+      }
+      if (items.length === 0) continue
+      if (items.length > 10) {
+        fieldErrors[key] = 'ASIN 列表不能超过 10 项'
+        continue
+      }
+      normalized[key] = items
+      continue
+    }
+
+    const number = toNumber(rawValue)
+    if (number === null) {
+      fieldErrors[key] = '必须是数值'
+      continue
+    }
+    if (kind === 'nonnegative') {
+      if (number < 0) {
+        fieldErrors[key] = '不能为负数'
+        continue
+      }
+      normalized[key] = number
+      continue
+    }
+    if (kind === 'rate') {
+      if (number < 0 || number > 1) {
+        fieldErrors[key] = '必须在 0 到 1 之间'
+        continue
+      }
+      normalized[key] = number
+      continue
+    }
+    if (kind === 'positive_int') {
+      if (!Number.isInteger(number) || number <= 0) {
+        fieldErrors[key] = '必须是正整数'
+        continue
+      }
+      normalized[key] = number
+    }
+  }
+  if (Object.keys(fieldErrors).length > 0) {
+    errors.additionalParams = fieldErrors
+    return null
+  }
+  return Object.keys(normalized).length > 0 ? normalized : null
 }
 
 /**
@@ -780,8 +996,8 @@ export function buildTrendEvidence(data) {
   const formula = formatText(source.formula, '')
   const earlierPeriod = formatText(raw.earlierPeriod)
   const recentPeriod = formatText(raw.recentPeriod)
-  const earlierAvg = formatNumber(raw.earlierAvg, { maximumFractionDigits: 4 })
-  const recentAvg = formatNumber(raw.recentAvg, { maximumFractionDigits: 4 })
+  const earlierAvg = formatNumber(raw.earlierAvg, { maximumFractionDigits: 2 })
+  const recentAvg = formatNumber(raw.recentAvg, { maximumFractionDigits: 2 })
   const hasEvidence = [earlierPeriod, recentPeriod, earlierAvg, recentAvg].some(
     (value) => value !== EMPTY_TEXT
   )
@@ -974,6 +1190,46 @@ export function buildReviewSentimentRows(data) {
     })
   }
   return rows
+}
+
+/**
+ * 构建评论情感占比环形图配置（正面 / 中性 / 负面）；无有效占比时返回 null。
+ *
+ * @param {Record<string, unknown>|null|undefined} data 评论步骤 data（含 sentimentScores）。
+ * @returns {Record<string, unknown>|null} ECharts 饼图配置或 null。
+ */
+export function buildReviewSentimentChartOption(data) {
+  const source = asObject(data)
+  const scores = asObject(source.sentimentScores)
+  const items = []
+  let total = 0
+  for (const key of ['positive', 'neutral', 'negative']) {
+    const value = toNumber(scores[key])
+    if (value === null || value < 0) continue
+    total += value
+    items.push({
+      name: REVIEW_SENTIMENT_LABELS[key],
+      value,
+      itemStyle: { color: REVIEW_SENTIMENT_COLORS[key] }
+    })
+  }
+  if (!items.length || total <= 0) return null
+  return {
+    tooltip: { trigger: 'item', formatter: '{b}: {d}%' },
+    legend: { bottom: 0 },
+    series: [
+      {
+        name: '评论情感占比',
+        type: 'pie',
+        radius: ['45%', '70%'],
+        center: ['50%', '45%'],
+        avoidLabelOverlap: true,
+        itemStyle: { borderColor: '#fff', borderWidth: 2 },
+        label: { formatter: '{b} {d}%' },
+        data: items
+      }
+    ]
+  }
 }
 
 /**

@@ -307,8 +307,15 @@
               <el-table-column prop="nodeId" label="节点 ID" min-width="120" show-overflow-tooltip />
             </el-table>
 
-            <!-- 评论分析步骤：评分分布、情感占比与要点/改进建议 -->
+            <!-- 评论分析步骤：情感占比环形图、评分分布、情感占比与要点/改进建议 -->
             <template v-if="step.step === 'review'">
+              <div v-if="reviewSentimentOption" class="chart-block">
+                <ResearchChart
+                  :option="reviewSentimentOption"
+                  label="评论情感占比环形图"
+                  height="260px"
+                />
+              </div>
               <div v-if="reviewRatingRows.length || reviewSentimentRows.length" class="review-tables">
                 <el-table
                   v-if="reviewRatingRows.length"
@@ -529,6 +536,7 @@ import {
   buildResearchRunSummary,
   buildReviewPoints,
   buildReviewRatingRows,
+  buildReviewSentimentChartOption,
   buildReviewSentimentRows,
   buildScoreChartOption,
   buildScoreRows,
@@ -626,6 +634,9 @@ const categoryRows = computed(() => buildCategoryRows(categoryData.value))
 const reviewData = computed(() => findStepData(props.run?.steps, 'review'))
 const reviewRatingRows = computed(() => buildReviewRatingRows(reviewData.value))
 const reviewSentimentRows = computed(() => buildReviewSentimentRows(reviewData.value))
+const reviewSentimentOption = computed(() =>
+  buildReviewSentimentChartOption(reviewData.value)
+)
 const reviewPoints = computed(() => buildReviewPoints(reviewData.value))
 const reviewPointGroups = computed(() =>
   [

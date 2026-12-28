@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from decimal import Decimal
 
 from contexts.product_research.application.dto import (
@@ -100,6 +101,7 @@ class Pipeline:
         initial_llm_calls: int = 0,
         selected_steps: frozenset[PipelineStep] | None = None,
         overseas_sources: tuple[str, ...] = (),
+        step_listener: Callable[[PipelineStep, StepOutput], None] | None = None,
     ) -> PipelineResult:
         """按固定九步顺序执行 Pipeline。
 
@@ -107,12 +109,17 @@ class Pipeline:
             intent_result: 意图识别结果。
             initial_llm_calls: 进入 Pipeline 前已消耗的 LLM 调用次数（如意图识别），
                 计入共享预算与结果统计。
+            selected_steps: 可选步骤子集；未选中的可跳过步骤标记 skipped。
+            overseas_sources: 海外补充数据源键列表。
+            step_listener: 可选步骤回调（每步完成/失败/跳过/提前终止时调用），
+                用于后台运行增量持久化步骤快照。
 
         Returns:
             PipelineResult，包含状态机、各步骤输出快照与累计 LLM 调用次数。
         """
         state = create_pipeline_state()
         outputs: dict[PipelineStep, StepOutput] = {}
+        emitted: set[PipelineStep] = set()
         used_calls = max(0, initial_llm_calls)
 
         while state.status is RunStatus.RUNNING:
@@ -125,6 +132,12 @@ class Pipeline:
                 and step not in selected_steps
             ):
                 skip_step(state, step, "未选择该分析维度")
+                _notify_step(
+                    step_listener,
+                    step,
+                    _skipped_step_output(step, "未选择该分析维度"),
+                )
+                emitted.add(step)
                 continue
             start_step(state, step)
             try:
@@ -133,14 +146,21 @@ class Pipeline:
                 )
             except LLMBudgetExceededError as exc:
                 message = f"LLM 调用预算已用尽：{exc}"
-                outputs[step] = failed_step_output(step, message)
+                failed_output = failed_step_output(step, message)
+                outputs[step] = failed_output
                 fail_step(state, step, message)
+                _notify_step(step_listener, step, failed_output)
+                emitted.add(step)
                 stop_pipeline_after_end(state, StopReason.LLM_BUDGET_EXCEEDED)
+                _notify_skipped_after_stop(state, step_listener, emitted)
                 break
             except Exception as exc:  # 单步失败降级，不中断后续步骤
                 message = f"{step.value} 步骤执行失败：{exc}"
-                outputs[step] = failed_step_output(step, message)
+                failed_output = failed_step_output(step, message)
+                outputs[step] = failed_output
                 fail_step(state, step, message)
+                _notify_step(step_listener, step, failed_output)
+                emitted.add(step)
                 continue
 
             complete_step(
@@ -151,14 +171,18 @@ class Pipeline:
                 message=output.message,
             )
             outputs[step] = output
+            _notify_step(step_listener, step, output)
+            emitted.add(step)
             used_calls += output.llm_calls
 
             if used_calls > self._max_llm_calls:
                 stop_pipeline_after_end(state, StopReason.LLM_BUDGET_EXCEEDED)
+                _notify_skipped_after_stop(state, step_listener, emitted)
                 break
             reason = self._stop_reason_for(step, output)
             if reason is not None:
                 stop_pipeline_after_end(state, reason)
+                _notify_skipped_after_stop(state, step_listener, emitted)
                 break
 
         return PipelineResult(
@@ -281,6 +305,43 @@ def stop_pipeline_after_end(state: PipelineState, reason: StopReason) -> None:
     elif state.status is RunStatus.COMPLETED:
         state.status = RunStatus.STOPPED
         state.stop_reason = reason
+
+
+def _notify_step(
+    listener: Callable[[PipelineStep, StepOutput], None] | None,
+    step: PipelineStep,
+    output: StepOutput,
+) -> None:
+    """步骤回调存在时通知监听器（无监听器时不做任何事）。"""
+    if listener is not None:
+        listener(step, output)
+
+
+def _skipped_step_output(step: PipelineStep, message: str) -> StepOutput:
+    """构造跳过步骤的步骤快照输出（source=none、无置信度与数据）。"""
+    return StepOutput(
+        step=step,
+        status=StepStatus.SKIPPED,
+        source=DataSource.NONE,
+        confidence=None,
+        message=message,
+        data={},
+        llm_calls=0,
+    )
+
+
+def _notify_skipped_after_stop(
+    state: PipelineState,
+    listener: Callable[[PipelineStep, StepOutput], None] | None,
+    emitted: set[PipelineStep],
+) -> None:
+    """提前终止后把刚被标记 skipped 且尚未回调的步骤通知监听器。"""
+    if listener is None:
+        return
+    for item in state.steps:
+        if item.status is StepStatus.SKIPPED and item.step not in emitted:
+            _notify_step(listener, item.step, _skipped_step_output(item.step, item.message))
+            emitted.add(item.step)
 
 
 def failed_step_output(step: PipelineStep, message: str) -> StepOutput:

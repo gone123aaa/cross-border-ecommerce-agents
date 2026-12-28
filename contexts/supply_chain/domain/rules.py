@@ -282,7 +282,10 @@ def score_suppliers(quotes: Sequence[SupplierQuote]) -> list[SupplierScore]:
 
 
 def build_recommendation_reason(ranked: Sequence[SupplierScore]) -> str:
-    """生成可解释推荐理由；胜者价高但交期短时点明「降缺货风险」的取舍。
+    """生成可解释推荐理由；胜者价高但交期有优势时点明「降缺货风险」的取舍。
+
+    交期比较基准取「其他供应商中的最低交期」：胜者交期严格更短时使用「短于」文案；
+    与其他供应商并列最短时使用「最短持平」文案，避免出现「N 天短于 N 天」的矛盾表述。
 
     Args:
         ranked: 已按综合得分降序排序的供应商评分列表（非空）。
@@ -297,15 +300,25 @@ def build_recommendation_reason(ranked: Sequence[SupplierScore]) -> str:
         raise ValueError("ranked suppliers must not be empty")
     best = ranked[0]
     min_price = min(score.quote.unit_price for score in ranked)
-    min_lead = min(score.quote.lead_time_days for score in ranked)
-    # 胜者报价不是最低、但交期达到最短：说明是以价格换交期
-    if best.quote.unit_price > min_price and best.quote.lead_time_days == min_lead:
-        return (
-            f"推荐 {best.supplier_id}：综合得分 {best.total_score} 最高；"
-            f"报价 {best.quote.unit_price} 高于最低价 {min_price}，"
-            f"但交期 {best.quote.lead_time_days} 天短于 {min_lead} 天，"
-            "价高但交期短，以降缺货风险。"
-        )
+    other_leads = [score.quote.lead_time_days for score in ranked[1:]]
+    other_min_lead = (
+        min(other_leads) if other_leads else best.quote.lead_time_days
+    )
+    if best.quote.unit_price > min_price:
+        if best.quote.lead_time_days < other_min_lead:
+            return (
+                f"推荐 {best.supplier_id}：综合得分 {best.total_score} 最高；"
+                f"报价 {best.quote.unit_price} 高于最低价 {min_price}，"
+                f"但交期 {best.quote.lead_time_days} 天短于 {other_min_lead} 天，"
+                "价高但交期短，以降缺货风险。"
+            )
+        if best.quote.lead_time_days == other_min_lead:
+            return (
+                f"推荐 {best.supplier_id}：综合得分 {best.total_score} 最高；"
+                f"报价 {best.quote.unit_price} 高于最低价 {min_price}，"
+                f"但交期 {best.quote.lead_time_days} 天为最短持平，"
+                "价高但交期不拖后腿，以降缺货风险。"
+            )
     return f"推荐 {best.supplier_id}：综合得分 {best.total_score} 最高。"
 
 

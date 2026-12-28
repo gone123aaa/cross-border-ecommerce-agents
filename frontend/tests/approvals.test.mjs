@@ -82,6 +82,7 @@ test('buildApprovalList 格式化列表行并处理缺失、角色与空值回�
   assert.deepEqual(result.rows[0], {
     approvalId: 'apr-1',
     poId: 'po-1',
+    runId: '',
     route: 'approval',
     policyVersion: 'v1',
     status: 'pending',
@@ -93,6 +94,7 @@ test('buildApprovalList 格式化列表行并处理缺失、角色与空值回�
   assert.deepEqual(result.rows[1], {
     approvalId: 'apr-2',
     poId: 'po-2',
+    runId: '',
     route: 'multi_approval',
     policyVersion: 'v2',
     status: 'approved',
@@ -112,6 +114,7 @@ test('buildApprovalList 对空输入、缺失字段、非法审批人与未知�
   assert.deepEqual(missing.rows[0], {
     approvalId: 'apr-3',
     poId: '—',
+    runId: '',
     route: '',
     policyVersion: '—',
     status: '',
@@ -147,4 +150,26 @@ test('buildApprovalList 对空输入、缺失字段、非法审批人与未知�
   assert.equal(weird.rows[0].decidedAt, '—')
   assert.equal(weird.rows[0].createdAt, '—')
   assert.equal(weird.rows[1].requiredApprovers, '—')
+})
+
+test('buildApprovalList 带出 runId，且 canResumeApproval 仅 planner 对已通过审批可用', async () => {
+  const { canResumeApproval } = await import('../src/utils/approvals.js')
+  const data = buildApprovalList({
+    items: [
+      { approvalId: 'apr-1', poId: 'po-1', runId: 'run-1', status: 'approved' },
+      { approvalId: 'apr-2', poId: 'po-2', runId: 'run-2', status: 'executed' },
+      { approvalId: 'apr-3', poId: 'po-3', runId: 'run-3', status: 'pending' },
+      { approvalId: 'apr-4', poId: 'po-4', runId: null, status: 'approved' }
+    ]
+  })
+  assert.equal(data.rows[0].runId, 'run-1')
+  assert.equal(data.rows[3].runId, '')
+  assert.equal(canResumeApproval('planner', data.rows[0]), true)
+  for (const role of ['buyer', 'viewer', 'finance', '', null]) {
+    assert.equal(canResumeApproval(role, data.rows[0]), false)
+  }
+  assert.equal(canResumeApproval('planner', data.rows[1]), false)
+  assert.equal(canResumeApproval('planner', data.rows[2]), false)
+  assert.equal(canResumeApproval('planner', data.rows[3]), false)
+  assert.equal(canResumeApproval('planner', null), false)
 })

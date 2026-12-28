@@ -171,7 +171,7 @@ export function formatRatioPercent(value) {
  * @returns {string} 展示文本。
  */
 export function formatMetricNumber(value) {
-  return formatNumber(value, { maximumFractionDigits: 4 })
+  return formatNumber(value, { maximumFractionDigits: 2 })
 }
 
 /**

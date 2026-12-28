@@ -15,6 +15,7 @@ import {
   RECOMMENDATION_TAG_TYPES,
   RESEARCH_INTENT_LABELS,
   RESEARCH_PATH_LABELS,
+  RESEARCH_POLL_INTERVAL_MS,
   RESEARCH_QUERY_MAX_LENGTH,
   RESEARCH_RUN_STATUS_LABELS,
   RESEARCH_RUN_STATUS_TAG_TYPES,
@@ -36,6 +37,7 @@ import {
   buildCompetitorRows,
   buildKeywordRows,
   buildResearchIntentParamRows,
+  buildResearchPollHint,
   buildResearchResultText,
   buildRunDetailPath,
   buildResearchRunMetaItems,
@@ -44,6 +46,7 @@ import {
   buildResearchRunSummary,
   buildReviewPoints,
   buildReviewRatingRows,
+  buildReviewSentimentChartOption,
   buildReviewSentimentRows,
   buildScoreChartOption,
   buildScoreRows,
@@ -57,6 +60,7 @@ import {
   canRunResearch,
   describeSupplyChainTier,
   findStepData,
+  isResearchRunTerminal,
   validateResearchForm
 } from '../src/utils/productResearch.js'
 
@@ -129,6 +133,9 @@ test('枚举映射覆盖后端枚举并保持标签色合法', () => {
     MARKETPLACE_OPTIONS.map((item) => item.value),
     ['US', 'UK', 'DE', 'JP', 'CA']
   )
+  for (const [value, label] of Object.entries(MARKETPLACE_LABELS)) {
+    assert.ok(label.startsWith('亚马逊'), `${value} 标签应标明亚马逊`)
+  }
   for (const item of MARKETPLACE_OPTIONS) {
     assert.equal(item.label, MARKETPLACE_LABELS[item.value])
   }
@@ -235,7 +242,7 @@ test('buildResearchRunSummary 与列表行格式化枚举与时间', () => {
   assert.equal(summary.intent, 'full_pipeline')
   assert.equal(summary.intentLabel, '全流程调研')
   assert.equal(summary.marketplace, 'US')
-  assert.equal(summary.marketplaceLabel, '美国站')
+  assert.equal(summary.marketplaceLabel, '亚马逊美国站')
   assert.equal(summary.status, 'stopped')
   assert.equal(summary.statusLabel, '已停止')
   assert.equal(summary.statusTagType, 'warning')
@@ -311,7 +318,7 @@ test('buildResearchRunMetaItems 输出详情元信息与空值占位', () => {
       'run-001',
       'wireless charger',
       '全流程调研',
-      '美国站',
+      '亚马逊美国站',
       '九步 Pipeline',
       'planner',
       '2026-12-24 09:02:03',
@@ -842,7 +849,7 @@ test('buildTrendEvidence 格式化证据区间、均值与公式并回退空值'
   assert.deepEqual(evidence, {
     earlierPeriod: '2025-12~2026-05',
     recentPeriod: '2026-06~2026-11',
-    earlierAvg: '30.1234',
+    earlierAvg: '30.12',
     recentAvg: '40.5',
     formula: 'growth_rate = (recent_avg / earlier_avg - 1) = (40.5 / 30.1234 - 1)',
     hasEvidence: true
@@ -1492,4 +1499,211 @@ test('buildCacheStatsItems 格式化缓存统计并容错', () => {
   assert.deepEqual(empty.map((item) => item.value), ['—', '—', '—', '—'])
   const invalid = buildCacheStatsItems({ entries: 'bad', ttlHours: 'bad' })
   assert.deepEqual(invalid.map((item) => item.value), ['—', '—', '—', '—'])
+})
+
+
+test('buildReviewSentimentChartOption 构建情感占比环形图并在无有效占比时返回 null', () => {
+  const option = buildReviewSentimentChartOption({
+    sentimentScores: { positive: 0.65, neutral: 0.2, negative: 0.15 }
+  })
+  assert.ok(option)
+  assert.equal(option.tooltip.trigger, 'item')
+  assert.equal(option.series[0].type, 'pie')
+  assert.deepEqual(
+    option.series[0].data.map((item) => item.name),
+    ['正面', '中性', '负面']
+  )
+  assert.deepEqual(
+    option.series[0].data.map((item) => item.value),
+    [0.65, 0.2, 0.15]
+  )
+  assert.deepEqual(
+    option.series[0].data.map((item) => item.itemStyle.color),
+    ['#67c23a', '#909399', '#f56c6c']
+  )
+
+  const partial = buildReviewSentimentChartOption({
+    sentimentScores: { positive: '0.5', neutral: null, negative: 'bad' }
+  })
+  assert.ok(partial)
+  assert.deepEqual(
+    partial.series[0].data.map((item) => item.name),
+    ['正面']
+  )
+  assert.equal(partial.series[0].data[0].value, 0.5)
+
+  assert.equal(
+    buildReviewSentimentChartOption({ sentimentScores: { positive: 0, neutral: 0 } }),
+    null
+  )
+  assert.equal(
+    buildReviewSentimentChartOption({ sentimentScores: { positive: 'bad' } }),
+    null
+  )
+  assert.equal(buildReviewSentimentChartOption({ sentimentScores: {} }), null)
+  assert.equal(buildReviewSentimentChartOption({}), null)
+  assert.equal(buildReviewSentimentChartOption(null), null)
+})
+
+test('validateResearchForm 校验并规范化 additionalParams，仅非空键入载荷', () => {
+  const result = validateResearchForm({
+    query: '宠物饮水机',
+    additionalParams: {
+      timeframe: ' 12m ',
+      selling_price: '29.99',
+      cost_price: 8.5,
+      weight_lb: '',
+      size_tier: 'Large_Standard',
+      storage_fee: '',
+      shipping_cost: null,
+      duty_rate: '  ',
+      commission_rate: '',
+      target_margin: '0.25',
+      currency: ' usd ',
+      product_count: '20',
+      keyword_count: 10,
+      max_reviews: '30',
+      asins: ' B001, B002 ',
+      category_name: ' Home & Kitchen ',
+      depth: '2',
+      platform: 'Alibaba',
+      min_price: '1.5',
+      max_price: '5',
+      min_order_quantity: '50',
+      supplier_count: 5
+    }
+  })
+  assert.equal(result.valid, true)
+  assert.deepEqual(result.errors, {})
+  assert.deepEqual(result.payload, {
+    query: '宠物饮水机',
+    additionalParams: {
+      timeframe: '12m',
+      selling_price: 29.99,
+      cost_price: 8.5,
+      size_tier: 'large_standard',
+      target_margin: 0.25,
+      currency: 'USD',
+      product_count: 20,
+      keyword_count: 10,
+      max_reviews: 30,
+      asins: ['B001', 'B002'],
+      category_name: 'Home & Kitchen',
+      depth: 2,
+      platform: 'alibaba',
+      min_price: 1.5,
+      max_price: 5,
+      min_order_quantity: 50,
+      supplier_count: 5
+    }
+  })
+
+  const empty = validateResearchForm({
+    query: '蓝牙耳机',
+    additionalParams: {
+      selling_price: '',
+      timeframe: '   ',
+      size_tier: '',
+      product_count: null,
+      asins: []
+    }
+  })
+  assert.equal(empty.valid, true)
+  assert.deepEqual(empty.errors, {})
+  assert.deepEqual(empty.payload, { query: '蓝牙耳机' })
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(empty.payload, 'additionalParams'),
+    false
+  )
+
+  const arrayAsins = validateResearchForm({
+    query: '宠物饮水机',
+    additionalParams: { asins: [' B001 ', 'B002'] }
+  })
+  assert.equal(arrayAsins.valid, true)
+  assert.deepEqual(arrayAsins.payload.additionalParams, { asins: ['B001', 'B002'] })
+})
+
+test('validateResearchForm 拒绝未知或非法的 additionalParams 并返回字段错误', () => {
+  const cases = [
+    [{ unknown_key: '1' }, 'unknown_key'],
+    [{ selling_price: '-1' }, 'selling_price'],
+    [{ selling_price: 'abc' }, 'selling_price'],
+    [{ selling_price: true }, 'selling_price'],
+    [{ cost_price: 'Infinity' }, 'cost_price'],
+    [{ target_margin: '1.2' }, 'target_margin'],
+    [{ duty_rate: '-0.1' }, 'duty_rate'],
+    [{ commission_rate: '1.5' }, 'commission_rate'],
+    [{ product_count: '0' }, 'product_count'],
+    [{ product_count: '1.5' }, 'product_count'],
+    [{ product_count: 'abc' }, 'product_count'],
+    [{ keyword_count: '0' }, 'keyword_count'],
+    [{ max_reviews: '1.5' }, 'max_reviews'],
+    [{ asins: [''] }, 'asins'],
+    [{ asins: 'A,B,C,D,E,F,G,H,I,J,K' }, 'asins'],
+    [{ asins: 123 }, 'asins'],
+    [{ category_name: 'x'.repeat(101) }, 'category_name'],
+    [{ depth: '0' }, 'depth'],
+    [{ platform: 'amazon' }, 'platform'],
+    [{ min_price: '-0.01' }, 'min_price'],
+    [{ max_price: 'bad' }, 'max_price'],
+    [{ min_order_quantity: '0' }, 'min_order_quantity'],
+    [{ supplier_count: '2.5' }, 'supplier_count'],
+    [{ size_tier: 'huge' }, 'size_tier'],
+    [{ timeframe: 'x'.repeat(17) }, 'timeframe'],
+    [{ currency: 'USDDDDDDD' }, 'currency']
+  ]
+  for (const [additionalParams, field] of cases) {
+    const result = validateResearchForm({ query: '宠物饮水机', additionalParams })
+    assert.equal(result.valid, false, field)
+    assert.ok(result.errors.additionalParams?.[field], field)
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(result.payload, 'additionalParams'),
+      false,
+      field
+    )
+  }
+
+  for (const bad of [[], 'x', 1]) {
+    const result = validateResearchForm({ query: '宠物饮水机', additionalParams: bad })
+    assert.equal(result.valid, false)
+    assert.ok(result.errors.additionalParams)
+  }
+})
+
+
+test('isResearchRunTerminal 仅 completed/stopped/failed 为终态', () => {
+  assert.equal(isResearchRunTerminal('completed'), true)
+  assert.equal(isResearchRunTerminal('stopped'), true)
+  assert.equal(isResearchRunTerminal('failed'), true)
+  assert.equal(isResearchRunTerminal('running'), false)
+  assert.equal(isResearchRunTerminal(''), false)
+  assert.equal(isResearchRunTerminal(null), false)
+  assert.equal(isResearchRunTerminal(undefined), false)
+  assert.equal(RESEARCH_POLL_INTERVAL_MS, 1500)
+})
+
+test('buildResearchPollHint 根据运行状态与步骤进度生成轮询提示', () => {
+  assert.equal(buildResearchPollHint({ status: 'completed', steps: [] }), '')
+  assert.equal(buildResearchPollHint({ status: 'failed', steps: [] }), '')
+  assert.equal(buildResearchPollHint({ status: 'stopped', steps: [] }), '')
+
+  const initial = buildResearchPollHint({ status: 'running', steps: [] })
+  assert.ok(initial.includes('执行中'))
+  assert.ok(initial.includes('1.5'))
+
+  const withSteps = buildResearchPollHint({
+    status: 'running',
+    steps: [
+      { step: 'market_overview', status: 'completed' },
+      { step: 'trend', status: 'failed' },
+      { step: 'category', status: 'skipped' }
+    ]
+  })
+  assert.ok(withSteps.includes('已完成 1/3 步'))
+  assert.ok(withSteps.includes('失败 1 步'))
+  assert.ok(withSteps.includes('跳过 1 步'))
+  assert.ok(withSteps.includes('执行中'))
+
+  assert.ok(buildResearchPollHint(null).includes('执行中'))
 })

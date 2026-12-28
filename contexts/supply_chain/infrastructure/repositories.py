@@ -837,10 +837,12 @@ class SqlReplenishmentScanRepository:
         return _scan_to_domain(row) if row is not None else None
 
     def get_latest_completed_scan(self) -> ReplenishmentScan | None:
-        """返回最近一次成功批次（按完成时间、创建时间与 ID 倒序）。"""
+        """返回最近一次成功主扫描批次（优先排除失败重试补充批次，按完成时间倒序）。"""
+        base = select(ReplenishmentScanModel).where(
+            ReplenishmentScanModel.status == ReplenishmentScanStatus.COMPLETED.value
+        )
         row = self._session.scalar(
-            select(ReplenishmentScanModel)
-            .where(ReplenishmentScanModel.status == ReplenishmentScanStatus.COMPLETED.value)
+            base.where(ReplenishmentScanModel.trigger != ScanTrigger.RETRY.value)
             .order_by(
                 ReplenishmentScanModel.finished_at.desc(),
                 ReplenishmentScanModel.created_at.desc(),
@@ -848,6 +850,15 @@ class SqlReplenishmentScanRepository:
             )
             .limit(1)
         )
+        if row is None:
+            # 仅存在 retry 批次时回退到最近的 completed 批次。
+            row = self._session.scalar(
+                base.order_by(
+                    ReplenishmentScanModel.finished_at.desc(),
+                    ReplenishmentScanModel.created_at.desc(),
+                    ReplenishmentScanModel.id.desc(),
+                ).limit(1)
+            )
         return _scan_to_domain(row) if row is not None else None
 
     def get_running_scan(self) -> ReplenishmentScan | None:

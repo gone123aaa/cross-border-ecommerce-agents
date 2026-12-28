@@ -12,6 +12,9 @@ from api.handlers import register_exception_handlers
 from api.routes import register_routes
 from contexts.ads_operations.interface.dependencies import AdsOperationsContainer
 from contexts.platform_control.interface.dependencies import PlatformControlContainer
+from contexts.product_research.interface.dependencies import (
+    cleanup_interrupted_research_runs,
+)
 from contexts.profit_recon.interface.dependencies import ProfitReconContainer
 from contexts.supply_chain.interface.dependencies import (
     build_replenishment_scan_scheduler,
@@ -25,12 +28,17 @@ from shared.infrastructure.security.auth_service import AuthService
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """应用启动：清理遗留运行中扫描批次，并按配置启动应用内定时扫描调度器。"""
+    """应用启动：清理遗留运行中扫描批次与研究运行，并按配置启动应用内定时扫描调度器。"""
     factory = getattr(app.state, "session_factory", None)
     settings = getattr(app.state, "settings", None)
     if factory is not None:
         try:
             cleanup_interrupted_replenishment_scans(factory)
+        except Exception:
+            # 数据表尚未迁移时跳过清理，不阻塞应用启动。
+            pass
+        try:
+            cleanup_interrupted_research_runs(factory)
         except Exception:
             # 数据表尚未迁移时跳过清理，不阻塞应用启动。
             pass

@@ -105,6 +105,14 @@
         </div>
 
         <template v-else-if="detail">
+          <el-alert
+            v-if="isDeniedDraft"
+            title="策略拒绝"
+            type="error"
+            show-icon
+            :closable="false"
+            description="关联运行已被当前策略拒绝，未生成采购订单，也不能由该草稿生成采购订单。"
+          />
           <!-- 操作区：仅在具备 run 权限且草稿仍为 draft 时可生成采购单 -->
           <div v-if="canCreate || createdOrder" class="drawer-actions">
             <el-button
@@ -278,6 +286,10 @@ const summaryItems = computed(() => buildDraftSummaryItems(detail.value))
 const supplierPanel = computed(() => buildSupplierPanel(detail.value))
 const explanationText = computed(() => formatText(detail.value?.explanation))
 const canCreate = computed(() => canCreatePurchaseOrder(store.role, detail.value))
+// 关联决策被策略拒绝（approvalRoute=deny）的草稿不允许生成采购订单
+const isDeniedDraft = computed(
+  () => detail.value?.decision?.approvalRoute === 'deny'
+)
 
 /**
  * 加载草稿列表；失败时清空旧列表并记录错误，由页内内联错误区展示与重试。

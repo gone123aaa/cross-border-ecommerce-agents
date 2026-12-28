@@ -38,6 +38,15 @@
       :image-size="72"
     />
 
+    <el-alert
+      v-if="run && !isRunTerminal"
+      :title="pollHint"
+      type="info"
+      show-icon
+      :closable="false"
+      class="poll-alert"
+    />
+
     <ResearchRunResult v-if="run" :run="run" />
   </div>
 </template>
@@ -45,13 +54,18 @@
 <script setup>
 /**
  * 选品调研结果详情页：读取路由参数 runId，调用 GET /product-research/runs/{runId}
- * 加载完整运行详情并复用 ResearchRunResult 展示；支持运行 ID 变化自动重载、
- * 失败内联错误与重试、刷新与返回发起页；不展示任何伪造的实时进度。
+ * 加载完整运行详情并复用 ResearchRunResult 展示；运行中按约 1.5s 轮询至终态，
+ * 支持运行 ID 变化自动重载、失败内联错误与重试、刷新与返回发起页；不展示伪造的实时进度。
  */
-import { ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { fetchResearchRunDetail } from '@/api/productResearch'
 import ResearchRunResult from '@/components/ResearchRunResult.vue'
+import {
+  RESEARCH_POLL_INTERVAL_MS,
+  buildResearchPollHint,
+  isResearchRunTerminal
+} from '@/utils/productResearch'
 
 const route = useRoute()
 
@@ -61,15 +75,82 @@ const errorMessage = ref('')
 // 当前运行 ID 与请求序号：序号用于丢弃过期响应，避免快速切换时旧结果覆盖新结果
 const currentRunId = ref('')
 let loadSeq = 0
+// 轮询状态：定时器可清理、序号丢弃过期响应、unmounted 阻止卸载后继续轮询
+let pollTimer = null
+let pollResolver = null
+let unmounted = false
+
+const isRunTerminal = computed(() => isResearchRunTerminal(run.value?.status))
+const pollHint = computed(() => buildResearchPollHint(run.value))
 
 /**
- * 加载指定运行 ID 的调研结果；失败时清空旧结果并记录错误供内联展示与重试。
+ * 停止轮询并清理定时器；递增请求序号让在途详情响应失效。
+ *
+ * @returns {void}
+ */
+function stopPolling() {
+  loadSeq += 1
+  if (pollTimer !== null) {
+    clearTimeout(pollTimer)
+    pollTimer = null
+  }
+  if (pollResolver) {
+    const resolve = pollResolver
+    pollResolver = null
+    resolve(false)
+  }
+}
+
+/**
+ * 可取消的轮询等待：定时器清理时 resolve(false)。
+ *
+ * @param {number} ms 等待毫秒数。
+ * @returns {Promise<boolean>} true 继续轮询；false 已取消。
+ */
+function waitInterval(ms) {
+  return new Promise((resolve) => {
+    pollResolver = resolve
+    pollTimer = setTimeout(() => {
+      pollTimer = null
+      pollResolver = null
+      resolve(true)
+    }, ms)
+  })
+}
+
+/**
+ * 轮询运行详情直到终态；请求失败记录错误并停止。
+ *
+ * @param {string} runId 运行 ID。
+ * @param {number} seq 请求序号。
+ * @returns {Promise<void>} 无返回值
+ */
+async function pollDetail(runId, seq) {
+  while (!unmounted && seq === loadSeq) {
+    const shouldContinue = await waitInterval(RESEARCH_POLL_INTERVAL_MS)
+    if (!shouldContinue || unmounted || seq !== loadSeq) return
+    try {
+      const data = await fetchResearchRunDetail(runId, { silent: true })
+      if (seq !== loadSeq || unmounted) return
+      run.value = data
+      if (isResearchRunTerminal(data?.status)) return
+    } catch (err) {
+      if (seq !== loadSeq || unmounted) return
+      errorMessage.value = err?.message || '请稍后重试'
+      return
+    }
+  }
+}
+
+/**
+ * 加载指定运行 ID 的调研结果；运行中自动开始轮询，失败时记录错误供内联展示与重试。
  *
  * @param {string} runId 运行 ID。
  * @returns {Promise<void>} 无返回值
  */
 async function loadDetail(runId) {
-  const seq = ++loadSeq
+  stopPolling()
+  const seq = loadSeq
   if (!runId) {
     run.value = null
     loading.value = false
@@ -81,10 +162,13 @@ async function loadDetail(runId) {
   run.value = null
   try {
     const data = await fetchResearchRunDetail(runId, { silent: true })
-    if (seq !== loadSeq) return
+    if (seq !== loadSeq || unmounted) return
     run.value = data
+    if (!isResearchRunTerminal(data?.status)) {
+      pollDetail(runId, seq)
+    }
   } catch (err) {
-    if (seq !== loadSeq) return
+    if (seq !== loadSeq || unmounted) return
     run.value = null
     errorMessage.value = err?.message || '请稍后重试'
   } finally {
@@ -111,6 +195,11 @@ watch(
   },
   { immediate: true }
 )
+
+onUnmounted(() => {
+  unmounted = true
+  stopPolling()
+})
 </script>
 
 <style scoped>
@@ -172,6 +261,9 @@ watch(
   background: #fef0f0;
   color: #c45656;
   font-size: 13px;
+}
+.poll-alert {
+  border-radius: 10px;
 }
 .loading-placeholder {
   min-height: 220px;

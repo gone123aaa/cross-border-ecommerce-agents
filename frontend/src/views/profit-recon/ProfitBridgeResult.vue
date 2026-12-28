@@ -116,6 +116,7 @@ import {
   buildSkuRows,
   buildSkuTotalItems
 } from '@/utils/profitRecon'
+import { formatDecimal } from '@/utils/format'
 import FeeDisputeBlock from './FeeDisputeBlock.vue'
 import RefundCostBlock from './RefundCostBlock.vue'
 import ExplanationBlock from './ExplanationBlock.vue'
@@ -148,7 +149,7 @@ const fxEvidence = computed(() => {
   const items = props.record.result?.fxEvidence || []
   return items.map((item) => ({
     recordId: item.recordId ?? '—',
-    rate: item.rate ?? '—',
+    rate: formatDecimal(item.rate),
     fxDate: item.fxDate ?? '—',
     source: item.source ?? '—'
   }))

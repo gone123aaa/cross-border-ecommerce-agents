@@ -28,6 +28,7 @@ from contexts.supply_chain.domain.models import (
     Approval,
     AutonomyLevel,
     Draft,
+    PolicyDecision,
     PolicyVersion,
     PurchaseOrder,
     ReplenishmentDecision,
@@ -354,6 +355,12 @@ def serialize_replenishment_candidates(
 def serialize_replenishment_scan_item(item: ReplenishmentScanItem) -> dict[str, Any]:
     """把扫描明细转为 camelCase 字典（状态、停止/失败原因与建议指标）。"""
     decision = serialize_decision_json(item.decision_json) or {}
+    if item.policy_decision is PolicyDecision.DENY:
+        approval_route_value: Any = "deny"
+    elif item.approval_route is not None:
+        approval_route_value = item.approval_route.value
+    else:
+        approval_route_value = decision.get("approvalRoute")
     return {
         "sku": item.sku,
         "status": item.status.value,
@@ -369,11 +376,7 @@ def serialize_replenishment_scan_item(item: ReplenishmentScanItem) -> dict[str, 
             if item.risk_level is not None
             else decision.get("riskLevel")
         ),
-        "approvalRoute": (
-            item.approval_route.value
-            if item.approval_route is not None
-            else decision.get("approvalRoute")
-        ),
+        "approvalRoute": approval_route_value,
         "recommendedSupplier": item.recommended_supplier,
         "urgency": item.urgency,
         "statusText": item.status_text,
@@ -464,11 +467,14 @@ def serialize_draft_detail(draft: Draft, run: Run | None) -> dict[str, Any]:
     return payload
 
 
-def serialize_approval(approval: Approval) -> dict[str, Any]:
-    """把审批单转为 camelCase 字典。"""
+def serialize_approval(
+    approval: Approval, *, run_id: str | None = None
+) -> dict[str, Any]:
+    """把审批单转为 camelCase 字典（可附带关联运行 ID 供前端续跑）。"""
     return {
         "approvalId": approval.approval_id,
         "poId": approval.po_id,
+        "runId": run_id,
         "route": approval.route.value,
         "policyVersion": approval.policy_version,
         "status": approval.status.value,

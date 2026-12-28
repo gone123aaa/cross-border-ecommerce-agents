@@ -366,3 +366,107 @@ def test_cached_flag_roundtrip_in_params_and_summary(
     assert total == 1
     assert items[0].run_id == "run-cached"
     assert items[0].cached is True
+
+
+def test_append_step_and_update_run_support_incremental_progress(
+    make_session: Callable[[], Session],
+) -> None:
+    """运行中追加步骤不影响终态字段；update_run 更新终态并保留创建时间与步骤。"""
+    from dataclasses import replace
+
+    base_time = datetime(2026, 12, 1, 8, 0, tzinfo=UTC)
+    running = replace(
+        _pipeline_record("run-async-1"),
+        status=RunStatus.RUNNING,
+        steps=(),
+        report="",
+        message="",
+        llm_calls=0,
+        created_at=base_time,
+        updated_at=base_time,
+    )
+    repo = SqlResearchRunRepository(make_session())
+    saved = repo.save(running)
+    assert saved.status is RunStatus.RUNNING
+    assert saved.steps == ()
+
+    first_step = ResearchStepRecord(
+        step=PipelineStep.MARKET_OVERVIEW,
+        status=StepStatus.COMPLETED,
+        source=DataSource.LIVE,
+        confidence=Confidence.HIGH,
+        message="",
+        data={"total_product_count": 3},
+        llm_calls=0,
+    )
+    repo.append_step("run-async-1", first_step)
+    mid = SqlResearchRunRepository(make_session()).get("run-async-1")
+    assert mid is not None
+    assert mid.status is RunStatus.RUNNING
+    assert mid.steps == (first_step,)
+    assert mid.created_at == base_time
+
+    updated_step = replace(first_step, message="更新后的步骤说明", data={"total_product_count": 5})
+    repo.append_step("run-async-1", updated_step)
+    mid2 = SqlResearchRunRepository(make_session()).get("run-async-1")
+    assert mid2 is not None
+    assert len(mid2.steps) == 1
+    assert mid2.steps[0] == updated_step
+
+    final = replace(
+        _pipeline_record("run-async-1"),
+        status=RunStatus.COMPLETED,
+        steps=(updated_step,),
+        created_at=None,
+        updated_at=None,
+    )
+    final_saved = SqlResearchRunRepository(make_session()).update_run(final)
+    assert final_saved.status is RunStatus.COMPLETED
+    assert final_saved.report == final.report
+    assert final_saved.created_at == base_time
+    assert final_saved.updated_at is not None and final_saved.updated_at >= base_time
+    assert final_saved.steps == (updated_step,)
+
+    # 终态字段不被后续 append_step 覆盖
+    second_step = replace(first_step, step=PipelineStep.TREND, data={"direction": "up"})
+    repo.append_step("run-async-1", second_step)
+    after = SqlResearchRunRepository(make_session()).get("run-async-1")
+    assert after is not None
+    assert after.status is RunStatus.COMPLETED
+    assert after.report == final.report
+    assert [step.step for step in after.steps] == [
+        PipelineStep.MARKET_OVERVIEW,
+        PipelineStep.TREND,
+    ]
+
+
+def test_mark_running_runs_failed_marks_only_running(
+    make_session: Callable[[], Session],
+) -> None:
+    """启动清理把遗留 running 运行标记 failed 并写入中断说明，不影响终态运行。"""
+    from dataclasses import replace
+
+    repo = SqlResearchRunRepository(make_session())
+    repo.save(
+        replace(
+            _pipeline_record("run-stale"),
+            status=RunStatus.RUNNING,
+            steps=(),
+            report="",
+            message="",
+            llm_calls=0,
+        )
+    )
+    repo.save(_pipeline_record("run-done"))
+
+    count = repo.mark_running_runs_failed("服务重启，调研被中断")
+    assert count == 1
+
+    stale = SqlResearchRunRepository(make_session()).get("run-stale")
+    assert stale is not None
+    assert stale.status is RunStatus.FAILED
+    assert stale.message == "服务重启，调研被中断"
+    done = SqlResearchRunRepository(make_session()).get("run-done")
+    assert done is not None
+    assert done.status is RunStatus.COMPLETED
+    assert repo.mark_running_runs_failed("再次清理") == 0

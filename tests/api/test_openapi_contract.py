@@ -146,6 +146,7 @@ def test_write_request_schemas_use_camel_case_fields(api: ApiHarness) -> None:
         "dataSource",
         "steps",
         "overseasSources",
+        "additionalParams",
     }
     assert set(research_schema["required"]) == {"query"}
     platform_route_schema = schemas["RouteRequest"]

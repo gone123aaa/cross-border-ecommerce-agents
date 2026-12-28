@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import itertools
 import json
+import threading
+import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import func, select, update
 
 from contexts.product_research.application.dto import ExecutionPath
@@ -243,6 +246,22 @@ def _fake_llm(*responses: object) -> FakeLLMAdapter:
     return FakeLLMAdapter(list(responses))
 
 
+def _post_run_settled(
+    api: ApiHarness,
+    *,
+    headers: dict[str, str],
+    json: dict,
+):
+    """POST /runs 并取后台执行后的最终详情响应（缓存命中 completed 时直接返回 POST 响应）。"""
+    resp = api.client.post(RUNS_URL, json=json, headers=headers)
+    if resp.status_code != 200:
+        return resp
+    data = resp.json()["data"]
+    if data.get("status") != "running":
+        return resp
+    return api.client.get(f"{RUNS_URL}/{data['runId']}", headers=headers)
+
+
 def _run_rows(api: ApiHarness, run_id: str) -> list[ResearchResultModel]:
     with api.session_factory() as session:
         return list(
@@ -332,8 +351,8 @@ def test_buyer_can_create_run(make_api: Callable[..., ApiHarness]) -> None:
     llm = _fake_llm(_intent_json("qna"), "买家回答")
     api = make_api(llm=llm)
 
-    resp = api.client.post(
-        RUNS_URL,
+    resp = _post_run_settled(
+        api,
         json={"query": "宠物饮水机", "language": "zh-CN"},
         headers=api.auth_headers("buyer"),
     )
@@ -450,8 +469,8 @@ def test_full_pipeline_run_is_persisted_and_returned(
     api = make_api(llm=llm, amazon=amazon, trend=trend)
     headers = api.auth_headers("planner")
 
-    resp = api.client.post(
-        RUNS_URL,
+    resp = _post_run_settled(
+        api,
         json={
             "query": "美国站宠物饮水机调研",
             "marketplace": "US",
@@ -621,8 +640,8 @@ def test_single_step_success_returns_step_without_report(
     api = make_api(llm=llm, amazon=amazon)
     headers = api.auth_headers("planner")
 
-    resp = api.client.post(
-        RUNS_URL, json={"query": "看看宠物饮水机市场"}, headers=headers
+    resp = _post_run_settled(
+        api, json={"query": "看看宠物饮水机市场"}, headers=headers
     )
 
     assert resp.status_code == 200, resp.text
@@ -659,8 +678,8 @@ def test_p1_single_step_runs_with_fallback_data(make_api: Callable[..., ApiHarne
     api = make_api(llm=llm)
     headers = api.auth_headers("planner")
 
-    resp = api.client.post(
-        RUNS_URL, json={"query": "宠物饮水机应选什么类目"}, headers=headers
+    resp = _post_run_settled(
+        api, json={"query": "宠物饮水机应选什么类目"}, headers=headers
     )
 
     assert resp.status_code == 200, resp.text
@@ -702,8 +721,8 @@ def test_full_pipeline_scores_supply_chain_with_available_suppliers(
     api = make_api(llm=llm, amazon=amazon, trend=trend, supplier=supplier)
     headers = api.auth_headers("planner")
 
-    resp = api.client.post(
-        RUNS_URL, json={"query": "美国站宠物饮水机调研"}, headers=headers
+    resp = _post_run_settled(
+        api, json={"query": "美国站宠物饮水机调研"}, headers=headers
     )
 
     assert resp.status_code == 200, resp.text
@@ -730,8 +749,8 @@ def test_single_step_failure_degrades_to_qna_with_failed_step(
     api = make_api(llm=llm, amazon=amazon)
     headers = api.auth_headers("planner")
 
-    resp = api.client.post(
-        RUNS_URL, json={"query": "看看宠物饮水机市场"}, headers=headers
+    resp = _post_run_settled(
+        api, json={"query": "看看宠物饮水机市场"}, headers=headers
     )
 
     assert resp.status_code == 200, resp.text
@@ -766,8 +785,8 @@ def test_qna_llm_failure_is_degraded_not_500(
     api = make_api(llm=llm)
     headers = api.auth_headers("planner")
 
-    resp = api.client.post(
-        RUNS_URL, json={"query": "新手卖家如何选品"}, headers=headers
+    resp = _post_run_settled(
+        api, json={"query": "新手卖家如何选品"}, headers=headers
     )
 
     assert resp.status_code == 200, resp.text
@@ -945,8 +964,8 @@ def test_same_params_hit_cache_and_create_new_cached_run(
     llm = _fake_llm(_intent_json("qna"), "缓存回答")
     api = make_api(llm=llm)
 
-    first = api.client.post(
-        RUNS_URL, json={"query": "宠物饮水机"}, headers=api.auth_headers("planner")
+    first = _post_run_settled(
+        api, json={"query": "宠物饮水机"}, headers=api.auth_headers("planner")
     )
     assert first.status_code == 200, first.text
     first_data = first.json()["data"]
@@ -955,8 +974,8 @@ def test_same_params_hit_cache_and_create_new_cached_run(
     llm_calls_after_first = len(llm.calls)
     assert llm_calls_after_first == 2
 
-    second = api.client.post(
-        RUNS_URL,
+    second = _post_run_settled(
+        api,
         json={"query": "  宠物饮水机  ", "marketplace": "US"},
         headers=api.auth_headers("buyer"),
     )
@@ -1009,8 +1028,8 @@ def test_buyer_cannot_force_refresh_but_planner_can(
     )
     api = make_api(llm=llm)
 
-    first = api.client.post(
-        RUNS_URL, json={"query": "宠物饮水机"}, headers=api.auth_headers("planner")
+    first = _post_run_settled(
+        api, json={"query": "宠物饮水机"}, headers=api.auth_headers("planner")
     )
     assert first.status_code == 200, first.text
     calls_after_first = len(llm.calls)
@@ -1026,8 +1045,8 @@ def test_buyer_cannot_force_refresh_but_planner_can(
     assert len(llm.calls) == calls_after_first
     assert _run_count(api) == runs_after_first
 
-    refreshed = api.client.post(
-        RUNS_URL,
+    refreshed = _post_run_settled(
+        api,
         json={"query": "宠物饮水机", "forceRefresh": True},
         headers=api.auth_headers("planner"),
     )
@@ -1041,8 +1060,8 @@ def test_buyer_cannot_force_refresh_but_planner_can(
     assert _run_count(api) == runs_after_first + 1
 
     # 覆盖后的缓存被下一次普通请求命中
-    third = api.client.post(
-        RUNS_URL, json={"query": "宠物饮水机"}, headers=api.auth_headers("buyer")
+    third = _post_run_settled(
+        api, json={"query": "宠物饮水机"}, headers=api.auth_headers("buyer")
     )
     assert third.status_code == 200, third.text
     third_data = third.json()["data"]
@@ -1112,8 +1131,8 @@ def test_create_run_supports_data_source_and_step_selection(make_api) -> None:
         research_data_source="scraper",
     )
     headers = api.login_headers("planner")
-    resp = api.client.post(
-        RUNS_URL,
+    resp = _post_run_settled(
+        api,
         headers=headers,
         json={"query": "宠物饮水机", "dataSource": "scraper", "steps": ["market_overview"]},
     )
@@ -1186,8 +1205,8 @@ def test_create_run_okdata_overseas_and_source_attribution(make_api) -> None:
         okdata_api_key="",
         research_data_source="scraper",
     )
-    resp = api.client.post(
-        RUNS_URL,
+    resp = _post_run_settled(
+        api,
         headers=api.login_headers("planner"),
         json={
             "query": "宠物饮水机",
@@ -1207,3 +1226,429 @@ def test_create_run_okdata_overseas_and_source_attribution(make_api) -> None:
     assert block["sourceName"] == "Walmart via okdata（walmart.products.search）"
     assert block["items"][0]["title"] == "Camp Coffee Kettle"
     assert steps["trend"]["status"] == "skipped"
+
+
+# ---------------------------------------------------------------------------
+# 第 187 轮：additionalParams 显式工具参数
+# ---------------------------------------------------------------------------
+
+
+def test_additional_params_override_llm_params_in_detail(
+    make_api: Callable[..., ApiHarness],
+) -> None:
+    """显式 additionalParams 覆盖 LLM 推断值，未覆盖的 LLM 参数保留并落库。"""
+    llm = _fake_llm(
+        _intent_json("qna", params={"selling_price": 10, "cost_price": 5}),
+        "回答",
+    )
+    api = make_api(llm=llm)
+    resp = _post_run_settled(
+        api,
+        json={
+            "query": "宠物饮水机利润",
+            "additionalParams": {
+                "selling_price": 29.99,
+                "size_tier": "large_standard",
+            },
+        },
+        headers=api.auth_headers("planner"),
+    )
+
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["intentResult"]["additionalParams"] == {
+        "sellingPrice": 29.99,
+        "costPrice": 5,
+        "sizeTier": "large_standard",
+    }
+    row = _run_row(api, data["runId"])
+    assert row is not None
+    assert json.loads(row.params_json)["intentResult"]["additionalParams"] == {
+        "selling_price": 29.99,
+        "cost_price": 5,
+        "size_tier": "large_standard",
+    }
+
+
+def test_additional_params_drive_profit_step_and_cache_isolation(
+    make_api: Callable[..., ApiHarness],
+) -> None:
+    """显式参数作用于利润步骤；同 query 不同参数不互命中缓存，同参数可命中。"""
+    llm = _fake_llm(
+        _intent_json("profit"),
+        _intent_json("profit"),
+    )
+    api = make_api(llm=llm)
+    headers = api.auth_headers("planner")
+    payload = {
+        "query": "宠物饮水机利润",
+        "additionalParams": {
+            "selling_price": 49.99,
+            "cost_price": 12,
+            "target_margin": 0.3,
+            "currency": "usd",
+        },
+    }
+
+    base = _post_run_settled(api, json={"query": "宠物饮水机利润"}, headers=headers)
+    assert base.status_code == 200, base.text
+    base_data = base.json()["data"]
+    assert base_data["cached"] is False
+    assert base_data["steps"][0]["data"]["sellingPrice"] == 29.99
+    assert len(llm.calls) == 1
+
+    explicit = _post_run_settled(api, json=payload, headers=headers)
+    assert explicit.status_code == 200, explicit.text
+    explicit_data = explicit.json()["data"]
+    assert explicit_data["cached"] is False
+    assert explicit_data["steps"][0]["data"]["sellingPrice"] == 49.99
+    assert explicit_data["steps"][0]["data"]["costPrice"] == 12.0
+    assert explicit_data["steps"][0]["data"]["targetMarginRate"] == 0.3
+    assert explicit_data["steps"][0]["data"]["currency"] == "USD"
+    assert explicit_data["intentResult"]["additionalParams"] == {
+        "sellingPrice": 49.99,
+        "costPrice": 12,
+        "targetMargin": 0.3,
+        "currency": "USD",
+    }
+    assert len(llm.calls) == 2
+
+    cached = _post_run_settled(
+        api,
+        json={
+            "query": "宠物饮水机利润",
+            "additionalParams": {
+                "selling_price": "49.99",
+                "cost_price": 12.0,
+                "target_margin": 0.30,
+                "currency": "USD",
+            },
+        },
+        headers=headers,
+    )
+    assert cached.status_code == 200, cached.text
+    cached_data = cached.json()["data"]
+    assert cached_data["cached"] is True
+    assert cached_data["llmCalls"] == 0
+    assert cached_data["steps"][0]["data"]["sellingPrice"] == 49.99
+    assert len(llm.calls) == 2
+
+
+@pytest.mark.parametrize(
+    "additional_params",
+    [
+        {"unknown_key": 1},
+        {"selling_price": -1},
+        {"selling_price": "abc"},
+        {"selling_price": True},
+        {"selling_price": None},
+        {"cost_price": "Infinity"},
+        {"target_margin": 1.2},
+        {"duty_rate": -0.1},
+        {"commission_rate": 1.5},
+        {"product_count": 0},
+        {"product_count": 1.5},
+        {"product_count": "abc"},
+        {"product_count": True},
+        {"keyword_count": -1},
+        {"max_reviews": 0},
+        {"asins": []},
+        {"asins": [""]},
+        {"asins": ["A1"] * 11},
+        {"asins": "B001"},
+        {"category_name": "x" * 101},
+        {"depth": 0},
+        {"platform": "amazon"},
+        {"min_price": -0.01},
+        {"max_price": "bad"},
+        {"min_order_quantity": 0},
+        {"supplier_count": 1.5},
+        {"size_tier": "huge"},
+        {"timeframe": ""},
+        {"timeframe": "x" * 17},
+        {"currency": ""},
+        {"currency": "USDDDDDDD"},
+    ],
+)
+def test_create_run_rejects_invalid_additional_params(
+    make_api: Callable[..., ApiHarness], additional_params: object
+) -> None:
+    """未知键或非法附加参数返回 400/40000，不调用 LLM、不落库。"""
+    llm = FakeLLMAdapter()
+    api = make_api(llm=llm)
+
+    resp = api.client.post(
+        RUNS_URL,
+        json={"query": "宠物饮水机", "additionalParams": additional_params},
+        headers=api.auth_headers("planner"),
+    )
+
+    assert resp.status_code == 400, resp.text
+    payload = resp.json()
+    assert payload["code"] == 40000
+    assert payload["message"] == "请求参数校验失败"
+    assert payload["data"]["errors"]
+    assert llm.calls == []
+    assert _run_count(api) == 0
+
+
+def test_create_run_rejects_non_object_additional_params(
+    make_api: Callable[..., ApiHarness],
+) -> None:
+    """additionalParams 非对象（如数组/字符串）返回 400/40000。"""
+    llm = FakeLLMAdapter()
+    api = make_api(llm=llm)
+    for bad in ([], "x", 1):
+        resp = api.client.post(
+            RUNS_URL,
+            json={"query": "宠物饮水机", "additionalParams": bad},
+            headers=api.auth_headers("planner"),
+        )
+        assert resp.status_code == 400, (bad, resp.text)
+        assert resp.json()["code"] == 40000
+    assert llm.calls == []
+    assert _run_count(api) == 0
+
+
+def test_additional_params_empty_object_and_null_are_backward_compatible(
+    make_api: Callable[..., ApiHarness],
+) -> None:
+    """additionalParams 为空对象等价于不传，命中同一缓存且不体现在详情参数。"""
+    llm = _fake_llm(_intent_json("qna"), "回答")
+    api = make_api(llm=llm)
+    headers = api.auth_headers("planner")
+
+    first = api.client.post(
+        RUNS_URL,
+        json={"query": "宠物饮水机", "additionalParams": {}},
+        headers=headers,
+    )
+    assert first.status_code == 200, first.text
+    assert first.json()["data"]["intentResult"]["additionalParams"] == {}
+
+    second = api.client.post(
+        RUNS_URL, json={"query": "宠物饮水机"}, headers=headers
+    )
+    assert second.status_code == 200, second.text
+    assert second.json()["data"]["cached"] is True
+    assert len(llm.calls) == 2
+
+
+class _BlockingTrend:
+    """阻塞在 trend 步骤的假趋势适配器，用于观察运行中步骤增量。"""
+
+    def __init__(self, inner: FakeTrendAdapter) -> None:
+        self._inner = inner
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.calls: list[tuple[str, object, str]] = []
+
+    def fetch_trend(self, keyword, marketplace=Marketplace.US, timeframe="12m"):
+        self.calls.append((keyword, marketplace, timeframe))
+        self.started.set()
+        if not self.release.wait(timeout=5):
+            raise RuntimeError("test release timeout")
+        return self._inner.fetch_trend(keyword, marketplace, timeframe)
+
+
+def test_post_run_returns_running_then_detail_completes(
+    make_api: Callable[..., ApiHarness],
+) -> None:
+    """缓存未命中时 POST 立即返回 running 记录，后台完成后 GET 详情为 completed 且步骤齐全。"""
+    llm = _fake_llm(_intent_json("full_pipeline"), VALID_REPORT)
+    api = make_api(
+        llm=llm,
+        amazon=FakeAmazonProductAdapter(search_result=_search_result(), detail=_detail()),
+        trend=FakeTrendAdapter(trend_series=_trend_series()),
+    )
+    headers = api.auth_headers("planner")
+
+    resp = api.client.post(
+        RUNS_URL, json={"query": "美国站宠物饮水机调研"}, headers=headers
+    )
+
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["status"] == "running"
+    assert data["steps"] == []
+    assert data["cached"] is False
+    assert data["llmCalls"] == 0
+
+    detail = api.client.get(f"{RUNS_URL}/{data['runId']}", headers=headers)
+    assert detail.status_code == 200, detail.text
+    final = detail.json()["data"]
+    assert final["status"] == "completed"
+    assert final["path"] == "pipeline"
+    assert [step["step"] for step in final["steps"]] == [
+        "market_overview",
+        "trend",
+        "category",
+        "competitor",
+        "review",
+        "keyword",
+        "profit",
+        "supplier",
+        "score",
+    ]
+    assert final["llmCalls"] == 2
+    assert len(llm.calls) == 2
+
+
+def test_post_run_cache_hit_returns_completed_synchronously(
+    make_api: Callable[..., ApiHarness],
+) -> None:
+    """缓存命中时 POST 直接同步返回 completed + cached=true，不再进入后台任务。"""
+    llm = _fake_llm(_intent_json("qna"), "缓存回答")
+    api = make_api(llm=llm)
+    headers = api.auth_headers("planner")
+
+    first = api.client.post(
+        RUNS_URL, json={"query": "宠物饮水机"}, headers=headers
+    )
+    assert first.status_code == 200, first.text
+    assert first.json()["data"]["status"] == "running"
+    run_id = first.json()["data"]["runId"]
+    assert (
+        api.client.get(f"{RUNS_URL}/{run_id}", headers=headers).json()["data"]["status"]
+        == "completed"
+    )
+    calls_after_first = len(llm.calls)
+    assert calls_after_first == 2
+
+    second = api.client.post(
+        RUNS_URL, json={"query": "宠物饮水机"}, headers=headers
+    )
+
+    assert second.status_code == 200, second.text
+    second_data = second.json()["data"]
+    assert second_data["status"] == "completed"
+    assert second_data["cached"] is True
+    assert second_data["llmCalls"] == 0
+    assert second_data["answer"] == "缓存回答"
+    assert len(llm.calls) == calls_after_first
+
+
+def test_background_run_exposes_incremental_steps_while_running(
+    make_api: Callable[..., ApiHarness],
+) -> None:
+    """后台执行期间 GET 详情可见已完成的步骤增量与 running 状态，终态后步骤齐全。"""
+    blocking_trend = _BlockingTrend(FakeTrendAdapter(trend_series=_trend_series()))
+    llm = _fake_llm(_intent_json("full_pipeline"), VALID_REPORT)
+    api = make_api(
+        llm=llm,
+        amazon=FakeAmazonProductAdapter(search_result=_search_result(), detail=_detail()),
+        trend=blocking_trend,
+    )
+    headers = api.auth_headers("planner")
+    post_result: dict[str, object] = {}
+
+    def _do_post() -> None:
+        client = TestClient(api.app)
+        try:
+            resp = client.post(
+                RUNS_URL, json={"query": "宠物饮水机后台进度"}, headers=headers
+            )
+            post_result["status"] = resp.status_code
+            post_result["data"] = resp.json()["data"]
+        finally:
+            client.close()
+
+    thread = threading.Thread(target=_do_post, daemon=True)
+    thread.start()
+    run_id = None
+    try:
+        assert blocking_trend.started.wait(timeout=5), "后台未执行到 trend 步骤"
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            listed = api.client.get(RUNS_URL, headers=headers).json()["data"]["items"]
+            running = [item for item in listed if item["status"] == "running"]
+            if running:
+                run_id = running[0]["runId"]
+                break
+            time.sleep(0.05)
+        assert run_id is not None, "未找到 running 运行记录"
+
+        partial = None
+        while time.time() < deadline:
+            detail = api.client.get(f"{RUNS_URL}/{run_id}", headers=headers).json()["data"]
+            if detail["status"] == "running" and detail["steps"]:
+                partial = detail
+                break
+            time.sleep(0.05)
+        assert partial is not None, "运行期间未读到步骤增量"
+        assert partial["status"] == "running"
+        assert [step["step"] for step in partial["steps"]] == ["market_overview"]
+        assert partial["steps"][0]["status"] == "completed"
+    finally:
+        blocking_trend.release.set()
+        thread.join(timeout=10)
+    assert not thread.is_alive(), "后台线程未在释放后结束"
+
+    assert post_result["status"] == 200
+    post_data = post_result["data"]
+    assert post_data["status"] == "running"
+    assert post_data["steps"] == []
+
+    final_resp = api.client.get(
+        f"{RUNS_URL}/{post_data['runId']}", headers=headers
+    )
+    assert final_resp.status_code == 200, final_resp.text
+    final = final_resp.json()["data"]
+    assert final["status"] == "completed"
+    assert len(final["steps"]) == 9
+    assert final["steps"][0]["step"] == "market_overview"
+    assert final["steps"][-1]["step"] == "score"
+
+
+def test_lifespan_cleans_interrupted_running_research_runs(
+    make_api: Callable[..., ApiHarness],
+) -> None:
+    """应用启动清理把遗留 running 研究运行标记 failed 并写入服务重启中断说明。"""
+    api = make_api()
+    headers = api.auth_headers("planner")
+    with api.session_factory() as session:
+        service = api.product_research.service(session)
+        running, plan = service.start_run("服务重启前遗留调研", created_by="planner")
+        assert plan is not None
+    run_id = running.run_id
+
+    with TestClient(api.app):
+        pass
+
+    detail = api.client.get(f"{RUNS_URL}/{run_id}", headers=headers)
+    assert detail.status_code == 200, detail.text
+    data = detail.json()["data"]
+    assert data["status"] == "failed"
+    assert data["message"] == "服务重启，调研被中断"
+
+
+def test_background_service_build_failure_marks_run_failed(
+    make_api: Callable[..., ApiHarness], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """后台任务构建服务异常时也把 running 记录标记 failed 并写明原因。"""
+    api = make_api()
+    headers = api.auth_headers("planner")
+    original_service = api.product_research.service
+    calls = {"count": 0}
+
+    def flaky_service(session):
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise RuntimeError("后台容器服务构建失败")
+        return original_service(session)
+
+    monkeypatch.setattr(api.product_research, "service", flaky_service)
+
+    resp = api.client.post(
+        RUNS_URL, json={"query": "后台构建失败测试"}, headers=headers
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["status"] == "running"
+
+    detail = api.client.get(f"{RUNS_URL}/{data['runId']}", headers=headers)
+    assert detail.status_code == 200, detail.text
+    failed = detail.json()["data"]
+    assert failed["status"] == "failed"
+    assert "后台容器服务构建失败" in failed["message"]
+    assert calls["count"] >= 2

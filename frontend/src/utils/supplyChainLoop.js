@@ -12,7 +12,7 @@ import {
   canResumeRun,
   labelOf
 } from './supplyChain.js'
-import { buildCandidateRows } from './decision.js'
+import { applyCandidateDecisionState, buildCandidateRows } from './decision.js'
 
 /** 闭环步骤状态中文名。 */
 export const LOOP_STEP_STATUS_LABELS = Object.freeze({
@@ -67,19 +67,31 @@ function buildStep(key, title, status, detail) {
 }
 
 /**
- * 整理运行供应链表单选项：来自最近成功扫描的有决策结果 SKU，观察日取扫描批次。
+ * 整理运行供应链表单选项：仅包含最近成功扫描中「建议补货」且尚未生成补货决策/采购订单的 SKU，
+ * 观察日取扫描批次。
  *
  * @param {{ scan?: Record<string, unknown>|null, items?: Array<object> }|null|undefined} data 待补货推荐接口响应。
+ * @param {{ items?: Array<object> }|null|undefined} [runsData] 运行记录列表（用于排除已生成采购订单的 SKU）。
  * @returns {{ scanId: string, asOf: string, asOfLabel: string, options: Array<{ value: string, label: string, status: string, statusLabel: string }>, available: boolean }} 表单选项。
  */
-export function buildLoopFormOptions(data) {
+export function buildLoopFormOptions(data, runsData = null) {
   const source = data && typeof data === 'object' ? data : {}
   const scan = source.scan && typeof source.scan === 'object' ? source.scan : null
   const scanId = scan ? cleanText(scan.scanId) : ''
   const rawAsOf = scan ? cleanText(scan.asOf) : ''
   const asOf = /^\d{4}-\d{2}-\d{2}$/.test(rawAsOf) ? rawAsOf : ''
-  const options = buildCandidateRows(source)
-    .filter((row) => row.sku !== EMPTY_TEXT && row.status !== 'failed')
+  const markedRows = applyCandidateDecisionState(
+    buildCandidateRows(source),
+    runsData,
+    { asOf }
+  )
+  const options = markedRows
+    .filter(
+      (row) =>
+        row.sku !== EMPTY_TEXT &&
+        row.status === 'suggested' &&
+        !row.decisionGenerated
+    )
     .map((row) => ({
       value: row.sku,
       label: row.sku,
@@ -234,8 +246,42 @@ export function buildLoopTimeline(detail) {
   }
 }
 
+/** 闭环运行终态（无需继续执行）。 */
+export const LOOP_TERMINAL_STATUSES = Object.freeze(['completed', 'stopped', 'failed'])
+
+/**
+ * 判断运行是否已到终态（终态无需继续执行）。
+ *
+ * @param {{ status?: string }|string|null|undefined} run 运行记录或状态字符串。
+ * @returns {boolean} 终态返回 true。
+ */
+export function isLoopRunTerminal(run) {
+  const status = typeof run === 'string' ? run.trim() : cleanText(run?.status)
+  return LOOP_TERMINAL_STATUSES.includes(status)
+}
+
+/**
+ * 从运行详情最新检查点载荷中取待审批审批单 ID；缺失返回空串。
+ *
+ * @param {Record<string, unknown>|null|undefined} detail 运行详情。
+ * @returns {string} 审批单 ID 或空串。
+ */
+export function resolvePendingApprovalId(detail) {
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return ''
+  const checkpoint =
+    detail.checkpoint && typeof detail.checkpoint === 'object' ? detail.checkpoint : null
+  const payload =
+    checkpoint && checkpoint.payload && typeof checkpoint.payload === 'object'
+      ? checkpoint.payload
+      : {}
+  return cleanText(payload.approval_id) || cleanText(payload.approvalId)
+}
+
 /**
  * 根据运行详情与角色生成闭环下一步操作。
+ *
+ * 待审批运行：planner 且存在审批单时提供「审批通过并续跑（写 ERP/到货）」一步执行；
+ * 其他可续跑状态提供「续跑运行」；buyer/viewer 提供去审批中心；完成且需要采购时提供查看订单。
  *
  * @param {Record<string, unknown>|null|undefined} detail 运行详情。
  * @param {string} role 当前角色。
@@ -245,7 +291,15 @@ export function buildLoopNextActions(detail, role) {
   if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return []
   const actions = []
   const status = cleanText(detail.status)
-  if (canResumeRun(role, detail)) {
+  const approvalId = resolvePendingApprovalId(detail)
+  const canApprove = hasPermission(role, PERMISSIONS.APPROVE)
+  if (status === 'pending_approval' && canApprove && approvalId) {
+    actions.push({
+      key: 'approve_and_resume',
+      label: '审批通过并续跑（写 ERP/到货）',
+      type: 'primary'
+    })
+  } else if (canResumeRun(role, detail)) {
     actions.push({
       key: 'resume',
       label: '续跑运行（写 ERP/到货）',
@@ -255,7 +309,8 @@ export function buildLoopNextActions(detail, role) {
   if (
     status === 'pending_approval' &&
     BUSINESS_ROLES.includes(role) &&
-    hasPermission(role, PERMISSIONS.READ)
+    hasPermission(role, PERMISSIONS.READ) &&
+    !(canApprove && approvalId)
   ) {
     actions.push({ key: 'approvals', label: '去审批中心', type: 'warning' })
   }

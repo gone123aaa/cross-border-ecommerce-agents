@@ -390,6 +390,23 @@ def build_product_research_container(
     )
 
 
+def cleanup_interrupted_research_runs(
+    session_factory: sessionmaker[Session],
+) -> int:
+    """应用启动时把遗留 running 选品调研运行标记 failed，返回清理数量。
+
+    Args:
+        session_factory: 控制面数据库会话工厂。
+
+    Returns:
+        被标记为失败的遗留运行中记录数量。
+    """
+    with session_factory() as session:
+        return SqlResearchRunRepository(session).mark_running_runs_failed(
+            "服务重启，调研被中断"
+        )
+
+
 def get_product_research(request: Request) -> ProductResearchContainer:
     """取当前应用的选品调研容器；未预先注入时按应用配置懒加载。
 

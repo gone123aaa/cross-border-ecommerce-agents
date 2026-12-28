@@ -151,3 +151,44 @@ def test_reason_when_winner_is_cheapest_does_not_claim_pricey_tradeoff():
     reason = build_recommendation_reason(scores)
     assert "SUP-A" in reason
     assert "价高但交期短" not in reason
+    assert "短于" not in reason
+
+
+def test_reason_reports_strictly_shorter_lead_against_other_minimum():
+    """胜者价高且交期严格短于其他供应商最低交期时，输出「短于」文案且比较基准正确。"""
+    recommendation = select_supplier([SUP_A, SUP_C, SUP_B])
+    reason = recommendation.reason
+    assert recommendation.recommended.supplier_id == "SUP-B"
+    assert "5 天短于 20 天" in reason
+    assert "5 天短于 5 天" not in reason
+    assert "价高但交期短" in reason
+
+
+def test_reason_when_winner_ties_shortest_lead_and_prices_higher_has_no_contradiction():
+    """胜者价高但交期并列最短时，不使用「N 天短于 N 天」自相矛盾文案。"""
+    cheap = SupplierQuote(
+        supplier_id="SUP-A",
+        compliance="ok",
+        unit_price=Decimal("30"),
+        lead_time_days=10,
+        quality_note=None,
+        moq=100,
+    )
+    pricey_tie = SupplierQuote(
+        supplier_id="SUP-B",
+        compliance="ok",
+        unit_price=Decimal("35"),
+        lead_time_days=10,
+        quality_note=None,
+        moq=10,
+    )
+    recommendation = select_supplier([cheap, pricey_tie])
+    reason = recommendation.reason
+
+    assert recommendation.recommended.supplier_id == "SUP-B"
+    assert "SUP-B" in reason
+    assert "报价 35 高于最低价 30" in reason
+    assert "最短持平" in reason
+    assert "降缺货风险" in reason
+    assert "10 天短于 10 天" not in reason
+    assert "10 天短于" not in reason

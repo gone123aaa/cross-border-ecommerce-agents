@@ -46,8 +46,8 @@
           <div class="comparison-grid">
             <div v-for="(val, key) in record.result.refreshComparison.previous" :key="key" class="comparison-cell">
               <div class="comparison-label">{{ key }}</div>
-              <div class="comparison-old">{{ val ?? '—' }}</div>
-              <div class="comparison-new">{{ record.result.refreshComparison.current[key] ?? '—' }}</div>
+              <div class="comparison-old">{{ formatDecimal(val) }}</div>
+              <div class="comparison-new">{{ formatDecimal(record.result.refreshComparison.current[key]) }}</div>
             </div>
           </div>
           <template v-if="refreshChangeRows.length">
@@ -138,6 +138,7 @@ import {
   canRunAnalysis
 } from '@/utils/profitRecon'
 import { useUserStore } from '@/stores/user'
+import { formatDecimal } from '@/utils/format'
 import ProfitBridgeResult from './ProfitBridgeResult.vue'
 import ReconciliationResult from './ReconciliationResult.vue'
 import SensitivityResult from './SensitivityResult.vue'

@@ -36,14 +36,16 @@ export const STOP_REASON_TAG_TYPES = Object.freeze({
 export const APPROVAL_ROUTE_LABELS = Object.freeze({
   auto: '自动执行',
   approval: '人工审批',
-  multi_approval: '多级审批'
+  multi_approval: '多级审批',
+  deny: '拒绝执行'
 })
 
 /** 审批路由标签色。 */
 export const APPROVAL_ROUTE_TAG_TYPES = Object.freeze({
   auto: 'success',
   approval: 'warning',
-  multi_approval: 'danger'
+  multi_approval: 'danger',
+  deny: 'danger'
 })
 
 /** 风险等级中文名。 */
@@ -395,8 +397,8 @@ export function buildDemoDecisionQuery(params = {}) {
   return query
 }
 
-/** 待补货 SKU 推荐分页默认与最大每页条数（与后端 pageSize 默认 50、最大 200 一致）。 */
-export const CANDIDATE_PAGE_SIZE = 50
+/** 待补货 SKU 推荐分页默认与最大每页条数（前端默认 10/页，最大 200，避免单页过长）。 */
+export const CANDIDATE_PAGE_SIZE = 10
 export const CANDIDATE_PAGE_SIZE_MAX = 200
 
 /** 待补货推荐允许的状态过滤值（只返回有决策结果的明细）。 */
@@ -408,7 +410,7 @@ const CANDIDATE_STATUSES = Object.freeze([
 ])
 
 /**
- * 构建待补货 SKU 推荐查询参数：分页 page≥1、pageSize 1~200（默认 1/50），仅保留合法状态过滤。
+ * 构建待补货 SKU 推荐查询参数：分页 page≥1、pageSize 1~200（默认 10），仅保留合法状态过滤。
  *
  * @param {{ status?: unknown, page?: unknown, pageSize?: unknown }} [params] 查询参数。
  * @returns {{ page: number, pageSize: number, status?: string }} 查询参数对象。
@@ -595,14 +597,17 @@ export function canPerformAction(role, action) {
 }
 
 /**
- * 判断是否可把补货草稿转为采购单：需 run 权限且草稿状态为 draft。
+ * 判断是否可把补货草稿转为采购单：需 run 权限、草稿状态为 draft，
+ * 且关联决策未被策略拒绝（approvalRoute !== 'deny'）。
  *
  * @param {string} role 角色。
- * @param {{ status?: string }|null|undefined} draft 草稿。
+ * @param {{ status?: string, decision?: { approvalRoute?: string }|null }|null|undefined} draft 草稿。
  * @returns {boolean} 可操作返回 true。
  */
 export function canCreatePurchaseOrder(role, draft) {
-  return Boolean(draft) && draft.status === 'draft' && canRunDecision(role)
+  if (!draft || draft.status !== 'draft' || !canRunDecision(role)) return false
+  const route = draft.decision && typeof draft.decision === 'object' ? draft.decision.approvalRoute : ''
+  return route !== 'deny'
 }
 
 /**

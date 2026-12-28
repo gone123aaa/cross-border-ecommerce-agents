@@ -12,13 +12,14 @@
 /**
  * 选品调研图表容器：接收纯函数生成的 ECharts option，
  * 负责实例初始化、option 更新、窗口尺寸变化重绘与卸载销毁。
- * 只注册折线/条形/雷达图与所需组件，避免打包整包 ECharts。
+ * 只注册折线/条形/饼图/雷达图与所需组件，避免打包整包 ECharts。
  */
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as echarts from 'echarts/core'
-import { BarChart, LineChart, RadarChart } from 'echarts/charts'
+import { BarChart, LineChart, PieChart, RadarChart } from 'echarts/charts'
 import {
   GridComponent,
+  LegendComponent,
   MarkLineComponent,
   RadarComponent,
   TooltipComponent
@@ -28,9 +29,11 @@ import { CanvasRenderer } from 'echarts/renderers'
 echarts.use([
   LineChart,
   BarChart,
+  PieChart,
   RadarChart,
   GridComponent,
   TooltipComponent,
+  LegendComponent,
   RadarComponent,
   MarkLineComponent,
   CanvasRenderer

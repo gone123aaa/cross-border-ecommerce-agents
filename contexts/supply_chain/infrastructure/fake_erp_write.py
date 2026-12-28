@@ -53,6 +53,7 @@ class FakeErpWriteAdapter:
         po_prefix: str = "PO-2026-",
         today: Callable[[], date] | None = None,
         supplier_resolver: Callable[[str], Iterable[str]] | None = None,
+        existing_po_nos: Iterable[str] = (),
     ) -> None:
         """初始化本地 Fake 写适配器。
 
@@ -62,12 +63,20 @@ class FakeErpWriteAdapter:
             today: 下单日期函数（测试可注入固定日期）。
             supplier_resolver: 可选的按 SKU 查询供应商 ID 的解析器；用于对齐真实 ERP
                 只读主数据，解析失败时拒绝写入而不是伪造成功。
+            existing_po_nos: 本地库已存在的采购单号；用于重启后延续序号避免重复单号。
         """
         self._supplier_ids = frozenset(str(item) for item in supplier_ids)
         self._po_prefix = po_prefix
         self._today = today or date.today
         self._supplier_resolver = supplier_resolver
-        self._sequence = 0
+        self._used_po_nos = {str(item).strip() for item in existing_po_nos if str(item).strip()}
+        max_sequence = 0
+        for po_no in self._used_po_nos:
+            if po_no.startswith(self._po_prefix):
+                suffix = po_no[len(self._po_prefix):]
+                if suffix.isdigit():
+                    max_sequence = max(max_sequence, int(suffix))
+        self._sequence = max_sequence
         self._orders: dict[str, _StoredOrder] = {}
         self._idempotency: dict[str, tuple[tuple[object, ...], ERPReceipt]] = {}
         self._submitted: set[str] = set()
@@ -107,6 +116,10 @@ class FakeErpWriteAdapter:
 
         self._sequence += 1
         po_no = f"{self._po_prefix}{self._sequence:04d}"
+        while po_no in self._used_po_nos:
+            self._sequence += 1
+            po_no = f"{self._po_prefix}{self._sequence:04d}"
+        self._used_po_nos.add(po_no)
         receipt = ERPReceipt(po_no=po_no, status="confirmed", message="created")
         self._orders[po_no] = _StoredOrder(
             po_no=po_no,

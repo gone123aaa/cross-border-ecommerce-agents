@@ -64,7 +64,7 @@ test('buildSkuTotalItems 输出多 SKU 合计指标', () => {
       ['SKU 数量', '2'],
       ['合计净销售', '120.56'],
       ['合计贡献利润', '87.48'],
-      ['合计贡献率', '0.7256']
+      ['合计贡献率', '0.73']
     ]
   )
   const empty = buildSkuTotalItems({})
@@ -156,8 +156,10 @@ test('buildSensitivityRows 格式化方向、基准差与责任动作', () => {
     { factor: 'cost', factorLabel: '商品成本', direction: 'unchanged' }
   ])
   assert.equal(rows[0].directionLabel, '增加')
-  assert.equal(rows[0].adjustedProfit, '250')
-  assert.equal(rows[0].profitChange, '-50')
+  assert.equal(rows[0].delta, '50.00')
+  assert.equal(rows[0].adjustedProfit, '250.00')
+  assert.equal(rows[0].profitChange, '-50.00')
+  assert.equal(rows[0].adjustedRate, '0.23')
   assert.equal(rows[0].responsibleAction, '核查广告投放与预算')
   assert.equal(rows[1].factorLabel, 'refund')
   assert.equal(rows[1].directionLabel, '减少')
@@ -280,4 +282,52 @@ test('buildVersionChainRows 按版本号排序并标记当前版本', async () =
   assert.equal(rows[0].current, false)
   assert.equal(rows[1].current, true)
   assert.deepEqual(buildVersionChainRows(null, 'x'), [])
+})
+
+
+test('profitRecon 计算数值展示统一保留 2 位小数', async () => {
+  const {
+    buildBridgeMetrics,
+    buildDeductionRows,
+    buildReconRows,
+    buildSensitivityBaselineItems
+  } = await import('../src/utils/profitRecon.js')
+  const metrics = Object.fromEntries(
+    buildBridgeMetrics({
+      orderAmount: '273.64',
+      netSales: '273.640000000001',
+      contributionProfit: '175.1299546122839619',
+      contributionRate: '0.6400012959080631347714613094',
+      settlement: '10.005'
+    }).map((item) => [item.key, item.value])
+  )
+  assert.equal(metrics.orderAmount, '273.64')
+  assert.equal(metrics.netSales, '273.64')
+  assert.equal(metrics.contributionProfit, '175.13')
+  assert.equal(metrics.contributionRate, '0.64')
+  assert.equal(metrics.settlement, '10.01')
+
+  assert.equal(buildDeductionRows([{ amount: '3.085' }])[0].amount, '3.09')
+  assert.equal(buildDeductionRows([{ amount: null }])[0].amount, '—')
+  const recon = buildReconRows([
+    { expected: '30.005', actual: '20', difference: '10.005' }
+  ])[0]
+  assert.equal(recon.expected, '30.01')
+  assert.equal(recon.actual, '20.00')
+  assert.equal(recon.difference, '10.01')
+
+  assert.deepEqual(
+    buildSensitivityBaselineItems({
+      orderAmount: '273.64',
+      netSales: '273.64',
+      contributionProfit: '175.1299546122839619',
+      contributionRate: '0.6400012959080631347714613094'
+    }).map((item) => [item.label, item.value]),
+    [
+      ['基准订单额', '273.64'],
+      ['基准净销售', '273.64'],
+      ['基准贡献利润', '175.13'],
+      ['基准贡献率', '0.64']
+    ]
+  )
 })

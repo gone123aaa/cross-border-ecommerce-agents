@@ -125,7 +125,17 @@ class SupplyChainContainer:
                     if callable(lookup)
                     else None
                 )
-                self._erp = FakeErpWriteAdapter(supplier_resolver=resolver)
+                existing_po_nos: list[str] = []
+                if self._session_factory is not None:
+                    with self._session_factory() as session:
+                        existing_po_nos = [
+                            order.po_no
+                            for order in SqlPurchaseOrderRepository(session).list()
+                            if order.po_no
+                        ]
+                self._erp = FakeErpWriteAdapter(
+                    supplier_resolver=resolver, existing_po_nos=existing_po_nos
+                )
         return self._master, self._erp
 
     def service(self, session: Session) -> SupplyChainService:

@@ -223,3 +223,27 @@ export function todayDateString(now = new Date()) {
   const ref = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date()
   return `${ref.getFullYear()}-${pad2(ref.getMonth() + 1)}-${pad2(ref.getDate())}`
 }
+
+/**
+ * 计算数值格式化：有限数字统一保留 2 位小数（四舍五入），非数值文本原样展示。
+ * 用于利润/对账/敏感性等计算结果展示，避免长浮点小数直接暴露；空值回退占位符。
+ *
+ * @param {unknown} value 原始值（数字或数字字符串）。
+ * @param {string} [fallback] 空值时的占位文本（默认“—”）。
+ * @returns {string} 保留 2 位小数的展示文本。
+ */
+export function formatDecimal(value, fallback = EMPTY_TEXT) {
+  if (value === null || value === undefined) return fallback
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!trimmed) return fallback
+    const parsed = Number(trimmed)
+    if (!Number.isFinite(parsed)) return trimmed
+    return formatNumber(parsed, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return fallback
+    return formatNumber(value, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  }
+  return formatText(value, fallback)
+}

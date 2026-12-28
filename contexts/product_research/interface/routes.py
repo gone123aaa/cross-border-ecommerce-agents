@@ -9,12 +9,21 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query
 
-from contexts.product_research.application.service import ProductResearchService
+from contexts.product_research.application.service import (
+    ProductResearchService,
+    ResearchRunPlan,
+    mark_run_failed,
+)
 from contexts.product_research.domain.models import Permission, Role
 from contexts.product_research.domain.rules import ensure_permission
+from contexts.product_research.infrastructure.repositories import (
+    SqlResearchRunRepository,
+)
 from contexts.product_research.interface.dependencies import (
+    ProductResearchContainer,
+    get_product_research,
     get_service,
     require_permission,
     translate_domain_errors,
@@ -54,23 +63,51 @@ def _pagination(
     return page, page_size
 
 
+def _queue_research_run(
+    background_tasks: BackgroundTasks,
+    container: ProductResearchContainer,
+    run_id: str,
+    plan: ResearchRunPlan,
+) -> None:
+    """把调研运行加入 FastAPI 后台任务，用独立会话执行并逐步写库。"""
+
+    def _execute_background() -> None:
+        """后台任务：使用独立会话执行编排并更新终态与缓存。
+
+        服务/编排器构建异常也落 failed，避免 running 记录遗漏到重启清理。
+        """
+        with container.session_factory() as session:
+            try:
+                service = container.service(session)
+            except Exception as exc:
+                mark_run_failed(SqlResearchRunRepository(session), run_id, exc)
+                return
+            service.execute_run(run_id, plan)
+
+    background_tasks.add_task(_execute_background)
+
+
 @router.post("/runs")
 def create_run(
+    background_tasks: BackgroundTasks,
     body: ResearchRunCreateRequest,
     role: Role = _RUN,
     user: CurrentUser = Depends(get_current_user),
     service: ProductResearchService = Depends(get_service),
+    container: ProductResearchContainer = Depends(get_product_research),
 ) -> dict[str, Any]:
-    """同步执行一次选品调研并保存结果，返回运行详情。
+    """创建一次选品调研：缓存命中同步返回 completed，未命中返回 running 并后台执行。
 
     Args:
-        body: 发起参数（query、可选 marketplace/language 与 forceRefresh）。
+        background_tasks: FastAPI 后台任务集合。
+        body: 发起参数（query、可选 marketplace/language/forceRefresh 与 additionalParams）。
         role: 通过 run 权限校验的角色（planner/buyer）。
         user: 当前登录用户（记录发起人）。
         service: 请求级选品调研应用服务。
+        container: 选品调研容器（后台任务用独立会话执行编排）。
 
     Returns:
-        统一响应包装的运行详情（含意图结果、步骤快照、报告或回答与 cached 标记）。
+        统一响应包装的运行详情：缓存命中为 completed，否则为新建 running 记录（steps 为空）。
 
     Raises:
         ForbiddenError: 非 planner 请求 forceRefresh=true。
@@ -78,7 +115,7 @@ def create_run(
     with translate_domain_errors():
         if body.force_refresh:
             ensure_permission(role, Permission.MANAGE_CACHE)
-        record = service.create_run(
+        record, plan = service.start_run(
             query=body.query,
             marketplace=body.marketplace,
             language=body.language,
@@ -87,7 +124,10 @@ def create_run(
             data_source=body.data_source,
             steps=body.steps,
             overseas_sources=body.overseas_sources,
+            additional_params=body.additional_params,
         )
+    if plan is not None:
+        _queue_research_run(background_tasks, container, record.run_id, plan)
     return ok(serialize_run_detail(record))
 
 

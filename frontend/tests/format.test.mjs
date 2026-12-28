@@ -90,3 +90,18 @@ test('todayDateString 返回本地时区今日日期字符串', () => {
   assert.equal(todayDateString(new Date(2026, 11, 26, 15, 30)), '2026-12-26')
   assert.equal(todayDateString(new Date(2026, 0, 5, 0, 0)), '2026-01-05')
 })
+
+test('formatDecimal 计算数值统一保留 2 位小数并保留非数值文本', async () => {
+  const { formatDecimal } = await import('../src/utils/format.js')
+  assert.equal(formatDecimal('175.1299546122839619'), '175.13')
+  assert.equal(formatDecimal('0.6400012959080631347714613094'), '0.64')
+  assert.equal(formatDecimal('0.7256'), '0.73')
+  assert.equal(formatDecimal('250'), '250.00')
+  assert.equal(formatDecimal('-50'), '-50.00')
+  assert.equal(formatDecimal(1234.567), '1,234.57')
+  assert.equal(formatDecimal('待补'), '待补')
+  assert.equal(formatDecimal('—'), '—')
+  assert.equal(formatDecimal(null), '—')
+  assert.equal(formatDecimal(''), '—')
+  assert.equal(formatDecimal(Number.NaN), '—')
+})

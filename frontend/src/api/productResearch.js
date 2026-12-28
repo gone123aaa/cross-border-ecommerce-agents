@@ -18,11 +18,12 @@ function encodePath(value) {
 }
 
 /**
- * 发起一次选品调研（后端同步执行并保存结果）。
+ * 发起一次选品调研（第 188 轮异步语义：缓存命中同步返回 completed；
+ * 未命中返回 running 记录，由调用方轮询 GET /product-research/runs/{runId} 获取进度与终态）。
  *
  * @param {{ query: string, marketplace?: string, language?: string }} payload 请求体（camelCase）
  * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方内联展示错误）
- * @returns {Promise<Record<string, unknown>>} 运行详情（含 intentResult、steps、report/answer、llmCalls 等）
+ * @returns {Promise<Record<string, unknown>>} 运行详情（缓存命中为 completed；否则为 running，含 runId 与 intentResult 等）
  * @throws {Error} 请求失败时 reject
  */
 export function createResearchRun(payload, config = {}) {

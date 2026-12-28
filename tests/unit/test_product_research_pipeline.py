@@ -470,3 +470,56 @@ def test_pipeline_p1_steps_call_adapters_with_resolved_params() -> None:
     assert supplier.calls == [
         ("宠物饮水机", SupplierPlatform.ALIBABA_1688, None, None, None, 10)
     ]
+
+
+def test_pipeline_step_listener_emits_completed_and_skipped_steps_on_early_stop() -> None:
+    """趋势下行终止时：已完成步骤输出 completed，剩余步骤输出 skipped（source=none）。"""
+    events: list[tuple[PipelineStep, object]] = []
+    pipeline, _, _ = _pipeline(
+        trend=FakeTrendAdapter(trend_series=_trend_series("down"))
+    )
+
+    pipeline.run(_intent(), step_listener=lambda step, output: events.append((step, output)))
+
+    assert [step for step, _ in events] == list(PIPELINE_ORDER)
+    assert events[0][1].status is StepStatus.COMPLETED
+    assert events[1][1].status is StepStatus.COMPLETED
+    for _, output in events[2:]:
+        assert output.status is StepStatus.SKIPPED
+        assert output.source is DataSource.NONE
+        assert output.data == {}
+        assert output.llm_calls == 0
+
+
+def test_pipeline_step_listener_emits_selected_skip_and_failed_output() -> None:
+    """未选择维度跳过与步骤失败也回调 listener；输出与最终快照口径一致。"""
+    selected_events: list[tuple[PipelineStep, object]] = []
+    pipeline, _, _ = _pipeline(max_llm_calls=12)
+    pipeline.run(
+        _intent(),
+        selected_steps=frozenset({PipelineStep.MARKET_OVERVIEW, PipelineStep.PROFIT}),
+        step_listener=lambda step, output: selected_events.append((step, output)),
+    )
+
+    by_step = {step: output for step, output in selected_events}
+    assert PipelineStep.TREND in by_step
+    assert by_step[PipelineStep.TREND].status is StepStatus.SKIPPED
+    assert "未选择该分析维度" in by_step[PipelineStep.TREND].message
+    assert by_step[PipelineStep.MARKET_OVERVIEW].status is StepStatus.COMPLETED
+    assert by_step[PipelineStep.PROFIT].status is StepStatus.COMPLETED
+    assert len(selected_events) == len(PIPELINE_ORDER)
+
+    failed_events: list[tuple[PipelineStep, object]] = []
+    failing_pipeline, _, _ = _pipeline(
+        amazon=FakeAmazonProductAdapter(search_error=RuntimeError("search down"))
+    )
+    failing_pipeline.run(
+        _intent(), step_listener=lambda step, output: failed_events.append((step, output))
+    )
+
+    first_step, first_output = failed_events[0]
+    assert first_step is PipelineStep.MARKET_OVERVIEW
+    assert first_output.status is StepStatus.FAILED
+    assert first_output.source is DataSource.FALLBACK
+    assert "search down" in first_output.message
+    assert first_output.data["available"] is False

@@ -27,6 +27,7 @@ from contexts.product_research.domain.models import (
     ResearchCacheStats,
     ResearchRunRecord,
     ResearchRunSummaryRecord,
+    ResearchStepRecord,
     ReviewFetchResult,
     SupplierPlatform,
     SupplierSearchResult,
@@ -261,10 +262,22 @@ class ResearchCachePort(Protocol):
 
 
 class ResearchRunRepository(Protocol):
-    """选品调研运行仓储端口：保存运行与步骤快照，按 ID 读取并分页列出摘要。"""
+    """选品调研运行仓储端口：保存运行与步骤快照、增量追加步骤、更新终态并分页列出摘要。"""
 
     def save(self, record: ResearchRunRecord) -> ResearchRunRecord:
         """保存运行与步骤快照并返回读取后的记录。"""
+        ...
+
+    def append_step(self, run_id: str, step: ResearchStepRecord) -> None:
+        """增量追加/更新单步快照，不覆盖运行的终态字段。"""
+        ...
+
+    def update_run(self, record: ResearchRunRecord) -> ResearchRunRecord:
+        """更新运行终态字段与步骤快照并返回读取后的记录。"""
+        ...
+
+    def mark_running_runs_failed(self, message: str) -> int:
+        """把遗留 running 运行标记 failed 并记录原因，返回受影响数量。"""
         ...
 
     def get(self, run_id: str) -> ResearchRunRecord | None:

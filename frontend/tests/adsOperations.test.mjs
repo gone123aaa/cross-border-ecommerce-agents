@@ -116,6 +116,7 @@ test('formatRatioPercent / formatMetricNumber 处理正常值与空值', () => {
   assert.equal(formatRatioPercent('bad'), '—')
   assert.equal(formatMetricNumber(8), '8')
   assert.equal(formatMetricNumber(0.5), '0.5')
+  assert.equal(formatMetricNumber(4.166666), '4.17')
   assert.equal(formatMetricNumber(null), '—')
 })
 

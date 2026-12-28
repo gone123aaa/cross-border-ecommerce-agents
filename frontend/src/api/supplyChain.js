@@ -342,11 +342,12 @@ export function createPurchaseOrderFromDraft(draftId) {
  * 审批通过待审批审批单（仅 planner）。
  *
  * @param {string} approvalId 审批单 ID
+ * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方展示错误）
  * @returns {Promise<Record<string, unknown>>} 更新后的审批单
  * @throws {Error} 请求失败时 reject
  */
-export function approveApproval(approvalId) {
-  return request.post(`${BASE}/approvals/${encodePath(approvalId)}/approve`, null)
+export function approveApproval(approvalId, config = {}) {
+  return request.post(`${BASE}/approvals/${encodePath(approvalId)}/approve`, null, config)
 }
 
 /**

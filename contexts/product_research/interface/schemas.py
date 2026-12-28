@@ -6,8 +6,9 @@
 
 from __future__ import annotations
 
+import math
 from datetime import UTC, date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from enum import Enum
 from typing import Any, Literal
 
@@ -56,6 +57,8 @@ class ResearchRunCreateRequest(BaseModel):
     overseas_sources: list[Literal["walmart", "ebay", "tiktok_shop"]] | None = Field(
         default=None, alias="overseasSources"
     )
+    # 显式工具参数（可选）：白名单键 + 类型/范围校验，覆盖 LLM 推断的附加参数。
+    additional_params: dict[str, Any] | None = Field(default=None, alias="additionalParams")
 
     @field_validator("query", mode="before")
     @classmethod
@@ -73,6 +76,209 @@ class ResearchRunCreateRequest(BaseModel):
             stripped = value.strip()
             return stripped or None
         return value
+
+    @field_validator("additional_params", mode="before")
+    @classmethod
+    def _validate_additional_params(cls, value: object) -> object:
+        """校验并规范化显式工具参数，未知键或非法值抛 ValueError（转 400）。"""
+        return _normalize_additional_params(value)
+
+
+_ADDITIONAL_PARAM_KEYS = frozenset(
+    {
+        "timeframe",
+        "selling_price",
+        "cost_price",
+        "weight_lb",
+        "storage_fee",
+        "shipping_cost",
+        "duty_rate",
+        "commission_rate",
+        "target_margin",
+        "size_tier",
+        "currency",
+        "product_count",
+        "keyword_count",
+        "max_reviews",
+        "asins",
+        "category_name",
+        "depth",
+        "platform",
+        "min_price",
+        "max_price",
+        "min_order_quantity",
+        "supplier_count",
+    }
+)
+_ADDITIONAL_NONNEGATIVE_DECIMALS = frozenset(
+    {
+        "selling_price",
+        "cost_price",
+        "weight_lb",
+        "storage_fee",
+        "shipping_cost",
+        "min_price",
+        "max_price",
+    }
+)
+_ADDITIONAL_RATE_DECIMALS = frozenset({"duty_rate", "commission_rate", "target_margin"})
+_ADDITIONAL_POSITIVE_INTS = frozenset(
+    {
+        "product_count",
+        "keyword_count",
+        "max_reviews",
+        "depth",
+        "min_order_quantity",
+        "supplier_count",
+    }
+)
+_SIZE_TIERS = frozenset({"small_standard", "large_standard", "oversize"})
+_SUPPLIER_PLATFORMS = frozenset({"1688", "alibaba"})
+
+
+def _normalize_additional_params(value: object) -> dict[str, Any] | None:
+    """校验显式工具参数并返回规范化字典；None 原样返回。
+
+    Args:
+        value: 请求体 additionalParams 原始值。
+
+    Returns:
+        规范化后的参数字典（Decimal 保持精度、字符串去空白、枚举小写）。
+
+    Raises:
+        ValueError: 非对象、未知键、空值或类型/范围不合法。
+    """
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("additionalParams 必须是对象")
+    normalized: dict[str, Any] = {}
+    for raw_key, raw_value in value.items():
+        if not isinstance(raw_key, str) or raw_key not in _ADDITIONAL_PARAM_KEYS:
+            raise ValueError(f"不支持的附加参数: {raw_key}")
+        if raw_value is None:
+            raise ValueError(f"参数 {raw_key} 不能为空")
+        normalized[raw_key] = _normalize_additional_value(raw_key, raw_value)
+    return normalized
+
+
+def _normalize_additional_value(key: str, raw: object) -> Any:
+    """按白名单规则校验并规范化单个附加参数值。"""
+    if key == "timeframe":
+        return _parse_required_str(key, raw, max_length=16)
+    if key in _ADDITIONAL_NONNEGATIVE_DECIMALS:
+        number = _parse_decimal(key, raw)
+        if number < 0:
+            raise ValueError(f"参数 {key} 不能为负数")
+        return _decimal_to_float(key, number)
+    if key in _ADDITIONAL_RATE_DECIMALS:
+        number = _parse_decimal(key, raw)
+        if number < 0 or number > 1:
+            raise ValueError(f"参数 {key} 必须在 0 到 1 之间")
+        return _decimal_to_float(key, number)
+    if key in _ADDITIONAL_POSITIVE_INTS:
+        return _parse_positive_int(key, raw)
+    if key == "size_tier":
+        text = _parse_required_str(key, raw, max_length=32).lower()
+        if text not in _SIZE_TIERS:
+            raise ValueError(f"参数 size_tier 非法: {raw}")
+        return text
+    if key == "currency":
+        text = _parse_required_str(key, raw, max_length=8)
+        return text.upper()
+    if key == "asins":
+        return _parse_asins(raw)
+    if key == "category_name":
+        return _parse_optional_str(key, raw, max_length=100)
+    if key == "platform":
+        text = _parse_required_str(key, raw, max_length=16).lower()
+        if text not in _SUPPLIER_PLATFORMS:
+            raise ValueError(f"参数 platform 非法: {raw}")
+        return text
+    raise ValueError(f"不支持的附加参数: {key}")
+
+
+def _parse_required_str(key: str, raw: object, *, max_length: int) -> str:
+    """校验非空字符串参数并返回去空白后的值。"""
+    if not isinstance(raw, str):
+        raise ValueError(f"参数 {key} 必须是字符串")
+    cleaned = raw.strip()
+    if not cleaned:
+        raise ValueError(f"参数 {key} 不能为空")
+    if len(cleaned) > max_length:
+        raise ValueError(f"参数 {key} 长度不能超过 {max_length}")
+    return cleaned
+
+
+def _parse_optional_str(key: str, raw: object, *, max_length: int) -> str:
+    """校验允许空字符串的字符串参数。"""
+    if not isinstance(raw, str):
+        raise ValueError(f"参数 {key} 必须是字符串")
+    cleaned = raw.strip()
+    if len(cleaned) > max_length:
+        raise ValueError(f"参数 {key} 长度不能超过 {max_length}")
+    return cleaned
+
+
+def _parse_decimal(key: str, raw: object) -> Decimal:
+    """解析有限 Decimal；拒绝布尔值、非数值与非有限值。"""
+    if isinstance(raw, bool) or raw is None:
+        raise ValueError(f"参数 {key} 必须是数值")
+    if isinstance(raw, float) and not math.isfinite(raw):
+        raise ValueError(f"参数 {key} 必须是有限数值")
+    if isinstance(raw, (int, float, Decimal)):
+        text = str(raw)
+    elif isinstance(raw, str):
+        text = raw.strip()
+    else:
+        raise ValueError(f"参数 {key} 必须是数值")
+    if not text:
+        raise ValueError(f"参数 {key} 必须是数值")
+    try:
+        number = Decimal(text)
+    except InvalidOperation as exc:
+        raise ValueError(f"参数 {key} 必须是数值") from exc
+    if not number.is_finite():
+        raise ValueError(f"参数 {key} 必须是有限数值")
+    return number
+
+
+def _decimal_to_float(key: str, number: Decimal) -> float:
+    """把已校验 Decimal 转为可 JSON 持久化的有限 float。"""
+    converted = float(number)
+    if not math.isfinite(converted):
+        raise ValueError(f"参数 {key} 超出可表示范围")
+    return converted
+
+
+def _parse_positive_int(key: str, raw: object) -> int:
+    """解析正整数；拒绝布尔、非整数与非正数。"""
+    if isinstance(raw, bool):
+        raise ValueError(f"参数 {key} 必须是正整数")
+    if isinstance(raw, int):
+        value = raw
+    else:
+        number = _parse_decimal(key, raw)
+        if number != number.to_integral_value():
+            raise ValueError(f"参数 {key} 必须是正整数")
+        value = int(number)
+    if value <= 0:
+        raise ValueError(f"参数 {key} 必须是正整数")
+    return value
+
+
+def _parse_asins(raw: object) -> list[str]:
+    """解析 ASIN 列表：非空字符串列表且 1~10 项。"""
+    if not isinstance(raw, list):
+        raise ValueError("参数 asins 必须是字符串列表")
+    if not raw or len(raw) > 10:
+        raise ValueError("参数 asins 需要 1 到 10 项")
+    cleaned: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError("参数 asins 每项必须是非空字符串")
+        cleaned.append(item.strip())
+    return cleaned
 
 
 def _camel_key(key: str) -> str:

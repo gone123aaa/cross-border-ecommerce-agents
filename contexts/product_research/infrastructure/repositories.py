@@ -147,6 +147,41 @@ def _decode_step(row: ResearchResultModel) -> ResearchStepRecord:
     )
 
 
+def _upsert_step_row(
+    session: Session,
+    run_id: str,
+    step: ResearchStepRecord,
+    *,
+    created_at: datetime | None = None,
+) -> None:
+    """按 (run_id, step) 插入或更新单条步骤结果行（不提交事务）。"""
+    existing = session.scalar(
+        select(ResearchResultModel).where(
+            ResearchResultModel.run_id == run_id,
+            ResearchResultModel.step == step.step.value,
+        )
+    )
+    payload = _encode_step_snapshot(step)
+    confidence = step.confidence.value if step.confidence is not None else None
+    if existing is None:
+        session.add(
+            ResearchResultModel(
+                run_id=run_id,
+                step=step.step.value,
+                status=step.status.value,
+                result_json=payload,
+                source=step.source.value,
+                confidence=confidence,
+                created_at=created_at or utcnow(),
+            )
+        )
+        return
+    existing.status = step.status.value
+    existing.result_json = payload
+    existing.source = step.source.value
+    existing.confidence = confidence
+
+
 class SqlResearchRunRepository:
     """选品调研运行仓储：保存运行与步骤、按 ID 读取、分页列出摘要。"""
 
@@ -207,6 +242,80 @@ class SqlResearchRunRepository:
         if saved is None:
             raise RuntimeError("保存后未能读取选品调研运行记录")
         return saved
+
+    def append_step(self, run_id: str, step: ResearchStepRecord) -> None:
+        """增量追加/更新运行下的单步快照并提交；不修改运行状态/报告等终态字段。
+
+        Args:
+            run_id: 运行 ID。
+            step: 步骤快照记录。
+
+        Raises:
+            ValueError: 运行记录不存在。
+        """
+        run_row = self._session.get(ResearchRunModel, run_id)
+        if run_row is None:
+            raise ValueError(f"运行不存在: {run_id}")
+        now = utcnow()
+        _upsert_step_row(self._session, run_id, step, created_at=now)
+        run_row.updated_at = now
+        _commit(self._session)
+
+    def update_run(self, record: ResearchRunRecord) -> ResearchRunRecord:
+        """更新运行终态字段并 upsert 全部步骤快照，保留原创建时间。
+
+        Args:
+            record: 含最终意图结果/状态/报告或回答/调用次数等的运行记录。
+
+        Returns:
+            从数据库重新读取的运行记录。
+
+        Raises:
+            ValueError: 运行记录不存在或步骤唯一约束冲突。
+            RuntimeError: 提交后未能读回记录。
+        """
+        run_row = self._session.get(ResearchRunModel, record.run_id)
+        if run_row is None:
+            raise ValueError(f"运行不存在: {record.run_id}")
+        intent_result = record.intent_result
+        run_row.query = intent_result.query
+        run_row.intent = intent_result.intent.value
+        run_row.keyword = intent_result.keyword
+        run_row.marketplace = intent_result.marketplace.value
+        run_row.params_json = _encode_params(record)
+        run_row.status = record.status.value
+        run_row.stop_reason = (
+            record.stop_reason.value if record.stop_reason is not None else None
+        )
+        run_row.report_markdown = _report_markdown(record)
+        now = utcnow()
+        run_row.updated_at = now
+        created_at = run_row.created_at or now
+        for step in record.steps:
+            _upsert_step_row(self._session, record.run_id, step, created_at=created_at)
+        _commit(self._session)
+        saved = self.get(record.run_id)
+        if saved is None:
+            raise RuntimeError("更新后未能读取选品调研运行记录")
+        return saved
+
+    def mark_running_runs_failed(self, message: str) -> int:
+        """把遗留 running 运行标记 failed 并在 params_json 写入中断说明，返回数量。"""
+        rows = self._session.scalars(
+            select(ResearchRunModel).where(
+                ResearchRunModel.status == RunStatus.RUNNING.value
+            )
+        ).all()
+        now = utcnow()
+        for row in rows:
+            payload = _load_json_object(row.params_json)
+            payload["message"] = message
+            row.params_json = json.dumps(payload, ensure_ascii=False)
+            row.status = RunStatus.FAILED.value
+            row.updated_at = now
+        if rows:
+            _commit(self._session)
+        return len(rows)
 
     def get(self, run_id: str) -> ResearchRunRecord | None:
         """按运行 ID 读取完整运行记录。

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from decimal import Decimal
 from pathlib import Path
 
@@ -14,7 +15,9 @@ from contexts.supply_chain.domain.models import (
     ReplenishmentReferenceItem,
     ReplenishmentRule,
     ReplenishmentScanStatus,
+    RiskLevel,
     Role,
+    ScanTrigger,
     SupplierQuote,
 )
 from tests.integration.orchestration_support import (
@@ -225,5 +228,119 @@ def test_candidates_survive_failed_later_scan(tmp_path: Path) -> None:
         result = harness.service().list_replenishment_candidates()
         assert result.scan is not None and result.scan.scan_id == first.scan_id
         assert [item.sku for item in result.items] == [SKU]
+    finally:
+        harness.close()
+
+
+def test_candidates_reevaluate_route_with_current_policy_without_mutating_snapshot(
+    tmp_path: Path,
+) -> None:
+    """推荐列表按当前生效策略重算风险/审批路由；扫描快照明细保持原策略版本不变。"""
+    from contexts.supply_chain.domain.models import (
+        ApprovalRoute,
+        AutonomyLevel,
+        PolicyDecision,
+        PolicyThresholds,
+        PolicyVersion,
+    )
+
+    master = FakeMasterData()
+    harness = Harness(tmp_path, master=master)
+    try:
+        scan = harness.service().run_replenishment_scan(as_of=AS_OF, role=Role.PLANNER)
+        raw_before = harness.scan_repo().get_item(scan.scan_id, SKU)
+        assert raw_before is not None
+        assert raw_before.approval_route is ApprovalRoute.AUTO
+        assert raw_before.policy_version == "v1"
+
+        repo = harness.policy_repo()
+        repo.register(
+            PolicyVersion(
+                version="v2",
+                thresholds=PolicyThresholds(Decimal("5000"), Decimal("500000")),
+                autonomy_level=AutonomyLevel.SEMI_AUTO,
+            )
+        )
+        repo.activate("v2", role=Role.PLANNER)
+
+        result = harness.service().list_replenishment_candidates()
+        assert result.scan is not None and result.scan.scan_id == scan.scan_id
+        assert result.total == 1
+        item = result.items[0]
+        assert item.sku == SKU
+        assert item.risk_level is RiskLevel.LOW
+        assert item.approval_route is ApprovalRoute.APPROVAL
+        assert item.policy_decision is PolicyDecision.APPROVAL
+        assert item.policy_version == "v2"
+
+        # 数据库快照明细不被改写。
+        raw_after = harness.scan_repo().get_item(scan.scan_id, SKU)
+        assert raw_after is not None
+        assert raw_after.approval_route is ApprovalRoute.AUTO
+        assert raw_after.policy_version == "v1"
+    finally:
+        harness.close()
+
+
+def test_scan_stores_effective_route_under_scan_time_policy(tmp_path: Path) -> None:
+    """半自动策略下扫描：建议补货明细的审批路由记录当前策略判定（人工审批）而非风险映射。"""
+    from contexts.supply_chain.domain.models import (
+        ApprovalRoute,
+        AutonomyLevel,
+        PolicyDecision,
+    )
+
+    master = FakeMasterData()
+    harness = Harness(tmp_path, master=master)
+    try:
+        harness.policy_repo().set_autonomy(AutonomyLevel.SEMI_AUTO, role=Role.PLANNER)
+        scan = harness.service().run_replenishment_scan(as_of=AS_OF, role=Role.PLANNER)
+        assert scan.status is ReplenishmentScanStatus.COMPLETED
+        item = harness.scan_repo().get_item(scan.scan_id, SKU)
+        assert item is not None
+        assert item.status is ReplenishmentItemStatus.SUGGESTED
+        assert item.risk_level is RiskLevel.LOW
+        assert item.policy_decision is PolicyDecision.APPROVAL
+        assert item.approval_route is ApprovalRoute.APPROVAL
+        detail = json.loads(item.decision_json or "{}")
+        assert detail["approval_route"] == "approval"
+        assert detail["policy_version"] == "v1"
+
+        result = harness.service().list_replenishment_candidates()
+        assert result.items[0].approval_route is ApprovalRoute.APPROVAL
+    finally:
+        harness.close()
+
+
+def test_candidates_stay_on_main_scan_after_newer_retry_completes(tmp_path: Path) -> None:
+    """失败重试批次完成后推荐仍读取主扫描批次，不被 retry 补充批次覆盖。"""
+    from contexts.supply_chain.domain.models import DataSourceError
+
+    master = FakeMasterData()
+    harness = Harness(tmp_path, master=master)
+    try:
+        main = harness.service().run_replenishment_scan(as_of=AS_OF, role=Role.PLANNER)
+        assert main.suggested_count == 1
+        # 构造失败场景：另一 SKU 销量失败，并重试成功/失败后完成 retry 批次。
+        master.sales[("SKU-FAIL", AS_OF)] = Decimal("2")
+        master.rules["SKU-FAIL"] = tee_rule()
+        master.suppliers["SKU-FAIL"] = default_suppliers()
+        master.sku_errors[("daily_avg", "SKU-FAIL")] = DataSourceError("sales timeout")
+        master.replenishment_items.append(
+            ReplenishmentReferenceItem(sku="SKU-FAIL", suggested_qty=Decimal("10"))
+        )
+        second = harness.service().run_replenishment_scan(as_of=AS_OF, role=Role.PLANNER)
+        assert second.failed_count == 1
+        master.sku_errors.pop(("daily_avg", "SKU-FAIL"))
+        retry = harness.service().retry_failed_scan(second.scan_id, role=Role.PLANNER)
+        assert retry is not None
+        finished = harness.service().execute_replenishment_scan(retry.scan_id)
+        assert finished.trigger is ScanTrigger.RETRY
+        assert finished.status is ReplenishmentScanStatus.COMPLETED
+
+        result = harness.service().list_replenishment_candidates()
+        assert result.scan is not None
+        assert result.scan.scan_id == second.scan_id
+        assert result.scan.trigger is not ScanTrigger.RETRY
     finally:
         harness.close()

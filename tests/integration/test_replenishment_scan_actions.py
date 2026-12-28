@@ -16,11 +16,14 @@ from contexts.supply_chain.domain.models import (
     DraftStatus,
     InventorySnapshot,
     PermissionDenied,
+    PolicyThresholds,
+    PolicyVersion,
     PurchaseOrderStatus,
     ReplenishmentItemStatus,
     ReplenishmentReferenceItem,
     ReplenishmentRule,
     ReplenishmentScanStatus,
+    RiskLevel,
     Role,
     RunStatus,
     ScanRunningError,
@@ -304,7 +307,14 @@ def test_snapshot_run_respects_current_policy_autonomy(tmp_path: Path) -> None:
         assert run.approval_route is ApprovalRoute.APPROVAL
         decision = json.loads(run.decision_json or "{}")
         assert decision["approval_route"] == "approval"
+        assert decision["policy_version"] == "v1"
         assert "待审批" in run.explanation
+        # 解释按当前生效策略重评结果重建，不残留扫描时的 auto 文案。
+        assert "审批路由 approval" in run.explanation
+        assert "需审批（approval）" in run.explanation
+        assert "当前自治档：semi_auto" in run.explanation
+        assert "策略判定：自动执行" not in run.explanation
+        assert "审批路由 auto" not in run.explanation
 
         approvals = harness.approval_repo().list()
         assert len(approvals) == 1
@@ -321,6 +331,120 @@ def test_snapshot_run_respects_current_policy_autonomy(tmp_path: Path) -> None:
         assert payload["po_id"] == orders[0].po_id
         assert payload["approval_id"] == approval.approval_id
         assert payload["approval_route"] == "approval"
+    finally:
+        harness.close()
+
+
+def test_snapshot_run_reclassifies_risk_and_route_with_current_policy_thresholds(
+    tmp_path: Path,
+) -> None:
+    """扫描后切换低阈值策略：快照运行按当前阈值重新分级风险并走中/高风险审批路由，不复用扫描时低风险。"""
+    master = FakeMasterData()
+    _add_decision_skus(master)
+    harness = Harness(tmp_path, master=master)
+    try:
+        scan = harness.service().run_replenishment_scan(as_of=AS_OF, role=Role.PLANNER)
+        item = harness.scan_repo().get_item(scan.scan_id, SKU)
+        assert item is not None
+        assert item.risk_level is RiskLevel.LOW
+        _break_all_reads(master)
+        service = harness.service()
+        repo = harness.policy_repo()
+
+        # 货值 2808 > approval_limit 1000 → 高风险 → 多级审批（自治档 auto）。
+        repo.register(
+            PolicyVersion(
+                version="v2",
+                thresholds=PolicyThresholds(Decimal("100"), Decimal("1000")),
+                autonomy_level=AutonomyLevel.AUTO,
+            )
+        )
+        repo.activate("v2", role=Role.PLANNER)
+        high = service.run_replenishment_from_scan(
+            scan.scan_id, SKU, "snap-high-risk", role=Role.PLANNER
+        )
+        assert high is not None
+        assert high.status is RunStatus.PENDING_APPROVAL
+        assert high.approval_route is ApprovalRoute.MULTI_APPROVAL
+        decision = json.loads(high.decision_json or "{}")
+        assert decision["risk_level"] == "high"
+        assert decision["approval_route"] == "multi_approval"
+        assert decision["policy_version"] == "v2"
+        assert "风险等级 high" in high.explanation
+        assert "审批路由 multi_approval" in high.explanation
+        assert "策略判定：需多人会签（multi_approval）" in high.explanation
+        approvals = harness.approval_repo().list()
+        assert len(approvals) == 1
+        assert approvals[0].route is ApprovalRoute.MULTI_APPROVAL
+        assert approvals[0].required_approvers == ("采购经理", "财务", "负责人")
+
+        # 1000 ≤ 货值 2808 ≤ approval_limit 5000 → 中风险 → 人工审批（自治档 auto）。
+        repo.register(
+            PolicyVersion(
+                version="v3",
+                thresholds=PolicyThresholds(Decimal("1000"), Decimal("5000")),
+                autonomy_level=AutonomyLevel.AUTO,
+            )
+        )
+        repo.activate("v3", role=Role.PLANNER)
+        medium = service.run_replenishment_from_scan(
+            scan.scan_id, SKU, "snap-medium-risk", role=Role.PLANNER
+        )
+        assert medium is not None
+        assert medium.status is RunStatus.PENDING_APPROVAL
+        assert medium.approval_route is ApprovalRoute.APPROVAL
+        decision = json.loads(medium.decision_json or "{}")
+        assert decision["risk_level"] == "medium"
+        assert decision["approval_route"] == "approval"
+        assert decision["policy_version"] == "v3"
+        assert "风险等级 medium" in medium.explanation
+        assert "审批路由 approval" in medium.explanation
+        assert "策略判定：需审批（approval）" in medium.explanation
+    finally:
+        harness.close()
+
+
+def test_snapshot_run_policy_deny_clears_stale_route_and_rebuilds_explanation(
+    tmp_path: Path,
+) -> None:
+    """扫描后策略切为辅助模式：快照运行被拒绝，决策路由与解释同步为 deny，不残留扫描时 auto。"""
+    master = FakeMasterData()
+    _add_decision_skus(master)
+    harness = Harness(tmp_path, master=master)
+    try:
+        scan = harness.service().run_replenishment_scan(as_of=AS_OF, role=Role.PLANNER)
+        item = harness.scan_repo().get_item(scan.scan_id, SKU)
+        assert item is not None and item.approval_route is ApprovalRoute.AUTO
+        harness.policy_repo().set_autonomy(AutonomyLevel.ASSISTED, role=Role.PLANNER)
+        _break_all_reads(master)
+
+        service = harness.service()
+        run = service.run_replenishment_from_scan(
+            scan.scan_id, SKU, "snap-deny", role=Role.PLANNER
+        )
+        assert run is not None
+        assert run.status is RunStatus.STOPPED
+        assert run.approval_route is None
+        decision = json.loads(run.decision_json or "{}")
+        assert decision["approval_route"] == "deny"
+        assert decision["policy_version"] == "v1"
+        assert decision["risk_level"] == "low"
+        assert "审批路由 deny" in run.explanation
+        assert "拒绝执行（deny）" in run.explanation
+        assert "当前自治档：assisted" in run.explanation
+        assert "策略判定：自动执行" not in run.explanation
+        assert "审批路由 auto" not in run.explanation
+
+        drafts = harness.draft_repo().list()
+        assert len(drafts) == 1
+        assert drafts[0].status is DraftStatus.DRAFT
+        assert harness.po_repo().list() == []
+        assert harness.approval_repo().list() == []
+        with pytest.raises(ValueError, match="关联运行"):
+            service.create_purchase_order_from_draft(drafts[0].draft_id, role=Role.PLANNER)
+        assert harness.po_repo().list() == []
+        checkpoint = service.get_run_checkpoint(run.run_id)
+        assert checkpoint is not None and checkpoint.step == "denied"
     finally:
         harness.close()
 

@@ -476,3 +476,31 @@ def test_delete_scan_cascades_items_and_get_item_and_decision_filter(
     assert [item.sku for item in repo.list_items("scan-2")] == ["SKU-9"]
     assert repo.delete_scan("scan-1") is False
     assert repo.delete_scan("scan-missing") is False
+
+
+def test_latest_completed_scan_prefers_main_scan_over_newer_retry(
+    make_session: Callable[[], Session],
+) -> None:
+    """最近成功主扫描不含失败重试补充批次；避免重试批次覆盖页面推荐快照。"""
+    repo = SqlReplenishmentScanRepository(make_session())
+    base = datetime(2026, 12, 27, 8, 0, tzinfo=UTC)
+    repo.save_scan(
+        _make_scan(
+            "scan-main",
+            status=ReplenishmentScanStatus.COMPLETED,
+            trigger=ScanTrigger.SCRIPT,
+            started_at=base,
+            finished_at=base + timedelta(minutes=1),
+        )
+    )
+    repo.save_scan(
+        _make_scan(
+            "scan-retry",
+            status=ReplenishmentScanStatus.COMPLETED,
+            trigger=ScanTrigger.RETRY,
+            started_at=base + timedelta(minutes=10),
+            finished_at=base + timedelta(minutes=11),
+        )
+    )
+    latest = repo.get_latest_completed_scan()
+    assert latest is not None and latest.scan_id == "scan-main"

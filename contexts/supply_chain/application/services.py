@@ -35,6 +35,7 @@ from contexts.supply_chain.domain.models import (
     LedgerFilter,
     Permission,
     PolicyDecision,
+    PolicyEvaluation,
     PolicyThresholds,
     PolicyVersion,
     PurchaseOrder,
@@ -367,6 +368,76 @@ def _supplier_to_dict(recommendation: SupplierRecommendation) -> dict[str, Any]:
     }
 
 
+def _compose_decision_explanation(
+    *,
+    sku: str,
+    as_of: date,
+    policy_version: str,
+    target_qty: Decimal,
+    on_hand: int,
+    fba: int,
+    effective_in_transit: Decimal,
+    net_gap: Decimal,
+    moq: int,
+    carton_qty: int,
+    suggested_qty: int,
+    cargo_value: Decimal,
+    currency: str,
+    risk_level: RiskLevel,
+    approval_route: str,
+    supplier_reason: str | None = None,
+    policy_decision: PolicyDecision | None = None,
+    autonomy_level: AutonomyLevel | None = None,
+) -> str:
+    """按补货决策字段拼装确定性中文解释（build_explanation 与快照重算共用）。
+
+    Args:
+        sku: SKU 编码。
+        as_of: 观察日。
+        policy_version: 策略版本。
+        target_qty: 目标库存。
+        on_hand: 在库库存。
+        fba: FBA 库存。
+        effective_in_transit: 有效在途。
+        net_gap: 净缺口。
+        moq: 起订量。
+        carton_qty: 箱规。
+        suggested_qty: 建议补货量。
+        cargo_value: 货值。
+        currency: 币种。
+        risk_level: 风险等级。
+        approval_route: 审批路由文案（auto/approval/multi_approval/deny）。
+        supplier_reason: 供应商推荐理由；可选。
+        policy_decision: 策略判定结果；可选。
+        autonomy_level: 当前自治档；可选。
+
+    Returns:
+        确定性中文解释文本。
+    """
+    parts = [
+        f"SKU {sku}（观察日 {as_of.isoformat()}，策略版本 {policy_version}）：",
+        f"目标库存 {_fmt_decimal(target_qty)} 件，"
+        f"现存 {on_hand} 件、FBA 可售 {fba} 件、"
+        f"有效在途 {_fmt_decimal(effective_in_transit)} 件，"
+        f"净缺口 {_fmt_decimal(net_gap)} 件；",
+        f"按 MOQ {moq}、箱规 {carton_qty} 取整后，"
+        f"建议补货 {suggested_qty} 件，"
+        f"货值 {_fmt_decimal(cargo_value)} {currency}；",
+        f"风险等级 {risk_level.value}，"
+        f"审批路由 {approval_route}。",
+    ]
+    if supplier_reason is not None:
+        parts.append(f"供应商推荐：{supplier_reason}")
+    if policy_decision is not None:
+        policy_text = _POLICY_DECISION_TEXT.get(
+            policy_decision, f"策略判定：{policy_decision.value}"
+        )
+        parts.append(policy_text)
+    if autonomy_level is not None:
+        parts.append(f"当前自治档：{autonomy_level.value}。")
+    return "".join(parts)
+
+
 def build_explanation(
     *,
     sku: str,
@@ -399,28 +470,91 @@ def build_explanation(
     if decision is None:
         return f"SKU {sku} 暂无补货决策结果，无法生成解释。"
 
-    parts = [
-        f"SKU {sku}（观察日 {decision.as_of.isoformat()}，策略版本 {decision.policy_version}）：",
-        f"目标库存 {_fmt_decimal(decision.target_qty)} 件，"
-        f"现存 {decision.on_hand} 件、FBA 可售 {decision.fba} 件、"
-        f"有效在途 {_fmt_decimal(decision.effective_in_transit)} 件，"
-        f"净缺口 {_fmt_decimal(decision.net_gap)} 件；",
-        f"按 MOQ {decision.moq}、箱规 {decision.carton_qty} 取整后，"
-        f"建议补货 {decision.suggested_qty} 件，"
-        f"货值 {_fmt_decimal(decision.cargo_value)} {decision.currency}；",
-        f"风险等级 {decision.risk_level.value}，"
-        f"审批路由 {decision.approval_route.value}。",
-    ]
-    if supplier is not None:
-        parts.append(f"供应商推荐：{supplier.reason}")
-    if policy_decision is not None:
-        policy_text = _POLICY_DECISION_TEXT.get(
-            policy_decision, f"策略判定：{policy_decision.value}"
+    return _compose_decision_explanation(
+        sku=sku,
+        as_of=decision.as_of,
+        policy_version=decision.policy_version,
+        target_qty=decision.target_qty,
+        on_hand=decision.on_hand,
+        fba=decision.fba,
+        effective_in_transit=decision.effective_in_transit,
+        net_gap=decision.net_gap,
+        moq=decision.moq,
+        carton_qty=decision.carton_qty,
+        suggested_qty=decision.suggested_qty,
+        cargo_value=decision.cargo_value,
+        currency=decision.currency,
+        risk_level=decision.risk_level,
+        approval_route=decision.approval_route.value,
+        supplier_reason=supplier.reason if supplier is not None else None,
+        policy_decision=policy_decision,
+        autonomy_level=autonomy_level,
+    )
+
+
+def _explanation_from_snapshot(
+    *,
+    decision_data: dict[str, Any],
+    supplier_json: str | None,
+    sku: str,
+    risk_level: RiskLevel,
+    approval_route: str,
+    policy_version: str,
+    evaluation: PolicyEvaluation,
+    autonomy_level: AutonomyLevel,
+) -> str:
+    """用当前生效策略重评结果重建扫描快照运行的决策解释。
+
+    扫描快照的解释与决策路由按扫描时策略生成；按快照创建运行并按当前策略重评后，
+    必须使用当前策略版本、审批路由、策略判定与自治档重建，避免残留旧策略文案。
+
+    Args:
+        decision_data: 扫描明细中的决策快照字典（snake_case）。
+        supplier_json: 扫描明细中的供应商推荐快照 JSON。
+        sku: SKU 编码。
+        risk_level: 重评使用的风险等级。
+        approval_route: 当前策略判定的审批路由文案（deny 表示拒绝）。
+        policy_version: 当前生效策略版本。
+        evaluation: 当前策略判定结果。
+        autonomy_level: 当前生效自治档。
+
+    Returns:
+        与当前策略一致的确定性中文解释文本。
+
+    Raises:
+        ValueError: 快照字段缺失或格式非法，无法重建解释。
+    """
+    supplier_reason: str | None = None
+    if supplier_json:
+        try:
+            parsed_supplier = json.loads(supplier_json)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("扫描决策快照不完整，无法重建决策解释") from exc
+        if isinstance(parsed_supplier, dict) and parsed_supplier.get("reason") is not None:
+            supplier_reason = str(parsed_supplier.get("reason"))
+    try:
+        return _compose_decision_explanation(
+            sku=sku,
+            as_of=date.fromisoformat(str(decision_data["as_of"])),
+            policy_version=policy_version,
+            target_qty=Decimal(str(decision_data["target_qty"])),
+            on_hand=int(decision_data["on_hand"]),
+            fba=int(decision_data["fba"]),
+            effective_in_transit=Decimal(str(decision_data["effective_in_transit"])),
+            net_gap=Decimal(str(decision_data["net_gap"])),
+            moq=int(decision_data["moq"]),
+            carton_qty=int(decision_data["carton_qty"]),
+            suggested_qty=int(decision_data["suggested_qty"]),
+            cargo_value=Decimal(str(decision_data["cargo_value"])),
+            currency=str(decision_data["currency"]),
+            risk_level=risk_level,
+            approval_route=approval_route,
+            supplier_reason=supplier_reason,
+            policy_decision=evaluation.decision,
+            autonomy_level=autonomy_level,
         )
-        parts.append(policy_text)
-    if autonomy_level is not None:
-        parts.append(f"当前自治档：{autonomy_level.value}。")
-    return "".join(parts)
+    except (KeyError, TypeError, ValueError, InvalidOperation) as exc:
+        raise ValueError("扫描决策快照不完整，无法重建决策解释") from exc
 
 
 def query_ledger(
@@ -796,12 +930,64 @@ class SupplyChainService:
         total = self._scans.count_items(
             scan.scan_id, status=status, has_decision=True
         )
+        # 推荐列表按当前生效策略重算风险与审批路由（不修改扫描快照明细）。
+        active_policy = self._policies.get_active()
+        if active_policy is not None:
+            items = [
+                self._apply_current_policy_to_candidate(item, active_policy)
+                for item in items
+            ]
         return ReplenishmentCandidateScan(
             scan=scan,
             total=total,
             page=page,
             page_size=page_size,
             items=items,
+        )
+
+    @staticmethod
+    def _apply_current_policy_to_candidate(
+        item: ReplenishmentScanItem, policy: PolicyVersion
+    ) -> ReplenishmentScanItem:
+        """按当前生效策略重算候选明细的风险等级、策略判定与审批路由。
+
+        仅对有决策快照且需要采购（建议补货或建议补货量 > 0）的行重算；不落库。
+        """
+        if item.decision_json is None:
+            return item
+        if item.status is not ReplenishmentItemStatus.SUGGESTED and not (
+            item.suggested_qty is not None and item.suggested_qty > 0
+        ):
+            return item
+        try:
+            decision_data = json.loads(item.decision_json)
+        except (TypeError, ValueError):
+            decision_data = {}
+        if not isinstance(decision_data, dict):
+            decision_data = {}
+        risk_level = item.risk_level
+        raw_cargo = decision_data.get("cargo_value")
+        if raw_cargo is not None:
+            try:
+                risk_level = classify_risk(Decimal(str(raw_cargo)), policy.thresholds)
+            except (ValueError, ArithmeticError):
+                risk_level = item.risk_level
+        if risk_level is None:
+            risk_level = RiskLevel.LOW
+        evaluation = evaluate_policy(
+            ActionType.CREATE_PURCHASE_ORDER, risk_level, policy.autonomy_level
+        )
+        route = (
+            None
+            if evaluation.decision is PolicyDecision.DENY
+            else ApprovalRoute(evaluation.decision.value)
+        )
+        return replace(
+            item,
+            risk_level=risk_level,
+            approval_route=route,
+            policy_decision=evaluation.decision,
+            policy_version=policy.version,
         )
 
     def start_replenishment_scan(
@@ -1284,11 +1470,6 @@ class SupplyChainService:
         if not isinstance(decision_data, dict):
             decision_data = {}
         try:
-            risk_level = (
-                item.risk_level
-                if item.risk_level is not None
-                else RiskLevel(str(decision_data.get("risk_level")))
-            )
             suggested_qty = int(
                 item.suggested_qty
                 if item.suggested_qty is not None
@@ -1303,8 +1484,13 @@ class SupplyChainService:
         if suggested_qty <= 0 or not supplier_id or item.supplier_json is None:
             raise ValueError("扫描决策快照不完整，无法生成补货决策")
 
-        # 按当前生效策略重新判定控制面路由（仅本地计算，不读取 ERP）。
+        # 按当前生效策略阈值重新分级风险并判定控制面路由（仅本地计算，不读取 ERP），
+        # 避免沿用扫描时策略的低风险结论导致低阈值策略被绕过。
         active_policy = self._policies.get_active()
+        try:
+            risk_level = classify_risk(cargo_value, active_policy.thresholds)
+        except ValueError as exc:
+            raise ValueError("扫描决策快照不完整，无法生成补货决策") from exc
         evaluation = evaluate_policy(
             ActionType.CREATE_PURCHASE_ORDER,
             risk_level,
@@ -1315,15 +1501,25 @@ class SupplyChainService:
             if evaluation.decision is PolicyDecision.DENY
             else ApprovalRoute(evaluation.decision.value)
         )
+        approval_route_value = final_route.value if final_route is not None else "deny"
         decision_data = {
             **decision_data,
             "policy_version": active_policy.version,
             "risk_level": risk_level.value,
+            "approval_route": approval_route_value,
         }
-        if final_route is not None:
-            decision_data["approval_route"] = final_route.value
         decision_json = _json_dumps(decision_data)
-        explanation = item.explanation
+        # 按当前生效策略重评结果重建解释，避免残留扫描时的策略版本与审批路由文案。
+        explanation = _explanation_from_snapshot(
+            decision_data=decision_data,
+            supplier_json=item.supplier_json,
+            sku=run.sku,
+            risk_level=risk_level,
+            approval_route=approval_route_value,
+            policy_version=active_policy.version,
+            evaluation=evaluation,
+            autonomy_level=active_policy.autonomy_level,
+        )
 
         draft = Draft(
             draft_id=_new_id("drf"),
@@ -1769,6 +1965,18 @@ class SupplyChainService:
             decision.risk_level,
             active_policy.autonomy_level,
         )
+        # 建议补货明细记录当前策略判定的实际审批路由（而非仅按风险映射）。
+        effective_route = (
+            None
+            if evaluation.decision is PolicyDecision.DENY
+            else ApprovalRoute(evaluation.decision.value)
+        )
+        decision_data = json.loads(decision_json)
+        if isinstance(decision_data, dict):
+            decision_data["approval_route"] = (
+                effective_route.value if effective_route is not None else "deny"
+            )
+            decision_json = _json_dumps(decision_data)
         explanation = build_explanation(
             sku=reference.sku,
             decision=decision,
@@ -1785,7 +1993,7 @@ class SupplyChainService:
             autonomy_level=active_policy.autonomy_level,
             policy_version=active_policy.version,
             risk_level=decision.risk_level,
-            approval_route=decision.approval_route,
+            approval_route=effective_route,
             recommended_supplier=supplier.recommended.supplier_id,
             suggested_qty=decision.suggested_qty,
             explanation=explanation,
@@ -1826,6 +2034,12 @@ class SupplyChainService:
     def list_approvals(self) -> list[Approval]:
         """列出全部审批单（按创建时间升序）。"""
         return self._approvals.list()
+
+    def find_run_id_for_approval(self, approval: Approval) -> str | None:
+        """按审批单关联的采购单/草稿定位所属运行 ID，找不到返回 None。"""
+        po = self._purchase_orders.get(approval.po_id) if approval.po_id else None
+        run = self._run_for_po(po)
+        return run.run_id if run is not None else None
 
     def get_purchase_order(self, po_id: str) -> PurchaseOrder | None:
         """按 ID 查询采购订单，不存在返回 None。"""
@@ -2448,7 +2662,7 @@ class SupplyChainService:
             if run is not None:
                 if run.approval_route is None:
                     raise ValueError(
-                        f"linked run has no executable approval route: {run.run_id}"
+                        "关联运行没有可执行的审批路由（策略拒绝或审批路由缺失），无法生成采购订单"
                     )
                 route = run.approval_route
                 required_approvers = _REQUIRED_APPROVERS_BY_ROUTE.get(route, ())

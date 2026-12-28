@@ -107,6 +107,13 @@
               </el-tag>
             </template>
           </el-table-column>
+          <el-table-column label="补货决策" min-width="100">
+            <template #default="{ row }">
+              <el-tag :type="row.decisionTagType" size="small" effect="plain" disable-transitions>
+                {{ row.decisionLabel }}
+              </el-tag>
+            </template>
+          </el-table-column>
           <el-table-column
             prop="reasonText"
             label="停止/失败原因"
@@ -125,7 +132,6 @@
             min-width="120"
             show-overflow-tooltip
           />
-          <el-table-column prop="urgency" label="紧急度" min-width="80" show-overflow-tooltip />
           <el-table-column prop="statusText" label="ERP 状态" min-width="100" show-overflow-tooltip />
           <el-table-column
             prop="suggestedPurchaseDate"
@@ -133,13 +139,22 @@
             min-width="120"
             show-overflow-tooltip
           />
-          <el-table-column label="操作" min-width="180" align="center">
+          <el-table-column label="操作" min-width="190" align="center">
             <template #default="{ row }">
               <el-button link type="primary" title="填入 SKU 与观察日" @click="fillCandidate(row)">
                 填入
               </el-button>
               <el-button
-                v-if="canRun"
+                v-if="row.decisionGenerated"
+                link
+                type="primary"
+                title="查看已生成的供应链闭环"
+                @click="viewCandidateRun(row)"
+              >
+                查看闭环
+              </el-button>
+              <el-button
+                v-else-if="canRun"
                 link
                 type="success"
                 :loading="generatingSku === row.sku"
@@ -169,10 +184,12 @@
           <el-pagination
             :current-page="candidatePage"
             :page-size="candidatePageSize"
+            :page-sizes="PAGE_SIZE_OPTIONS"
             :total="candidateTotal"
-            layout="total, prev, pager, next"
+            layout="total, sizes, prev, pager, next"
             background
             @current-change="handleCandidatePageChange"
+            @size-change="handleCandidateSizeChange"
           />
         </div>
         <div v-if="candidateScan" class="candidate-meta-row">
@@ -180,7 +197,8 @@
             最近成功扫描：{{ candidateScan.finishedAt }}（观察日 {{ candidateScan.asOf }}）；扫描
             {{ candidateScan.scannedCount }} 个 SKU，生成建议 {{ candidateScan.suggestedCount }} 个，无补货
             {{ candidateScan.noReplenishmentCount }} 个，停止 {{ candidateScan.stoppedCount }} 个，失败
-            {{ candidateScan.failedCount }} 个；有决策结果 {{ candidateTotal }} 个
+            {{ candidateScan.failedCount }} 个；有决策结果 {{ candidateTotal }} 个，已生成补货决策
+            {{ candidateGeneratedCount }} 个
           </p>
           <div class="candidate-meta-actions">
             <el-button link type="primary" size="small" @click="openHistory">查看历史</el-button>
@@ -336,10 +354,12 @@
             <el-pagination
               :current-page="itemsPage"
               :page-size="itemsPageSize"
+              :page-sizes="PAGE_SIZE_OPTIONS"
               :total="itemsTotal"
-              layout="total, prev, pager, next"
+              layout="total, sizes, prev, pager, next"
               background
               @current-change="handleItemsPageChange"
+              @size-change="handleItemsSizeChange"
             />
           </div>
         </template>
@@ -491,6 +511,7 @@ import {
   fetchReplenishmentScanItems,
   fetchReplenishmentScans,
   fetchReplenishmentScanSchedule,
+  fetchRuns,
   retryFailedReplenishmentScan,
   updateReplenishmentScanSchedule
 } from '@/api/supplyChain'
@@ -499,6 +520,7 @@ import DecisionDetail from '@/components/DecisionDetail.vue'
 import { formatText, todayDateString } from '@/utils/format'
 import {
   CANDIDATE_PAGE_SIZE,
+  PAGE_SIZE_OPTIONS,
   buildReplenishmentScanPayload,
   canRunDecision,
   validateScanRunForm
@@ -508,6 +530,7 @@ import {
   SCAN_ITEM_STATUS_OPTIONS,
   buildCandidateRows,
   buildPolicySummary,
+  applyCandidateDecisionState,
   buildScanHistoryRows,
   buildScanItemRows,
   buildScanScheduleView,
@@ -541,7 +564,7 @@ const candidatesLoaded = ref(false)
 const candidateScan = ref(null)
 const candidateStatusFilter = ref('')
 const candidatePage = ref(1)
-const candidatePageSize = CANDIDATE_PAGE_SIZE
+const candidatePageSize = ref(CANDIDATE_PAGE_SIZE)
 const candidateTotal = ref(0)
 // 推荐行「生成补货决策」与历史批次「删除」进行中标识
 const generatingSku = ref('')
@@ -564,7 +587,7 @@ const itemsError = ref('')
 const itemRows = ref([])
 const itemStatusFilter = ref('')
 const itemsPage = ref(1)
-const itemsPageSize = 100
+const itemsPageSize = ref(10)
 const itemsTotal = ref(0)
 // 定时扫描配置（GET/PUT）
 const schedule = ref(null)
@@ -594,9 +617,13 @@ const candidateEmptyText = computed(() =>
       : '最近一次成功扫描未生成补货决策结果'
     : '暂无成功扫描批次，点击「立即扫描」生成补货决策'
 )
+const candidateGeneratedCount = computed(
+  () => candidateRows.value.filter((row) => row.decisionGenerated).length
+)
 
 /**
- * 分页读取最近一次成功扫描批次中有决策结果的明细（纯数据库查询，秒开）；失败时内联展示错误。
+ * 分页读取最近一次成功扫描批次中有决策结果的明细（纯数据库查询，秒开），
+ * 并结合已有运行记录标注「补货决策已生成/未生成」；失败时内联展示错误。
  *
  * @returns {Promise<void>} 无返回值。
  */
@@ -609,13 +636,21 @@ async function loadCandidates() {
       {
         status: candidateStatusFilter.value,
         page: candidatePage.value,
-        pageSize: candidatePageSize
+        pageSize: candidatePageSize.value
       },
       { silent: true }
     )
-    candidateRows.value = buildCandidateRows(data)
+    let runsData = null
+    try {
+      runsData = await fetchRuns({ page: 1, pageSize: 100 }, { silent: true })
+    } catch {
+      runsData = null
+    }
+    const rows = buildCandidateRows(data)
+    const scanSummary = buildScanSummary(data?.scan)
+    candidateRows.value = applyCandidateDecisionState(rows, runsData, scanSummary)
     candidateTotal.value = Number(data?.total) || 0
-    candidateScan.value = buildScanSummary(data?.scan)
+    candidateScan.value = scanSummary
     candidatesLoaded.value = true
   } catch (err) {
     candidateRows.value = []
@@ -646,6 +681,18 @@ function handleCandidateStatusChange() {
  */
 function handleCandidatePageChange(nextPage) {
   candidatePage.value = nextPage
+  loadCandidates()
+}
+
+/**
+ * 推荐列表每页条数变化：回到第 1 页重新加载。
+ *
+ * @param {number} size 新每页条数。
+ * @returns {void}
+ */
+function handleCandidateSizeChange(size) {
+  candidatePageSize.value = Number(size) || CANDIDATE_PAGE_SIZE
+  candidatePage.value = 1
   loadCandidates()
 }
 
@@ -746,6 +793,18 @@ async function retryFailedScan(scan) {
   } finally {
     retryingScanId.value = ''
   }
+}
+
+/**
+ * 查看推荐行已生成的补货决策运行：跳转到供应链闭环页并打开对应运行详情。
+ *
+ * @param {{ generatedRunId?: string }} row 推荐行。
+ * @returns {void}
+ */
+function viewCandidateRun(row) {
+  const runId = formatText(row?.generatedRunId, '')
+  if (!runId) return
+  router.push({ path: '/supply-chain-loop', query: { runId } })
 }
 
 /**
@@ -920,7 +979,7 @@ async function loadScanItems() {
   try {
     const data = await fetchReplenishmentScanItems(
       selectedScan.value.scanId,
-      { page: itemsPage.value, pageSize: itemsPageSize, status: itemStatusFilter.value },
+      { page: itemsPage.value, pageSize: itemsPageSize.value, status: itemStatusFilter.value },
       { silent: true }
     )
     itemRows.value = buildScanItemRows(data)
@@ -952,6 +1011,18 @@ function handleItemStatusChange() {
  */
 function handleItemsPageChange(nextPage) {
   itemsPage.value = nextPage
+  loadScanItems()
+}
+
+/**
+ * 扫描明细每页条数变化：回到第 1 页重新加载。
+ *
+ * @param {number} size 新每页条数。
+ * @returns {void}
+ */
+function handleItemsSizeChange(size) {
+  itemsPageSize.value = Number(size) || 10
+  itemsPage.value = 1
   loadScanItems()
 }
 

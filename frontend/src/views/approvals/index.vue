@@ -98,6 +98,16 @@
                   驳回
                 </el-button>
               </template>
+              <el-button
+                v-else-if="canResumeApproval(store.role, row)"
+                link
+                type="primary"
+                :loading="actingId === row.approvalId && actingAction === 'resume'"
+                :disabled="acting"
+                @click="handleResumeApproval(row)"
+              >
+                续跑写 ERP
+              </el-button>
               <span v-else class="muted">—</span>
             </template>
           </el-table-column>
@@ -130,13 +140,14 @@
  */
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { approveApproval, fetchApprovals, rejectApproval } from '@/api/supplyChain'
+import { approveApproval, fetchApprovals, rejectApproval, resumeRun } from '@/api/supplyChain'
 import StatusTag from '@/components/StatusTag.vue'
 import { useUserStore } from '@/stores/user'
 import {
   APPROVAL_STATUS_OPTIONS,
   buildApprovalList,
-  buildApprovalQuery
+  buildApprovalQuery,
+  canResumeApproval
 } from '@/utils/approvals'
 import {
   DEFAULT_PAGE_SIZE,
@@ -274,7 +285,7 @@ async function handleDecision(row, decision) {
   const isApprove = decision === 'approve'
   const title = isApprove ? '审批通过' : '审批驳回'
   const message = isApprove
-    ? `确认通过审批单 ${approvalId}？通过后关联采购单状态将更新，计划员可继续续跑执行写 ERP。`
+    ? `确认通过审批单 ${approvalId}？通过后将自动续跑写入 ERP（本地 Fake 写，不触达真实 ERP）并生成到货跟踪。`
     : `确认驳回审批单 ${approvalId}？驳回后将终止关联运行，且不可恢复。`
   try {
     await ElMessageBox.confirm(message, title, {
@@ -290,8 +301,19 @@ async function handleDecision(row, decision) {
   actingAction.value = decision
   try {
     if (isApprove) {
-      await approveApproval(approvalId)
-      ElMessage.success('审批已通过')
+      const approved = await approveApproval(approvalId)
+      if (approved?.runId) {
+        try {
+          await resumeRun(approved.runId, {}, { silent: true })
+          ElMessage.success('审批已通过并已续跑写入 ERP（Fake）与到货跟踪')
+        } catch (resumeError) {
+          ElMessage.warning(
+            `审批已通过，但续跑失败：${resumeError?.message || '可在列表点击「续跑写 ERP」重试'}`
+          )
+        }
+      } else {
+        ElMessage.success('审批已通过')
+      }
     } else {
       await rejectApproval(approvalId)
       ElMessage.success('审批已驳回')
@@ -299,6 +321,38 @@ async function handleDecision(row, decision) {
     await loadList()
   } catch {
     // 请求层已弹出错误提示，保留当前列表等待重试
+  } finally {
+    actingId.value = ''
+    actingAction.value = ''
+  }
+}
+
+/**
+ * 对已通过的审批单手动续跑写入 ERP（Fake）并生成到货跟踪；仅 planner 可见可用。
+ *
+ * @param {{ approvalId?: string, runId?: string }} row 审批单行。
+ * @returns {Promise<void>}
+ */
+async function handleResumeApproval(row) {
+  if (acting.value || !row?.approvalId || !row?.runId) return
+  const { approvalId, runId } = row
+  try {
+    await ElMessageBox.confirm(
+      `确认续跑运行 ${runId}？将写入本地 Fake ERP 并生成到货跟踪（不触达真实 ERP），完成后审批单置为已执行。`,
+      '续跑写 ERP',
+      { type: 'warning', confirmButtonText: '确认续跑', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  actingId.value = approvalId
+  actingAction.value = 'resume'
+  try {
+    await resumeRun(runId, {}, { silent: true })
+    ElMessage.success('已续跑写入 ERP（Fake）并生成到货跟踪')
+    await loadList()
+  } catch (error) {
+    ElMessage.error(error?.message || '续跑失败')
   } finally {
     actingId.value = ''
     actingAction.value = ''

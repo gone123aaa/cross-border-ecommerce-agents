@@ -3,7 +3,6 @@
     <!-- 顶部标题栏 -->
     <header class="page-head">
       <h1>利润与对账分析</h1>
-      <p>SKU 利润桥 · 结算对账 · 历史记录与口径版本</p>
     </header>
 
     <!-- 三页签入口 -->
@@ -154,14 +153,19 @@
       </div>
       <el-form :inline="true" class="filter-form">
         <el-form-item label="类型">
-          <el-select v-model="historyQuery.analysisType" clearable placeholder="全部">
+          <el-select
+            v-model="historyQuery.analysisType"
+            clearable
+            placeholder="全部"
+            class="history-type-select"
+          >
             <el-option label="利润桥" value="profit_bridge" />
             <el-option label="结算对账" value="reconciliation" />
             <el-option label="敏感性分析" value="sensitivity" />
           </el-select>
         </el-form-item>
         <el-form-item label="每页">
-          <el-select v-model.number="historyQuery.pageSize">
+          <el-select v-model.number="historyQuery.pageSize" class="history-size-select">
             <el-option :value="10">10</el-option>
             <el-option :value="20">20</el-option>
             <el-option :value="50">50</el-option>
@@ -421,6 +425,12 @@ onMounted(() => {})
 }
 .filter-form {
   margin-bottom: 16px;
+}
+.history-type-select {
+  width: 180px;
+}
+.history-size-select {
+  width: 100px;
 }
 .error-block {
   padding: 10px 14px;

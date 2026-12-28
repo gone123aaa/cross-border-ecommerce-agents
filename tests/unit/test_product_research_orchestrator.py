@@ -467,3 +467,37 @@ def test_single_step_budget_exceeded_error_degrades_to_qna(monkeypatch) -> None:
     assert result.outputs[PipelineStep.TREND].status is StepStatus.FAILED
     assert "预算" in result.message
     assert "通用问答" in result.message
+
+
+def test_orchestrator_passes_step_listener_for_single_step_success() -> None:
+    """单工具成功时通过 step_listener 回调完成的步骤输出。"""
+    llm = FakeLLMAdapter([_intent_json("profit")])
+    orchestrator, _, _ = _orchestrator(llm)
+    events: list[tuple[PipelineStep, object]] = []
+
+    orchestrator.run(
+        "利润测算",
+        step_listener=lambda step, output: events.append((step, output)),
+    )
+
+    assert [step for step, _ in events] == [PipelineStep.PROFIT]
+    assert events[0][1].status is StepStatus.COMPLETED
+    assert events[0][1].data["selling_price"] == 29.99
+
+
+def test_orchestrator_passes_step_listener_for_single_step_failure() -> None:
+    """单工具失败降级通用问答前，先通过 step_listener 回调失败步骤输出。"""
+    llm = FakeLLMAdapter([_intent_json("trend"), "通用回答"])
+    trend = FakeTrendAdapter(error=RuntimeError("网络超时"))
+    orchestrator, _, _ = _orchestrator(llm, trend=trend)
+    events: list[tuple[PipelineStep, object]] = []
+
+    orchestrator.run(
+        "趋势怎么样",
+        step_listener=lambda step, output: events.append((step, output)),
+    )
+
+    assert [step for step, _ in events] == [PipelineStep.TREND]
+    failed = events[0][1]
+    assert failed.status is StepStatus.FAILED
+    assert "网络超时" in failed.message

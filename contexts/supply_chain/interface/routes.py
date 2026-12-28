@@ -668,7 +668,12 @@ def list_approvals(
     )
     return ok(
         paginate(
-            [serialize_approval(item) for item in ordered],
+            [
+                serialize_approval(
+                    item, run_id=service.find_run_id_for_approval(item)
+                )
+                for item in ordered
+            ],
             page=page,
             page_size=page_size,
         )
@@ -851,7 +856,8 @@ def approve_approval(
         if service.get_approval(approvalId) is None:
             raise NotFoundError("审批单不存在")
         approval = service.approve_approval(approvalId, role=role)
-    return ok(serialize_approval(approval))
+        run_id = service.find_run_id_for_approval(approval)
+    return ok(serialize_approval(approval, run_id=run_id))
 
 
 @router.post("/approvals/{approvalId}/reject")
@@ -869,7 +875,8 @@ def reject_approval(
         if service.get_approval(approvalId) is None:
             raise NotFoundError("审批单不存在")
         approval = service.reject_approval(approvalId, role=role)
-    return ok(serialize_approval(approval))
+        run_id = service.find_run_id_for_approval(approval)
+    return ok(serialize_approval(approval, run_id=run_id))
 
 
 @router.post("/runs/{runId}/resume")

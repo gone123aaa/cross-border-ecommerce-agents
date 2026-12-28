@@ -7,6 +7,7 @@ import {
   SCAN_TRIGGER_LABELS,
   buildCandidateRows,
   buildPolicySummary,
+  applyCandidateDecisionState,
   buildScanHistoryRows,
   buildScanItemRows,
   buildScanScheduleView,
@@ -197,7 +198,6 @@ test('buildCandidateRows 格式化扫描建议行并安全回退', () => {
     riskLevel: '低',
     approvalRoute: '自动执行',
     recommendedSupplier: 'SUP-B',
-    urgency: '高',
     statusText: '待处理',
     suggestedPurchaseDate: '2026-01-31'
   })
@@ -209,7 +209,6 @@ test('buildCandidateRows 格式化扫描建议行并安全回退', () => {
   assert.equal(rows[1].riskLevel, '—')
   assert.equal(rows[1].approvalRoute, '—')
   assert.equal(rows[1].recommendedSupplier, '—')
-  assert.equal(rows[1].urgency, '—')
   assert.equal(rows[1].statusText, '—')
   assert.equal(rows[1].suggestedPurchaseDate, '—')
 
@@ -366,7 +365,7 @@ test('扫描历史、明细与定时配置展示纯函数', () => {
   assert.equal(itemRows[0].statusTagType, 'danger')
   assert.equal(itemRows[0].reasonText, 'HTTP 503')
   assert.equal(itemRows[0].suggestedQty, '—')
-  assert.equal(itemRows[1].statusLabel, '已生成建议')
+  assert.equal(itemRows[1].statusLabel, '建议补货')
   assert.equal(itemRows[1].statusTagType, 'success')
   assert.equal(itemRows[1].suggestedQty, '8')
   assert.equal(itemRows[1].cargoValue, '¥16.00')
@@ -469,7 +468,7 @@ test('buildCandidateRows 展示决策结果状态与停止/失败原因', () => 
     ]
   })
   assert.equal(rows.length, 3)
-  assert.equal(rows[0].statusLabel, '已生成建议')
+  assert.equal(rows[0].statusLabel, '建议补货')
   assert.equal(rows[0].statusTagType, 'success')
   assert.equal(rows[0].reasonText, '—')
   assert.equal(rows[1].statusLabel, '无需补货')
@@ -485,4 +484,111 @@ test('canDeleteScan 仅 planner 具备删除扫描权限', () => {
   for (const role of ['buyer', 'viewer', 'finance', '', null, undefined]) {
     assert.equal(canDeleteScan(role), false)
   }
+})
+
+test('buildCandidateRows 将 deny 策略判定展示为拒绝执行', () => {
+  const rows = buildCandidateRows({
+    items: [
+      { sku: 'SKU-DENY', status: 'suggested', approvalRoute: 'deny', riskLevel: 'low' },
+      { sku: 'SKU-APPROVAL', status: 'suggested', approvalRoute: 'approval', riskLevel: 'low' }
+    ]
+  })
+  assert.equal(rows[0].approvalRoute, '拒绝执行')
+  assert.equal(rows[1].approvalRoute, '人工审批')
+})
+
+test('applyCandidateDecisionState 按 SKU+观察日区分已生成与未生成补货决策', () => {
+  assert.equal(CANDIDATE_STATUS_OPTIONS.find((item) => item.value === 'suggested').label, '建议补货')
+  const rows = buildCandidateRows({
+    items: [
+      { sku: 'RA10-TEE', status: 'suggested', suggestedQty: 30 },
+      { sku: 'SIM-CABLE', status: 'suggested', suggestedQty: 8 },
+      { sku: 'SKU-NO', status: 'no_replenishment', suggestedQty: 0 }
+    ]
+  })
+  const marked = applyCandidateDecisionState(
+    rows,
+    {
+      items: [
+        {
+          runId: 'run-existing',
+          sku: 'RA10-TEE',
+          asOf: '2026-11-19',
+          status: 'completed'
+        },
+        // 同一 SKU 其他观察日的运行不应命中
+        { runId: 'run-other-date', sku: 'SIM-CABLE', asOf: '2026-11-18', status: 'completed' }
+      ]
+    },
+    { asOf: '2026-11-19' }
+  )
+  assert.deepEqual(
+    marked.map((row) => [row.sku, row.decisionLabel, row.decisionTagType, row.generatedRunId]),
+    [
+      ['RA10-TEE', '已生成', 'success', 'run-existing'],
+      ['SIM-CABLE', '未生成', 'info', ''],
+      ['SKU-NO', '未生成', 'info', '']
+    ]
+  )
+  assert.equal(marked[0].generatedRunStatus, 'completed')
+  // 缺少扫描观察日或输入异常时全部视为未生成
+  for (const [runs, scan] of [
+    [null, { asOf: '2026-11-19' }],
+    [{ items: [{ runId: 'r1', sku: 'RA10-TEE', asOf: '2026-11-19' }] }, null],
+    [{ items: [{ runId: 'r1', sku: 'RA10-TEE', asOf: '2026-11-19' }] }, { asOf: '—' }]
+  ]) {
+    const result = applyCandidateDecisionState(rows, runs, scan)
+    assert.ok(result.every((row) => row.decisionGenerated === false))
+  }
+  assert.deepEqual(applyCandidateDecisionState(null, null, null), [])
+})
+
+test('applyCandidateDecisionState 已生成行展示运行实际审批路由，未生成行保留当前策略重算值', () => {
+  const rows = buildCandidateRows({
+    items: [
+      { sku: 'AUTO', status: 'suggested', approvalRoute: 'deny' },
+      { sku: 'APPROVAL', status: 'suggested', approvalRoute: 'deny' },
+      { sku: 'DENIED', status: 'suggested', approvalRoute: 'approval' },
+      { sku: 'UNGEN', status: 'suggested', approvalRoute: 'approval' }
+    ]
+  })
+  const marked = applyCandidateDecisionState(
+    rows,
+    {
+      items: [
+        {
+          runId: 'run-auto',
+          sku: 'AUTO',
+          asOf: '2026-11-19',
+          status: 'completed',
+          approvalRoute: 'auto'
+        },
+        {
+          runId: 'run-approval',
+          sku: 'APPROVAL',
+          asOf: '2026-11-19',
+          status: 'pending_approval',
+          approvalRoute: 'approval'
+        },
+        {
+          runId: 'run-denied',
+          sku: 'DENIED',
+          asOf: '2026-11-19',
+          status: 'stopped',
+          approvalRoute: null,
+          stopReason: null
+        }
+      ]
+    },
+    { asOf: '2026-11-19' }
+  )
+  assert.deepEqual(
+    marked.map((row) => [row.sku, row.approvalRoute]),
+    [
+      ['AUTO', '自动执行'],
+      ['APPROVAL', '人工审批'],
+      ['DENIED', '拒绝执行'],
+      ['UNGEN', '人工审批']
+    ]
+  )
 })

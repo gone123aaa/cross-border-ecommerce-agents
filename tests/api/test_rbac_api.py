@@ -460,6 +460,7 @@ class TestApprovalWriteFlow:
         assert approval["route"] == "approval"
         assert approval["requiredApprovers"] == ["采购经理"]
         assert approval["status"] == "pending"
+        assert approval["runId"] == run["runId"]
 
         po_before = api.client.get(
             f"{BASE}/purchase-orders/{run['poId']}", headers=planner
@@ -485,6 +486,7 @@ class TestApprovalWriteFlow:
         assert approved_data["status"] == "approved"
         assert approved_data["decidedBy"] == "planner"
         assert approved_data["decidedAt"]
+        assert approved_data["runId"] == run["runId"]
 
         po_confirmed = api.client.get(
             f"{BASE}/purchase-orders/{run['poId']}", headers=planner

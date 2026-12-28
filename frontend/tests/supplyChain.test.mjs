@@ -85,6 +85,7 @@ test('枚举中文名与标签色覆盖全部后端枚举值', () => {
   assert.deepEqual(Object.keys(APPROVAL_ROUTE_LABELS).sort(), [
     'approval',
     'auto',
+    'deny',
     'multi_approval'
   ])
   assert.deepEqual(Object.keys(RISK_LEVEL_LABELS).sort(), ['high', 'low', 'medium'])
@@ -193,9 +194,9 @@ test('buildDemoDecisionQuery 将驼峰参数映射为后端查询键并忽略空
 })
 
 test('buildReplenishmentCandidateQuery 规范化待补货分页与状态过滤', () => {
-  assert.equal(CANDIDATE_PAGE_SIZE, 50)
+  assert.equal(CANDIDATE_PAGE_SIZE, 10)
   assert.equal(CANDIDATE_PAGE_SIZE_MAX, 200)
-  assert.deepEqual(buildReplenishmentCandidateQuery(), { page: 1, pageSize: 50 })
+  assert.deepEqual(buildReplenishmentCandidateQuery(), { page: 1, pageSize: 10 })
   assert.deepEqual(buildReplenishmentCandidateQuery({ page: 2, pageSize: 20 }), {
     page: 2,
     pageSize: 20
@@ -206,16 +207,16 @@ test('buildReplenishmentCandidateQuery 规范化待补货分页与状态过滤',
   })
   assert.deepEqual(buildReplenishmentCandidateQuery({ page: 0, pageSize: 'bad' }), {
     page: 1,
-    pageSize: 50
+    pageSize: 10
   })
   assert.deepEqual(buildReplenishmentCandidateQuery({ status: ' suggested ' }), {
     page: 1,
-    pageSize: 50,
+    pageSize: 10,
     status: 'suggested'
   })
   assert.deepEqual(buildReplenishmentCandidateQuery({ status: 'bogus' }), {
     page: 1,
-    pageSize: 50
+    pageSize: 10
   })
 })
 
@@ -302,9 +303,17 @@ test('角色操作可见性：按权限与业务状态联合判定', () => {
   assert.equal(canPerformAction('planner', 'unknownAction'), false)
   assert.equal(canPerformAction('planner', 'toString'), false)
 
-  // 草稿转采购单：需 run 权限且草稿状态为 draft
+  // 草稿转采购单：需 run 权限且草稿状态为 draft；策略拒绝的关联决策不允许生成
   assert.equal(canCreatePurchaseOrder('buyer', { status: 'draft' }), true)
   assert.equal(canCreatePurchaseOrder('planner', { status: 'draft' }), true)
+  assert.equal(
+    canCreatePurchaseOrder('planner', { status: 'draft', decision: { approvalRoute: 'auto' } }),
+    true
+  )
+  assert.equal(
+    canCreatePurchaseOrder('planner', { status: 'draft', decision: { approvalRoute: 'deny' } }),
+    false
+  )
   assert.equal(canCreatePurchaseOrder('buyer', { status: 'po_created' }), false)
   assert.equal(canCreatePurchaseOrder('viewer', { status: 'draft' }), false)
   assert.equal(canCreatePurchaseOrder('planner', null), false)
@@ -423,6 +432,19 @@ test('buildDecisionItems 生成决策指标展示项并完成格式化与标签�
   assert.equal(byKey.riskLevel.tagType, 'warning')
   assert.equal(byKey.policyVersion.label, '策略版本')
   assert.equal(byKey.policyVersion.value, 'v2')
+})
+
+test('buildDecisionItems 将策略拒绝路由展示为拒绝执行', () => {
+  const items = buildDecisionItems({
+    sku: 'TEE-RD-S',
+    asOf: '2026-03-31',
+    approvalRoute: 'deny',
+    riskLevel: 'low',
+    policyVersion: 'v3'
+  })
+  const route = items.find((item) => item.key === 'approvalRoute')
+  assert.equal(route.value, '拒绝执行')
+  assert.equal(route.tagType, 'danger')
 })
 
 test('buildDecisionItems 对缺失字段与停止预览的空调度返回占位符', () => {

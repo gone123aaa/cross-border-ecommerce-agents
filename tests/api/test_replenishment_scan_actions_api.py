@@ -408,3 +408,57 @@ def test_snapshot_run_endpoint_errors_and_permissions(
         api.client.get(f"{BASE}/purchase-orders", headers=planner).json()["data"]["total"]
         == 0
     )
+
+
+def test_candidates_route_follows_current_active_policy_and_deny_serialization(
+    api: ApiHarness, planner: dict[str, str], viewer: dict[str, str]
+) -> None:
+    """调整当前策略后推荐路由即时按新策略展示；辅助模式返回 deny。"""
+    from contexts.supply_chain.domain.models import (
+        AutonomyLevel,
+        PolicyThresholds,
+        PolicyVersion,
+    )
+    from contexts.supply_chain.infrastructure.repositories import SqlPolicyVersionRepository
+
+    _configure_mixed_master(api)
+    scan_id = _create_scan(api, planner)
+    with api.session_factory() as session:
+        repo = SqlPolicyVersionRepository(session)
+        repo.register(
+            PolicyVersion(
+                version="v2",
+                thresholds=PolicyThresholds(Decimal("5000"), Decimal("500000")),
+                autonomy_level=AutonomyLevel.SEMI_AUTO,
+            )
+        )
+        repo.activate("v2", role=Role.PLANNER)
+
+    resp = api.client.get(f"{BASE}/replenishment-candidates", headers=viewer)
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    suggested_item = next(item for item in data["items"] if item["sku"] == SKU)
+    assert suggested_item["riskLevel"] == "low"
+    assert suggested_item["approvalRoute"] == "approval"
+    # 扫描历史明细仍为扫描时快照（v1 auto）。
+    scan_items = api.client.get(
+        f"{BASE}/replenishment-scans/{scan_id}/items",
+        params={"status": "suggested"},
+        headers=planner,
+    ).json()["data"]["items"]
+    assert scan_items[0]["approvalRoute"] == "auto"
+
+    # 辅助模式下写操作策略判定为 deny。
+    with api.session_factory() as session:
+        repo = SqlPolicyVersionRepository(session)
+        repo.register(
+            PolicyVersion(
+                version="v3",
+                thresholds=PolicyThresholds(Decimal("5000"), Decimal("500000")),
+                autonomy_level=AutonomyLevel.ASSISTED,
+            )
+        )
+        repo.activate("v3", role=Role.PLANNER)
+    denied = api.client.get(f"{BASE}/replenishment-candidates", headers=viewer).json()["data"]
+    denied_item = next(item for item in denied["items"] if item["sku"] == SKU)
+    assert denied_item["approvalRoute"] == "deny"

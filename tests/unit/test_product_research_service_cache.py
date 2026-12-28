@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -26,6 +27,7 @@ from contexts.product_research.domain.models import (
     StepState,
     StepStatus,
 )
+from contexts.product_research.domain.rules import build_research_cache_key
 from contexts.product_research.infrastructure.memory_cache import MemoryResearchCache
 
 BASE_TIME = datetime(2026, 12, 24, 8, 0, tzinfo=UTC)
@@ -66,12 +68,53 @@ class _Repo:
     ) -> tuple[list[ResearchRunSummaryRecord], int]:
         return [], len(self.records)
 
+    def update_run(self, record: ResearchRunRecord) -> ResearchRunRecord:
+        for index, existing in enumerate(self.records):
+            if existing.run_id == record.run_id:
+                updated = replace(
+                    record,
+                    created_at=existing.created_at,
+                    updated_at=self._clock(),
+                )
+                self.records[index] = updated
+                return updated
+        saved = replace(record, updated_at=self._clock())
+        self.records.append(saved)
+        return saved
+
+    def append_step(self, run_id: str, step: object) -> None:
+        for index, existing in enumerate(self.records):
+            if existing.run_id != run_id:
+                continue
+            steps = list(existing.steps)
+            replaced = False
+            for position, current in enumerate(steps):
+                if current.step == step.step:
+                    steps[position] = step
+                    replaced = True
+                    break
+            if not replaced:
+                steps.append(step)
+            self.records[index] = replace(existing, steps=tuple(steps))
+            return
+
+    def mark_running_runs_failed(self, message: str) -> int:
+        count = 0
+        for index, existing in enumerate(self.records):
+            if existing.status is RunStatus.RUNNING:
+                self.records[index] = replace(
+                    existing, status=RunStatus.FAILED, message=message
+                )
+                count += 1
+        return count
+
 
 class _Orchestrator:
     """编排器替身：每次调用生成序号不同的报告，记录调用参数。"""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, Any, Any]] = []
+        self.additional_calls: list[Any] = []
         self.counter = 0
         self.raise_error: Exception | None = None
 
@@ -81,8 +124,11 @@ class _Orchestrator:
         *,
         marketplace: Any = None,
         language: Any = None,
+        additional_params: Any = None,
+        step_listener: Any = None,
     ) -> ResearchResult:
         self.calls.append((query, marketplace, language))
+        self.additional_calls.append(additional_params)
         if self.raise_error is not None:
             raise self.raise_error
         self.counter += 1
@@ -92,7 +138,7 @@ class _Orchestrator:
             intent=Intent.FULL_PIPELINE,
             keyword=query,
             marketplace=resolved,
-            additional_params={},
+            additional_params=dict(additional_params or {}),
         )
         output = StepOutput(
             step=PipelineStep.MARKET_OVERVIEW,
@@ -135,6 +181,8 @@ class _QnaOrchestrator(_Orchestrator):
         *,
         marketplace: Any = None,
         language: Any = None,
+        additional_params: Any = None,
+        step_listener: Any = None,
     ) -> ResearchResult:
         self.calls.append((query, marketplace, language))
         if self.raise_error is not None:
@@ -309,3 +357,138 @@ def test_cache_hit_does_not_call_orchestrator_even_if_it_would_fail() -> None:
     second = service.create_run("宠物饮水机", created_by="planner")
     assert second.cached is True
     assert second.report == first.report
+
+
+class _RecordingCache(MemoryResearchCache):
+    """记录 get/set 缓存键的缓存替身（用于核对缓存键口径）。"""
+
+    def __init__(self) -> None:
+        super().__init__(ttl_hours=6)
+        self.recorded: list[tuple[str, str]] = []
+
+    def get(self, key: str):  # type: ignore[override]
+        self.recorded.append(("get", key))
+        return super().get(key)
+
+    def set(self, key: str, record: ResearchRunRecord):  # type: ignore[override]
+        self.recorded.append(("set", key))
+        return super().set(key, record)
+
+
+def test_without_additional_params_cache_key_matches_legacy_options() -> None:
+    """不传显式参数时缓存键与旧 options 口径完全一致（向后兼容）。"""
+    clock = _Clock()
+    repo = _Repo(clock)
+    orch = _Orchestrator()
+    cache = _RecordingCache()
+    service = ProductResearchService(
+        orchestrator=orch,  # type: ignore[arg-type]
+        repository=repo,  # type: ignore[arg-type]
+        cache=cache,
+    )
+
+    service.create_run("宠物饮水机", created_by="planner")
+
+    legacy_options = json.dumps(
+        {"dataSource": "scraper", "steps": None, "overseasSources": []},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    expected_key = build_research_cache_key(
+        "宠物饮水机", None, None, options=legacy_options
+    )
+    assert cache.recorded == [("get", expected_key), ("set", expected_key)]
+
+
+def test_additional_params_cache_isolation_and_pass_through() -> None:
+    """使用显式参数时按参数隔离缓存，并将非空参数透传给编排器。"""
+    service, orch, _, _, _ = _make_service()
+
+    first = service.create_run("宠物饮水机", created_by="planner")
+    second = service.create_run(
+        "宠物饮水机", created_by="planner", additional_params={"selling_price": 29.99}
+    )
+    third = service.create_run(
+        "宠物饮水机", created_by="planner", additional_params={"selling_price": 29.99}
+    )
+
+    assert len(orch.calls) == 2
+    assert first.cached is False
+    assert second.cached is False
+    assert third.cached is True
+    assert orch.additional_calls == [None, {"selling_price": 29.99}]
+    assert second.intent_result.additional_params == {"selling_price": 29.99}
+
+
+def test_empty_additional_params_equivalent_to_not_passing() -> None:
+    """空字典/空值参数不纳入缓存键、不向编排器透传，与不传行为一致。"""
+    service, orch, _, _, _ = _make_service()
+
+    first = service.create_run(
+        "宠物饮水机",
+        created_by="planner",
+        additional_params={"selling_price": None, "timeframe": "   "},
+    )
+    second = service.create_run("宠物饮水机", created_by="planner", additional_params={})
+
+    assert len(orch.calls) == 1
+    assert first.cached is False
+    assert second.cached is True
+    assert orch.additional_calls == [None]
+
+
+def test_start_run_returns_running_record_and_execute_finishes_it() -> None:
+    """缓存未命中时 start_run 先返回 running 记录，execute_run 完成后更新终态并写缓存。"""
+    service, orch, repo, _, cache = _make_service()
+
+    running, plan = service.start_run("宠物饮水机", created_by="planner")
+    assert running.status is RunStatus.RUNNING
+    assert running.steps == ()
+    assert running.report == ""
+    assert plan is not None
+    assert plan.cache_key is not None
+
+    final = service.execute_run(running.run_id, plan)
+    assert final.status is RunStatus.COMPLETED
+    assert final.report == "# 报告 1"
+    assert final.llm_calls == 3
+    assert len(final.steps) == 1
+    assert len(orch.calls) == 1
+    assert len(repo.records) == 1
+    assert cache is not None
+    assert cache.stats().entries == 1
+
+    hit, no_plan = service.start_run("宠物饮水机", created_by="buyer")
+    assert hit.status is RunStatus.COMPLETED
+    assert hit.cached is True
+    assert no_plan is None
+
+
+def test_execute_run_marks_failed_when_orchestrator_build_raises() -> None:
+    """编排器工厂构建异常时执行仍落 failed 并写入原因，不留下 running 记录。"""
+    clock = _Clock()
+    repo = _Repo(clock)
+    cache = MemoryResearchCache(ttl_hours=6, now=clock)
+
+    def _broken_factory(source: str):
+        raise RuntimeError(f"adapter build failed: {source}")
+
+    service = ProductResearchService(
+        orchestrator=_Orchestrator(),  # type: ignore[arg-type]
+        repository=repo,  # type: ignore[arg-type]
+        cache=cache,
+        orchestrator_factory=_broken_factory,
+    )
+
+    running, plan = service.start_run("宠物饮水机", created_by="planner")
+    assert running.status is RunStatus.RUNNING
+    assert plan is not None
+
+    final = service.execute_run(running.run_id, plan)
+
+    assert final.status is RunStatus.FAILED
+    assert "adapter build failed" in final.message
+    assert final.steps == ()
+    assert repo.records[-1].status is RunStatus.FAILED
+    assert cache.stats().entries == 0
