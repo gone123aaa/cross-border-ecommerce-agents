@@ -227,7 +227,11 @@ def test_operating_mode_decision_differs_by_mode() -> None:
 
 
 def test_guard_explanation_replaces_unproven_claims() -> None:
-    """解释守卫：无证据因果/确定结论替换为待验证提示并记录命中词。"""
+    """解释守卫：具体断言替换为待验证提示并记录命中词（第 203 轮用户批准语义变更）。
+
+    第 203 轮按用户批准方案 1 对齐利润纪律：移除裸常用词（导致/证明/浪费/必然/
+    caused/proves），仅保留具体断言短语并新增否定语境保留与最长优先。
+    """
     from contexts.ads_operations.domain.rules import guard_explanation
 
     clean_text, clean_hits = guard_explanation("ACOS 14.71%，请检查搜索词相关性。")
@@ -238,12 +242,25 @@ def test_guard_explanation_replaces_unproven_claims() -> None:
     assert "【待验证假设】" in cleaned
     assert "平台错误" not in cleaned
     assert "已证实" not in cleaned
-    assert "证明" not in cleaned
-    assert {"平台错误", "导致", "完全无效", "已证实", "证明", "浪费"} <= set(hits)
+    assert "完全无效" not in cleaned
+    assert set(hits) == {"平台错误", "完全无效", "已证实"}
+    # 第 203 轮语义变更：裸常用词不再替换、不进入 hits
+    assert "导致" in cleaned and "证明" in cleaned and "浪费" in cleaned
+    for bare in ("导致", "证明", "浪费", "必然"):
+        assert bare not in hits
 
-    english, english_hits = guard_explanation("This proves the ads caused waste.")
-    assert "【待验证假设】" in english
-    assert english_hits
+    english = "This is a platform error; payment has been received; cost has been reversed."
+    guarded, english_hits = guard_explanation(english)
+    assert "【待验证假设】" in guarded
+    assert english_hits == (
+        "platform error",
+        "payment has been received",
+        "cost has been reversed",
+    )
+    # 裸词英文不再替换（第 203 轮用户批准语义变更）
+    bare_english, bare_hits = guard_explanation("This proves the ads caused waste.")
+    assert bare_english == "This proves the ads caused waste."
+    assert bare_hits == ()
 
 
 def test_budget_cap_golden_and_validation() -> None:
@@ -469,33 +486,138 @@ def test_g3_local_filter_dropped_rows_and_truncated_coverage_details() -> None:
 
 
 def test_n2_guard_explanation_replaces_mixed_case_variants_case_insensitively() -> None:
-    """N2：守卫检测与替换统一大小写不敏感，混合大小写命中一律替换且 hits 为词表原词。"""
+    """N2：守卫检测与替换统一大小写不敏感（第 203 轮用户批准语义变更后保留 IGNORECASE）。"""
     from contexts.ads_operations.domain.rules import guard_explanation
 
     mixed = (
-        "This Proves ads CaUsed waste; Confirmed Ineffective result; "
-        "Platform Error And OverCharge 说明。"
+        "This Platform Error And OverCharge; "
+        "Confirmed Ineffective; Payment Has Been Received 说明。"
     )
     cleaned, hits = guard_explanation(mixed)
     assert "【待验证假设】" in cleaned
-    assert "Proves" not in cleaned
-    assert "CaUsed" not in cleaned
-    assert "Confirmed Ineffective" not in cleaned
     assert "Platform Error" not in cleaned
     assert "OverCharge" not in cleaned
-    for residual in ("proves", "caused", "confirmed ineffective", "platform error", "overcharge"):
+    assert "Confirmed Ineffective" not in cleaned
+    assert "Payment Has Been Received" not in cleaned
+    for residual in ("platform error", "overcharge", "confirmed ineffective"):
         assert residual not in cleaned.lower()
     assert {
-        "proves",
-        "caused",
-        "confirmed ineffective",
         "platform error",
         "overcharge",
+        "confirmed ineffective",
+        "payment has been received",
     } <= set(hits)
     # 多次出现全部替换：精确大小写与任意混合均替换
-    repeated, repeated_hits = guard_explanation("proves 与 PrOvEs 与 PROVES")
-    assert "proves" not in repeated.lower()
-    assert repeated_hits == ("proves",)
+    repeated, repeated_hits = guard_explanation(
+        "Platform Error 与 pLaTfOrM eRrOr 与 PLATFORM ERROR"
+    )
+    assert "platform error" not in repeated.lower()
+    assert repeated_hits == ("platform error",)
     # 未命中文本原样返回
     untouched, untouched_hits = guard_explanation("ROAS 8.0，数据正常。")
     assert untouched == "ROAS 8.0，数据正常。" and untouched_hits == ()
+
+
+def test_n2_round203_guard_removes_bare_words_and_adds_profit_discipline_phrases() -> None:
+    """第 203 轮用户批准语义变更：裸常用词放开；具体断言与利润纪律短语拦截。"""
+    from contexts.ads_operations.domain.rules import guard_explanation
+
+    # (b) 裸常用词非否定：不替换、不进入 hits
+    for bare in (
+        "该广告导致转化率下降，证明素材需要优化。",
+        "低转化关键词必然浪费预算。",
+        "This proves the ads caused waste.",
+        "caused by campaign adjustment, this waste is expected.",
+    ):
+        cleaned, hits = guard_explanation(bare)
+        assert cleaned == bare
+        assert hits == ()
+
+    # (d) 新增利润纪律短语：替换并记录词表原词
+    cases = [
+        ("平台原因导致库存积压。", "平台原因导致"),
+        ("由于平台政策变化，费用上升。", "由于平台"),
+        ("The platform fault caused the delay.", "platform fault"),
+        ("This is due to the platform.", "due to the platform"),
+        ("This is because of the platform.", "because of the platform"),
+        ("The delay was caused by the platform.", "caused by the platform"),
+        ("payment received by merchant", "payment received"),
+        ("funds received by merchant", "funds received"),
+        ("cost reversed in settlement", "cost reversed"),
+        ("platform overcharge detected", "platform overcharge"),
+        ("platform overcharged the seller", "platform overcharged"),
+    ]
+    for text, phrase in cases:
+        cleaned, hits = guard_explanation(text)
+        assert "【待验证假设】" in cleaned, text
+        assert phrase in hits, (text, hits)
+        assert phrase.lower() not in cleaned.lower(), text
+
+    # overcharge/overcharged 为保留的领域术语：非否定替换、否定不替换
+    cleaned, hits = guard_explanation(
+        "No overcharge was recorded. The audit team later confirmed overcharged fees are noted."
+    )
+    assert "No overcharge" in cleaned
+    assert "overcharged" not in cleaned.lower()
+    assert "overcharged" in hits and "overcharge" not in hits
+
+
+def test_n2_round203_guard_keeps_negated_occurrences_and_longest_match_wins() -> None:
+    """第 203 轮：否定语境不替换（hits 仅记非否定命中）；最长优先避免嵌套撕碎。"""
+    from contexts.ads_operations.domain.rules import guard_explanation
+
+    # (c) 否定语境：不替换、不进入 hits
+    for safe in (
+        "不认定平台多收费，也不代表平台错误。",
+        "并未确认已收款，也不能认为已到账，不得预设已冲回成本。",
+        "We found no overcharge and no platform error; "
+        "payment has not been received; cost has not been reversed.",
+        "该结论不代表完全无效，也不是平台原因导致。",
+        "No platform overcharge was found.",
+        "We found no funds received records and no cost reversed entries.",
+        "The test failed to prove any platform error.",
+    ):
+        cleaned, hits = guard_explanation(safe)
+        assert cleaned == safe, safe
+        assert hits == (), safe
+
+    # 同句：否定出现保留，非否定出现替换；hits 只记该词一次
+    mixed = "不认定平台多收费；但该记录显示平台多收费。"
+    cleaned, hits = guard_explanation(mixed)
+    assert "不认定平台多收费" in cleaned
+    assert "【待验证假设】" in cleaned
+    assert cleaned.count("平台多收费") == 1
+    assert hits == ("平台多收费",)
+
+    english_mixed = (
+        "No overcharge was found in the detailed reconciliation. "
+        "Later the platform overcharge is obvious."
+    )
+    cleaned_en, hits_en = guard_explanation(english_mixed)
+    assert "No overcharge" in cleaned_en
+    assert "【待验证假设】" in cleaned_en
+    assert "platform overcharge" in hits_en
+    assert "overcharge" not in hits_en
+
+    # (f) 最长优先："platform overcharged" 整体替换，不残留 dangling 'd'
+    longest, longest_hits = guard_explanation("platform overcharged the seller")
+    assert longest == "【待验证假设】 the seller"
+    assert longest_hits == ("platform overcharged",)
+    mixed_case, mixed_hits = guard_explanation("The Platform OverCharged the seller")
+    assert mixed_case == "The 【待验证假设】 the seller"
+    assert mixed_hits == ("platform overcharged",)
+    assert guard_explanation("overcharged")[0] == "【待验证假设】"
+    assert guard_explanation("overcharge")[0] == "【待验证假设】"
+    many, many_hits = guard_explanation(
+        "platform overcharged platform overcharge overcharged overcharge"
+    )
+    assert many == "【待验证假设】 【待验证假设】 【待验证假设】 【待验证假设】"
+    assert set(many_hits) == {
+        "platform overcharged",
+        "platform overcharge",
+        "overcharged",
+        "overcharge",
+    }
+    # 幂等：守卫后文本再次守卫无新增命中
+    again, again_hits = guard_explanation(many)
+    assert again == many and again_hits == ()

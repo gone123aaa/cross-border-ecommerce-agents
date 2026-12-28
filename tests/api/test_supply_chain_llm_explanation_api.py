@@ -126,12 +126,13 @@ def test_enabled_generates_guards_persists_and_deduplicates(tmp_path) -> None:
         assert data["guarded"] is True
         assert "【待验证假设】" in data["text"]
         assert "已证实" not in data["text"]
-        assert "导致" not in data["text"]
         assert "72" in data["text"]
         assert "2808" in data["text"]
         assert "auto" in data["text"]
         assert "已证实" in data["replacedClaims"]
-        assert "导致" in data["replacedClaims"]
+        # 第 203 轮用户批准语义变更：裸常用词「导致/浪费」不再替换、不进入 replacedClaims
+        assert "导致" in data["text"]
+        assert "导致" not in data["replacedClaims"]
         assert data["degraded"] is False
         assert data["model"] == "gpt-test-model"
         assert data["savedAt"]

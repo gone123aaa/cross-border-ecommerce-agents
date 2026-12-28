@@ -382,24 +382,68 @@ def test_custom_policy_thresholds_route_medium_amount_to_approval():
 
 
 def test_n2_guard_explanation_case_insensitive_and_consistent_with_ads() -> None:
-    """N2：供应链守卫大小写不敏感，且与模块四守卫输出逐字一致（191 一致性延续）。"""
+    """N2/第 203 轮：供应链守卫与模块四逐字一致（大小写、否定语境、最长优先、词表纪律）。"""
     from contexts.ads_operations.domain.rules import guard_explanation as ads_guard
     from contexts.supply_chain.domain.rules import guard_explanation as supply_guard
 
     samples = [
         (
-            "This Proves ads CaUsed waste; Confirmed Ineffective result; "
-            "Platform Error And OverCharge 说明。"
+            "This Platform Error And OverCharge; Confirmed Ineffective; "
+            "Payment Has Been Received 说明。"
         ),
-        "proves 与 PrOvEs 与 PROVES",
+        "This proves the ads caused waste.",
+        "该广告导致转化率下降，证明素材需要优化。",
+        "低转化关键词必然浪费预算。",
+        "不认定平台多收费，也不代表平台错误。",
+        "We found no overcharge and no platform error.",
+        "We found no funds received records and no cost reversed entries.",
+        "平台原因导致库存积压，由于平台政策变化。",
+        "platform overcharged the seller by 100 USD",
+        "The Platform OverCharged the seller",
         "SKU TEE-RD-S 建议补货 72 件，已证实且导致浪费。",
         "ROAS 8.0，数据正常。",
     ]
     for sample in samples:
         assert supply_guard(sample) == ads_guard(sample)
 
-    cleaned, hits = supply_guard("This Proves ads CaUsed waste.")
+    cleaned, hits = supply_guard(
+        "This Platform Error And Confirmed Ineffective result; prose 导致浪费。"
+    )
     assert "【待验证假设】" in cleaned
-    for residual in ("proves", "caused"):
+    for residual in ("platform error", "confirmed ineffective"):
         assert residual not in cleaned.lower()
-    assert {"proves", "caused"} <= set(hits)
+    assert {"platform error", "confirmed ineffective"} <= set(hits)
+    # 裸常用词不替换（第 203 轮用户批准语义变更）
+    assert "导致" in cleaned and "浪费" in cleaned
+    assert "导致" not in hits and "浪费" not in hits
+
+
+def test_n2_round203_supply_guard_negation_and_longest_match() -> None:
+    """第 203 轮：供应链守卫否定语境保留与最长优先替换与模块四一致。"""
+    from contexts.ads_operations.domain.rules import guard_explanation as ads_guard
+    from contexts.supply_chain.domain.rules import guard_explanation as supply_guard
+
+    cases = [
+        ("不认定平台多收费，也不代表平台错误。", (), "不认定平台多收费，也不代表平台错误。"),
+        (
+            "We found no platform overcharge.",
+            (),
+            "We found no platform overcharge.",
+        ),
+        (
+            "However, platform overcharged the seller.",
+            ("platform overcharged",),
+            "However, 【待验证假设】 the seller.",
+        ),
+        ("平台原因导致库存积压。", ("平台原因导致",), "【待验证假设】库存积压。"),
+        (
+            "The delay was caused by the platform.",
+            ("caused by the platform",),
+            "The delay was 【待验证假设】.",
+        ),
+        ("This proves the ads caused waste.", (), "This proves the ads caused waste."),
+    ]
+    for text, expected_hits, expected_cleaned in cases:
+        supply_result = supply_guard(text)
+        assert supply_result == ads_guard(text)
+        assert supply_result == (expected_cleaned, expected_hits)

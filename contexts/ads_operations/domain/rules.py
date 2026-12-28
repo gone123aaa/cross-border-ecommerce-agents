@@ -542,28 +542,69 @@ def build_operating_mode_decision(mode: OperatingMode) -> OperatingModeDecision:
 _EXPLANATION_GUARDS: tuple[tuple[str, str], ...] = (
     ("平台错误", "platform_error"),
     ("平台多收费", "platform_overcharge"),
+    ("平台原因导致", "causal_claim"),
+    ("由于平台", "causal_claim"),
     ("已收款", "payment_received"),
     ("已到账", "payment_arrived"),
     ("已冲回成本", "cost_reversed"),
     ("已证实", "confirmed_claim"),
-    ("证明", "prove_claim"),
-    ("导致", "causal_claim"),
-    ("必然", "certain_claim"),
     ("一定无效", "certain_ineffective"),
     ("完全无效", "certain_ineffective"),
-    ("浪费", "waste_claim"),
     ("platform error", "platform_error"),
+    ("platform fault", "platform_error"),
+    ("platform overcharge", "platform_overcharge"),
+    ("platform overcharged", "platform_overcharge"),
     ("overcharge", "platform_overcharge"),
+    ("overcharged", "platform_overcharge"),
+    ("caused by the platform", "causal_claim"),
+    ("due to the platform", "causal_claim"),
+    ("because of the platform", "causal_claim"),
     ("payment has been received", "payment_received"),
+    ("payment received", "payment_received"),
+    ("funds received", "payment_received"),
     ("cost has been reversed", "cost_reversed"),
-    ("proves", "prove_claim"),
-    ("caused", "causal_claim"),
+    ("cost reversed", "cost_reversed"),
     ("confirmed ineffective", "certain_ineffective"),
 )
+_NEGATION_MARKERS: tuple[str, ...] = (
+    "不",
+    "未",
+    "非",
+    "无",
+    "没有",
+    "不能",
+    "不得",
+    "无法",
+    "并非",
+    "不代表",
+    "不要",
+    "禁止",
+    "切勿",
+)
+_EN_NEGATION_RE = re.compile(
+    r"\b(?:not|no|never|without|cannot|can't|isn't|aren't|doesn't|don't|didn't|"
+    r"won't|shouldn't|mustn't|nor|neither|unable)\b|\bfail(?:s|ed)?\s+to\b",
+    re.IGNORECASE,
+)
+
+
+def _is_negated(text: str, start: int, term: str) -> bool:
+    """判断命中词前文是否存在否定语境，避免误伤「不认定平台多收费」等合规表述。"""
+    if term.isascii():
+        prefix = text[max(0, start - 36) : start]
+        return bool(_EN_NEGATION_RE.search(prefix))
+    prefix = text[max(0, start - 10) : start]
+    return any(marker in prefix for marker in _NEGATION_MARKERS)
 
 
 def guard_explanation(text: str) -> tuple[str, tuple[str, ...]]:
     """解释守卫：把无证据因果/确定结论替换为待验证提示，并返回命中词。
+
+    第 203 轮用户批准语义变更（对齐利润纪律）：
+    - 词表仅保留具体断言/领域短语，移除裸常用词（导致/证明/浪费/必然/caused/proves）；
+    - 命中位置前文为否定语境时不替换；hits 仅记录至少有一次非否定命中的词表原词；
+    - 按词长降序应用（最长优先），避免 "platform overcharged" 被 "overcharged" 先撕碎；
+    - 检测与替换大小写不敏感；替换文案固定为「【待验证假设】」。
 
     Args:
         text: 模型生成的解释文本。
@@ -572,14 +613,28 @@ def guard_explanation(text: str) -> tuple[str, tuple[str, ...]]:
         (守卫后的文本, 命中的替换词元组)。
     """
     cleaned = str(text or "")
-    hits: list[str] = []
-    for phrase, _code in _EXPLANATION_GUARDS:
-        # N2：检测与替换统一大小写不敏感（混合大小写命中同样替换为待验证提示）
+    hit_phrases: set[str] = set()
+    for phrase, _code in sorted(
+        _EXPLANATION_GUARDS, key=lambda item: len(item[0]), reverse=True
+    ):
         pattern = re.compile(re.escape(phrase), re.IGNORECASE)
-        if pattern.search(cleaned):
-            hits.append(phrase)
-            cleaned = pattern.sub("【待验证假设】", cleaned)
-    return cleaned, tuple(hits)
+        pieces: list[str] = []
+        last = 0
+        replaced_any = False
+        for match in pattern.finditer(cleaned):
+            if _is_negated(cleaned, match.start(), phrase):
+                continue
+            pieces.append(cleaned[last : match.start()])
+            pieces.append("【待验证假设】")
+            last = match.end()
+            replaced_any = True
+        if not replaced_any:
+            continue
+        pieces.append(cleaned[last:])
+        cleaned = "".join(pieces)
+        hit_phrases.add(phrase)
+    hits = tuple(phrase for phrase, _ in _EXPLANATION_GUARDS if phrase in hit_phrases)
+    return cleaned, hits
 
 
 def compute_budget_cap(
