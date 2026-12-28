@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from contexts.ads_operations.infrastructure.fake_ad_adapter import sample_ad_rows
@@ -24,6 +26,8 @@ def _experiment_payload(key: str = "casual clothing") -> dict:
         "stopLine": "点击连续 3 天下降 30%",
         "owner": "广告运营",
         "rollbackAction": "恢复原竞价",
+        "reason": "降低无效花费，提升 ACOS 表现",
+        "observationWindow": "观察 7 天，期间不做其他改动",
         "interferenceNotes": ["大促"],
     }
 
@@ -185,7 +189,7 @@ class TestDecisionAndDrilldownApi:
 
 
 class TestExperimentsApi:
-    """实验单创建、列表/详情、审批与执行拒绝。"""
+    """ACC-036：单变量实验单（含停止线与回退动作等 8 要素）创建、列表/详情、审批与执行拒绝。"""
 
     def test_experiment_workflow_and_execute_rejection(
         self,
@@ -204,6 +208,8 @@ class TestExperimentsApi:
         assert created["experimentId"].startswith("exp-")
         assert created["guardrailMetrics"] == ["clicks", "attributed_orders"]
         assert created["observationLimits"]
+        assert created["reason"] == "降低无效花费，提升 ACOS 表现"
+        assert created["observationWindow"] == "观察 7 天，期间不做其他改动"
         exp_id = created["experimentId"]
 
         listing = api.client.get(f"{BASE}/experiments", headers=viewer)
@@ -297,12 +303,23 @@ class TestExperimentsApi:
             {"guardrailMetrics": []},
             {"budgetCapCents": -1},
             {"stopLine": ""},
+            {"reason": ""},
+            {"observationWindow": ""},
         ],
     )
     def test_experiment_validation_returns_400(
         self, api: ApiHarness, buyer: dict[str, str], patch: dict
     ) -> None:
         payload = {**_experiment_payload(), **patch}
+        resp = api.client.post(f"{BASE}/experiments", json=payload, headers=buyer)
+        assert resp.status_code == 400, resp.text
+
+    @pytest.mark.parametrize("missing", ["reason", "observationWindow"])
+    def test_experiment_missing_why_or_duration_returns_400(
+        self, api: ApiHarness, buyer: dict[str, str], missing: str
+    ) -> None:
+        payload = _experiment_payload()
+        payload.pop(missing)
         resp = api.client.post(f"{BASE}/experiments", json=payload, headers=buyer)
         assert resp.status_code == 400, resp.text
 
@@ -410,3 +427,43 @@ class TestP2DecisionApi:
             headers=buyer,
         )
         assert bad_stock.status_code == 400
+
+
+def test_explain_llm_failure_logs_warning_without_sensitive_data(
+    tmp_path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """模块四 LLM 异常降级产生 warning 日志：含 analysis_id 与异常类型，无敏感信息。"""
+
+    class FailingExplainer:
+        def explain(self, *, system_prompt: str, user_prompt: str) -> str:
+            raise RuntimeError("ads-secret-token response-body-secret")
+
+    harness = ApiHarness(
+        tmp_path,
+        ads_explainer=FailingExplainer(),
+        ads_llm_explanation_enabled=True,
+    )
+    harness.ads_traffic.rows = sample_ad_rows()
+    try:
+        headers = harness.login_headers("planner")
+        analysis_id = _create_analysis(harness, headers)
+        with caplog.at_level(logging.WARNING):
+            resp = harness.client.post(
+                f"{BASE}/analyses/{analysis_id}/explain", headers=headers
+            )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["mode"] == "deterministic"
+        assert data["degraded"] is True
+
+        warnings = [
+            record for record in caplog.records if record.levelno == logging.WARNING
+        ]
+        assert warnings
+        text = "\n".join(record.getMessage() for record in warnings)
+        assert analysis_id in text
+        assert "RuntimeError" in text
+        assert "ads-secret-token" not in caplog.text
+        assert "response-body-secret" not in caplog.text
+    finally:
+        harness.close()

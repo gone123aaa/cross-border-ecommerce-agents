@@ -11,6 +11,7 @@ from contexts.ads_operations.domain.models import (
     AdDimension,
     AdTrafficQuery,
     AdTrafficRow,
+    ExperimentOrder,
     IncomparableAggregationError,
 )
 from contexts.ads_operations.domain.rules import (
@@ -361,3 +362,107 @@ def test_search_term_review_flags_clues_and_escalates_without_auto_negative() ->
     empty_rules = review_search_terms(["plain shirt"])
     assert empty_rules.items[0].status == "manual_review"
     assert empty_rules.status == "manual_review"
+
+
+def _experiment_kwargs(**overrides):
+    base = {
+        "experiment_id": "exp-1",
+        "object_type": "keyword",
+        "object_key": "casual clothing",
+        "current_state": "ACOS 24%",
+        "change_factor": "bid",
+        "primary_change": "仅下调关键词竞价 10%",
+        "primary_metric": "acos",
+        "guardrail_metrics": ("clicks", "attributed_orders"),
+        "budget_cap_cents": 30000,
+        "stop_line": "点击连续 3 天下降 30%",
+        "owner": "广告运营",
+        "rollback_action": "恢复原竞价",
+    }
+    base.update(overrides)
+    return base
+
+
+def test_g1_experiment_requires_reason_and_observation_window() -> None:
+    """G1：新建实验单必须提供为什么改与观察多久；历史缺失负载可兼容构造。"""
+    with pytest.raises(ValueError):
+        ExperimentOrder(**_experiment_kwargs())
+    with pytest.raises(ValueError):
+        ExperimentOrder(**_experiment_kwargs(reason="降低无效花费"))
+    with pytest.raises(ValueError):
+        ExperimentOrder(**_experiment_kwargs(observation_window="观察 7 天"))
+    with pytest.raises(ValueError):
+        ExperimentOrder(**_experiment_kwargs(reason="   ", observation_window="观察 7 天"))
+
+    created = ExperimentOrder(
+        **_experiment_kwargs(reason="降低无效花费", observation_window="观察 7 天后复盘")
+    )
+    assert created.reason == "降低无效花费"
+    assert created.observation_window == "观察 7 天后复盘"
+
+    legacy = ExperimentOrder(**_experiment_kwargs(legacy_payload=True))
+    assert legacy.reason == ""
+    assert legacy.observation_window == ""
+
+
+def test_g2_observation_cutoff_uses_query_boundary_and_window() -> None:
+    """G2：观察截点取查询截止日与归因窗口（无行级 business_date 不伪造）。"""
+    from contexts.ads_operations.domain.rules import build_observation_cutoff
+
+    cutoff = build_observation_cutoff(
+        AdTrafficQuery(
+            dimension=AdDimension.KEYWORDS,
+            date_from=date(2025, 11, 1),
+            date_to=date(2025, 11, 30),
+            attribution_window_days=7,
+        )
+    )
+    assert cutoff.date_to == date(2025, 11, 30)
+    assert cutoff.attribution_window_days == 7
+    assert "最近 7 天订单归因可能未成熟" in cutoff.maturity_note
+    assert "勿对未成熟区间下确定性结论" in cutoff.maturity_note
+
+    unspecified = build_observation_cutoff(AdTrafficQuery())
+    assert unspecified.date_to is None
+    assert unspecified.attribution_window_days is None
+    assert "勿对未成熟区间下确定性结论" in unspecified.maturity_note
+
+
+def test_g3_local_filter_dropped_rows_and_truncated_coverage_details() -> None:
+    """G3：本地过滤丢弃行产出质量码与计数；截断警示附 total/fetched/已覆盖活动数。"""
+    query = AdTrafficQuery(
+        dimension=AdDimension.KEYWORDS,
+        currency="USD",
+        attribution_window_days=7,
+    )
+    rows = [
+        _row(campaign_id=1, keyword_text="a"),
+        _row(campaign_id=2, keyword_text="b"),
+        _row(campaign_id=2, keyword_text="c"),
+    ]
+    issues = check_data_quality(
+        rows,
+        query,
+        truncated=True,
+        total=500,
+        fetched=40,
+        dropped_by_currency=3,
+        dropped_by_window=2,
+    )
+    by_code = {issue.code: issue for issue in issues}
+    dropped = by_code["local_filter_dropped_rows"]
+    assert dropped.severity == "warning"
+    assert "丢弃 5 行" in dropped.message
+    assert "USD" in dropped.message
+    assert "7 天" in dropped.message
+    assert "3 行" in dropped.message
+    assert "2 行" in dropped.message
+
+    truncated = by_code["pagination_truncated"]
+    assert "total=500" in truncated.message
+    assert "已拉取 40 行" in truncated.message
+    assert "已覆盖活动 2 个" in truncated.message
+    assert "可能少采高花费活动" in truncated.message
+
+    no_drop = check_data_quality([_row()], AdTrafficQuery())
+    assert "local_filter_dropped_rows" not in {issue.code for issue in no_drop}

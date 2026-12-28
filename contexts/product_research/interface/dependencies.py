@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from threading import RLock
 
 from fastapi import Depends, Request
 from sqlalchemy.orm import Session, sessionmaker
@@ -105,6 +106,8 @@ class ProductResearchContainer:
         """
         self._settings = settings
         self._session_factory = session_factory
+        # 懒初始化锁：并发请求首次装配基础适配器时只创建一次（第 193 轮 O3）。
+        self._init_lock = RLock()
         self._llm_override = llm
         self._amazon_override = amazon
         self._trend_override = trend
@@ -148,7 +151,12 @@ class ProductResearchContainer:
         )
 
     def _resolve_adapters(self) -> tuple[object, ...]:
-        """懒加载 LLM、Amazon、趋势与 P1 四个适配器（首次调用时创建）。
+        """懒加载 LLM、Amazon、趋势与 P1 四个适配器（线程安全包装）。"""
+        with self._init_lock:
+            return self._resolve_adapters_locked()
+
+    def _resolve_adapters_locked(self) -> tuple[object, ...]:
+        """懒加载基础适配器（调用方持锁）；真实适配器共享 HTTP 客户端。
 
         Returns:
             (llm, amazon, trend, category, review, keyword, supplier) 七元组；
@@ -265,27 +273,46 @@ class ProductResearchContainer:
         )
 
     def _resolve_okdata(self) -> object:
-        """懒创建 OKData 适配器（无 Key 时仍返回适配器，调用时按 fallback 降级）。"""
-        if self._okdata_override is not None:
-            return self._okdata_override
-        if self._okdata is None:
-            self._okdata_client = OkDataHttpClient(
-                self._settings.okdata_base_url,
-                self._settings.okdata_api_key,
-                timeout_seconds=self._settings.crawler_timeout_seconds * 3,
-                max_calls=self._settings.research_okdata_max_calls_per_run,
-            )
-            self._okdata = OkDataResearchAdapter(self._okdata_client)
-        return self._okdata
+        """懒创建 OKData 适配器（线程安全；无 Key 时仍返回适配器，调用时按 fallback 降级）。"""
+        with self._init_lock:
+            if self._okdata_override is not None:
+                return self._okdata_override
+            if self._okdata is None:
+                self._okdata_client = OkDataHttpClient(
+                    self._settings.okdata_base_url,
+                    self._settings.okdata_api_key,
+                    timeout_seconds=self._settings.crawler_timeout_seconds * 3,
+                    max_calls=self._settings.research_okdata_max_calls_per_run,
+                )
+                self._okdata = OkDataResearchAdapter(self._okdata_client)
+            return self._okdata
 
     def _build_orchestrator(self, source: str) -> ProductResearchOrchestrator:
-        """按数据源选择组装编排器：scraper / okdata / auto。"""
-        llm, amazon, trend, category, review, keyword, supplier = (
+        """按数据源选择组装编排器：scraper / okdata / auto。
+
+        LLM 预算与 OKData 调用计数按运行作用域隔离（第 193 轮 O3）：
+        - 注入覆盖适配器由调用方持有并共享（测试/自定义）；
+        - 真实 LLM 适配器每次构建运行级实例（共享 HTTP 客户端、独立 LLMCallBudget）；
+        - 真实 OKData 适配器每次构建运行级客户端（共享 HTTP 客户端、独立计数/费用），
+          不再对共享客户端执行 reset_run()，避免并发运行互相清零。
+        """
+        base_llm, amazon, trend, category, review, keyword, supplier = (
             self._resolve_adapters()
         )
-        okdata = self._resolve_okdata()
-        if self._okdata_client is not None:
-            self._okdata_client.reset_run()
+        if self._llm_override is not None:
+            llm = base_llm
+        elif isinstance(base_llm, OpenAICompatibleLLMAdapter):
+            llm = base_llm.new_run_adapter()
+        else:  # 自定义注入对象未提供运行级复制能力时保持共享
+            llm = base_llm
+        if self._okdata_override is not None:
+            okdata = self._okdata_override
+        else:
+            self._resolve_okdata()
+            if self._okdata_client is not None:
+                okdata = OkDataResearchAdapter(self._okdata_client.new_run_client())
+            else:  # pragma: no cover - _resolve_okdata 已保证存在
+                okdata = self._okdata
         overseas = okdata
         if source == "okdata":
             return ProductResearchOrchestrator(

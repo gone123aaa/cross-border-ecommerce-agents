@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import threading
 import uuid
 from collections.abc import Sequence
@@ -926,88 +927,95 @@ class SupplyChainService:
             LLMExplanationUnavailableError: 开关未开启或运行非终态（接口层映射 409）。
         """
         check_permission(role, Permission.RUN)
-        run = self._runs.get(run_id)
-        if run is None:
-            raise ValueError("运行记录不存在")
-        if not self._llm_explanation_enabled:
-            raise LLMExplanationUnavailableError(
-                "未启用供应链 LLM 解释"
-                "（SUPPLY_CHAIN_LLM_EXPLANATION_ENABLED=false）"
-            )
-        if run.status not in _EXPLANATION_TERMINAL_STATUSES:
-            raise LLMExplanationUnavailableError(
-                f"仅终态运行可生成 LLM 解释（当前状态：{run.status.value}）"
-            )
-        existing = _load_saved_llm_explanation(run_id, run.llm_explanation_json)
-        if existing is not None and existing.mode == "llm":
-            return existing
-
-        deterministic = _deterministic_run_explanation(run)
-        saved_at = datetime.now(UTC)
-        if self._explainer is None:
-            explanation = RunLLMExplanation(
-                run_id=run.run_id,
-                mode="deterministic",
-                text=deterministic,
-                degraded=True,
-                message="LLM 解释未配置，已降级为确定性模板",
-                model="",
-                saved_at=saved_at,
-                requested_by=role.value,
-            )
-        else:
-            user_prompt = self._build_explanation_user_prompt(run, deterministic)
-            try:
-                raw_text = self._explainer.explain(
-                    system_prompt=_SUPPLY_CHAIN_EXPLANATION_SYSTEM_PROMPT,
-                    user_prompt=user_prompt,
+        with _lock_for("run_explanation", run_id):
+            run = self._runs.get(run_id)
+            if run is None:
+                raise ValueError("运行记录不存在")
+            if not self._llm_explanation_enabled:
+                raise LLMExplanationUnavailableError(
+                    "未启用供应链 LLM 解释"
+                    "（SUPPLY_CHAIN_LLM_EXPLANATION_ENABLED=false）"
                 )
-            except Exception as exc:  # 解释失败一律降级，不阻塞运行与历史
+            if run.status not in _EXPLANATION_TERMINAL_STATUSES:
+                raise LLMExplanationUnavailableError(
+                    f"仅终态运行可生成 LLM 解释（当前状态：{run.status.value}）"
+                )
+            existing = _load_saved_llm_explanation(run_id, run.llm_explanation_json)
+            if existing is not None and existing.mode == "llm":
+                return existing
+
+            deterministic = _deterministic_run_explanation(run)
+            saved_at = datetime.now(UTC)
+            if self._explainer is None:
                 explanation = RunLLMExplanation(
                     run_id=run.run_id,
                     mode="deterministic",
                     text=deterministic,
                     degraded=True,
-                    message=f"LLM 解释失败，已降级为确定性模板：{exc.__class__.__name__}",
+                    message="LLM 解释未配置，已降级为确定性模板",
                     model="",
                     saved_at=saved_at,
                     requested_by=role.value,
                 )
             else:
-                cleaned, replaced = guard_explanation(raw_text)
-                if not cleaned.strip():
+                user_prompt = self._build_explanation_user_prompt(run, deterministic)
+                try:
+                    raw_text = self._explainer.explain(
+                        system_prompt=_SUPPLY_CHAIN_EXPLANATION_SYSTEM_PROMPT,
+                        user_prompt=user_prompt,
+                    )
+                except Exception as exc:  # 解释失败一律降级，不阻塞运行与历史
+                    logging.getLogger(__name__).warning(
+                        "供应链运行 %s 的 LLM 解释失败，已降级为确定性模板：%s",
+                        run.run_id,
+                        exc.__class__.__name__,
+                    )
                     explanation = RunLLMExplanation(
                         run_id=run.run_id,
                         mode="deterministic",
                         text=deterministic,
                         degraded=True,
-                        message="LLM 返回空解释，已降级为确定性模板",
+                        message=f"LLM 解释失败，已降级为确定性模板：{exc.__class__.__name__}",
                         model="",
                         saved_at=saved_at,
                         requested_by=role.value,
                     )
                 else:
-                    explanation = RunLLMExplanation(
-                        run_id=run.run_id,
-                        mode="llm",
-                        text=cleaned,
-                        guarded=bool(replaced),
-                        replaced_claims=replaced,
-                        degraded=False,
-                        message="",
-                        model=self._llm_model,
-                        saved_at=saved_at,
-                        requested_by=role.value,
-                    )
-        payload = llm_explanation_payload(explanation)
-        updated = replace(
-            run,
-            llm_explanation_json=json.dumps(
-                payload, ensure_ascii=False, sort_keys=True
-            ),
-        )
-        self._runs.save(updated)
-        return explanation
+                    cleaned, replaced = guard_explanation(raw_text)
+                    if not cleaned.strip():
+                        explanation = RunLLMExplanation(
+                            run_id=run.run_id,
+                            mode="deterministic",
+                            text=deterministic,
+                            degraded=True,
+                            message="LLM 返回空解释，已降级为确定性模板",
+                            model="",
+                            saved_at=saved_at,
+                            requested_by=role.value,
+                        )
+                    else:
+                        explanation = RunLLMExplanation(
+                            run_id=run.run_id,
+                            mode="llm",
+                            text=cleaned,
+                            guarded=bool(replaced),
+                            replaced_claims=replaced,
+                            degraded=False,
+                            message="",
+                            model=self._llm_model,
+                            saved_at=saved_at,
+                            requested_by=role.value,
+                        )
+            payload = llm_explanation_payload(explanation)
+            updated = replace(
+                run,
+                llm_explanation_json=json.dumps(
+                    payload, ensure_ascii=False, sort_keys=True
+                ),
+            )
+            self._runs.save(updated)
+            return explanation
+
 
     def _build_explanation_user_prompt(self, run: Run, deterministic: str) -> str:
         """拼装 LLM 解释输入：只提供既有字段与确定性解释，不重算任何数字。"""

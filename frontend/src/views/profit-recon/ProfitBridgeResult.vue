@@ -79,6 +79,26 @@
     <FeeDisputeBlock :block="feeDispute" />
     <RefundCostBlock :block="refundCost" />
 
+    <!-- 第 199 轮 G9 用途 2：采购发票佐证（只读对照，不认定差异原因；旧快照无键不渲染） -->
+    <template v-if="invoiceEvidenceView">
+      <h4>采购发票佐证</h4>
+      <el-alert v-if="invoiceEvidenceView.note" :title="invoiceEvidenceView.note" type="info" :closable="false" />
+      <el-table :data="invoiceEvidenceView.rows" border size="small" style="margin-top: 8px">
+        <el-table-column prop="sku" label="SKU" min-width="120" />
+        <el-table-column prop="invoiceAmounts" label="发票金额合计（分币种）" min-width="200" />
+        <el-table-column prop="orderCost" label="订单成本合计" min-width="140" />
+        <el-table-column prop="statusLabel" label="状态" min-width="90">
+          <template #default="{ row }">
+            <el-tag :type="row.statusTagType" size="small">{{ row.statusLabel }}</el-tag>
+          </template>
+        </el-table-column>
+      </el-table>
+      <p v-if="invoiceEvidenceView.droppedInvoiceCount" class="invoice-hint">
+        本地过滤丢弃 {{ invoiceEvidenceView.droppedInvoiceCount }} 张无法归属到当前 SKU 的发票
+      </p>
+    </template>
+
+
     <!-- 汇率证据 -->
     <h4 v-if="fxEvidence.length">汇率证据</h4>
     <el-table v-if="fxEvidence.length" :data="fxEvidence" border size="small">
@@ -87,6 +107,20 @@
       <el-table-column prop="fxDate" label="汇率日期" min-width="110" />
       <el-table-column prop="source" label="来源" min-width="140" />
     </el-table>
+
+    <!-- 第 198 轮 G9 用途 1：未来生效汇率配置（参考，不参与历史订单核算） -->
+    <template v-if="fxSettingsView && fxSettingsView.available">
+      <h4>未来生效汇率配置（参考）</h4>
+      <el-alert :title="fxSettingsView.note" type="info" :closable="false" />
+      <el-table :data="fxSettingsView.rows" border size="small" style="margin-top: 8px">
+        <el-table-column prop="baseCurrency" label="基准币种" min-width="90" />
+        <el-table-column prop="quoteCurrency" label="报价币种" min-width="90" />
+        <el-table-column prop="rate" label="汇率" min-width="100" />
+        <el-table-column prop="effectiveDate" label="生效日期" min-width="110" />
+        <el-table-column prop="version" label="版本" min-width="80" />
+        <el-table-column prop="reason" label="说明" min-width="180" show-overflow-tooltip />
+      </el-table>
+    </template>
 
     <!-- 问题列表 -->
     <h4 v-if="issues.length">数据问题</h4>
@@ -112,6 +146,8 @@ import {
   ANALYSIS_KIND_TAG_TYPES,
   buildBridgeMetrics,
   buildDeductionRows,
+  buildInvoiceEvidenceView,
+  buildFxSettingsView,
   buildReportPenetrationItems,
   buildSkuRows,
   buildSkuTotalItems
@@ -154,6 +190,9 @@ const fxEvidence = computed(() => {
     source: item.source ?? '—'
   }))
 })
+
+const fxSettingsView = computed(() => buildFxSettingsView(props.record.result || {}))
+const invoiceEvidenceView = computed(() => buildInvoiceEvidenceView(props.record.result || {}))
 
 const issues = computed(() => props.record.result?.issues || [])
 
@@ -275,4 +314,5 @@ h4 {
   color: #1f2430;
   white-space: pre-wrap;
 }
+.invoice-hint { font-size: 12px; color: #8b95a8; margin: 6px 0 0; }
 </style>

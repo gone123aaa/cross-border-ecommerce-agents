@@ -304,6 +304,35 @@ export const RESEARCH_QUERY_MAX_LENGTH = 1000
 /** 运行中调研的详情轮询间隔（毫秒）。 */
 export const RESEARCH_POLL_INTERVAL_MS = 1500
 
+/** 运行中调研自动轮询上限（毫秒，10 分钟）；超时后停止并需手动继续。 */
+export const RESEARCH_POLL_TIMEOUT_MS = 600000
+
+/** 轮询超时提示文案。 */
+export const RESEARCH_POLL_TIMEOUT_MESSAGE =
+  '获取进度超时，已停止自动刷新，请点击「继续获取进度」重试。'
+
+/**
+ * 判断轮询是否已达到上限，并返回对应超时文案。
+ *
+ * @param {unknown} elapsedMs 本次连续轮询已持续毫秒数。
+ * @param {unknown} [timeoutMs] 上限毫秒数，缺省取 RESEARCH_POLL_TIMEOUT_MS。
+ * @returns {{ timedOut: boolean, message: string }} 超时判定结果。
+ */
+export function evaluateResearchPollTimeout(
+  elapsedMs,
+  timeoutMs = RESEARCH_POLL_TIMEOUT_MS
+) {
+  const elapsed = typeof elapsedMs === 'number' ? elapsedMs : Number(elapsedMs)
+  const limit = timeoutMs === undefined ? RESEARCH_POLL_TIMEOUT_MS : Number(timeoutMs)
+  if (!Number.isFinite(elapsed) || !Number.isFinite(limit) || limit <= 0) {
+    return { timedOut: false, message: '' }
+  }
+  if (elapsed >= limit) {
+    return { timedOut: true, message: RESEARCH_POLL_TIMEOUT_MESSAGE }
+  }
+  return { timedOut: false, message: '' }
+}
+
 /**
  * 判断调研运行状态是否为终态（终态后停止轮询）。
  *

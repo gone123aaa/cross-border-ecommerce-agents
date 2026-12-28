@@ -11,6 +11,7 @@ import {
   formatNumber,
   formatText
 } from './format.js'
+import { STOP_REASON_LABELS } from './supplyChain.js'
 
 /** 维度选项。 */
 export const ADS_DIMENSION_OPTIONS = Object.freeze([
@@ -534,6 +535,26 @@ export function buildDiagnosisRows(result) {
 }
 
 /**
+ * 整理观察截点展示数据（G2）：查询截止日、归因窗口与成熟度提示。
+ *
+ * @param {Record<string, unknown>|null|undefined} result 分析或决策快照。
+ * @returns {{ available: boolean, dateTo: string, windowLabel: string, maturityNote: string }} 展示数据。
+ */
+export function buildObservationCutoffView(result) {
+  const cutoff = result?.observationCutoff
+  if (!cutoff || typeof cutoff !== 'object' || Array.isArray(cutoff)) {
+    return { available: false, dateTo: EMPTY_TEXT, windowLabel: '未指定', maturityNote: '' }
+  }
+  const window = Number(cutoff.attributionWindowDays)
+  return {
+    available: true,
+    dateTo: cutoff.dateTo ? String(cutoff.dateTo) : EMPTY_TEXT,
+    windowLabel: Number.isFinite(window) && window > 0 ? `${window} 天` : '未指定',
+    maturityNote: cutoff.maturityNote ? String(cutoff.maturityNote) : ''
+  }
+}
+
+/**
  * 整理经营模式决策展示数据；未选择经营模式返回 null。
  *
  * @param {Record<string, unknown>|null|undefined} operatingMode 决策快照中的 operatingMode。
@@ -620,7 +641,9 @@ export function validateExperimentForm(form) {
     ['primaryMetric', '主指标'],
     ['stopLine', '停止线'],
     ['owner', '负责人'],
-    ['rollbackAction', '回退动作']
+    ['rollbackAction', '回退动作'],
+    ['reason', '为什么改'],
+    ['observationWindow', '观察多久']
   ]
   const payload = {}
   for (const [key, label] of textFields) {
@@ -881,4 +904,172 @@ export function resolveExplainTargetId(result, decisionResult) {
     }
   }
   return ''
+}
+
+/**
+ * 判断值是否为有限数字（拒绝空串、布尔、null/undefined）。
+ *
+ * @param {unknown} value 待判断值。
+ * @returns {boolean} 是有限数字返回 true。
+ */
+function isFiniteNumber(value) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
+    return false
+  }
+  return Number.isFinite(Number(value))
+}
+
+/**
+ * 校验 YYYY-MM-DD 日期字符串是否为真实存在的日历日期。
+ *
+ * @param {unknown} value 日期字符串。
+ * @returns {boolean} 合法返回 true。
+ */
+function isValidIsoDate(value) {
+  if (typeof value !== 'string') return false
+  const trimmed = value.trim()
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return false
+  const parsed = new Date(`${trimmed}T00:00:00Z`)
+  if (Number.isNaN(parsed.getTime())) return false
+  return parsed.toISOString().slice(0, 10) === trimmed
+}
+
+/**
+ * 第 197 轮 G8：把供应链只读试算结果转为广告决策卡表单预填值（前端组合，不伪造）。
+ *
+ * 口径：availableStock = onHand + fba（可售口径）；dailySales = dailyAvg；
+ * availableDays = (onHand + fba) ÷ dailyAvg（dailyAvg 缺失或 ≤0 不产出并警告）；
+ * replenishEta = targetArrivalDate（观察日 + 交期 = 今日下追单最早到货）。
+ * 试算停止、缺字段或日期非法时相应字段不产出（返回 undefined）并写入 warnings。
+ *
+ * @param {Record<string, unknown>|null|undefined} demo 供应链试算响应（GET /supply-chain/decisions/demo）。
+ * @returns {{ stopped: boolean, availableStock?: number, dailySales?: number, availableDays?: number, replenishEta?: string, sourceNote: string, warnings: string[] }} 预填结果。
+ */
+export function buildInventoryPrefillFromDecision(demo) {
+  const source = demo && typeof demo === 'object' && !Array.isArray(demo) ? demo : null
+  const result = { stopped: false, sourceNote: '', warnings: [] }
+  if (!source) {
+    result.warnings.push('供应链试算未返回数据，未带入库存与补货信息')
+    return result
+  }
+  if (source.stopCondition) {
+    result.stopped = true
+    const code = String(source.stopCondition)
+    const label = STOP_REASON_LABELS[code]
+    result.warnings.push(`供应链试算已停止（${label || code}），未带入库存与补货数据`)
+    return result
+  }
+  const asOf = typeof source.asOf === 'string' && source.asOf.trim() ? source.asOf.trim() : ''
+  result.sourceNote = `补货 ETA = 观察日 + 交期，即今日下追单最早到货；来源：供应链试算（观察日 ${asOf || '—'}）`
+
+  let availableStock
+  if (isFiniteNumber(source.onHand) && isFiniteNumber(source.fba)) {
+    availableStock = Number(source.onHand) + Number(source.fba)
+    result.availableStock = availableStock
+  } else {
+    result.warnings.push('缺少库存字段（onHand/fba），可售库存未带入')
+  }
+
+  if (!isFiniteNumber(source.dailyAvg)) {
+    result.warnings.push('无销量数据，覆盖天数不可算')
+  } else {
+    const dailyAvg = Number(source.dailyAvg)
+    if (dailyAvg < 0) {
+      result.warnings.push('无销量数据，覆盖天数不可算')
+    } else {
+      result.dailySales = dailyAvg
+      if (dailyAvg > 0 && availableStock !== undefined) {
+        // 覆盖天数保留 4 位小数，避免输入框出现长浮点尾数
+        result.availableDays = Number((availableStock / dailyAvg).toFixed(4))
+      } else if (dailyAvg === 0) {
+        result.warnings.push('无销量数据，覆盖天数不可算')
+      }
+    }
+  }
+
+  const rawEta = source.targetArrivalDate
+  if (rawEta === null || rawEta === undefined || rawEta === '') {
+    result.warnings.push('缺少目标到货日期，补货 ETA 未带入')
+  } else if (!isValidIsoDate(rawEta)) {
+    result.warnings.push('目标到货日期非法，补货 ETA 未带入')
+  } else {
+    result.replenishEta = String(rawEta).trim()
+  }
+  return result
+}
+
+/**
+ * 第 197 轮 G8：只把预填结果中实际产出的字段写入决策表单，其余字段保留用户手工值。
+ *
+ * @param {Record<string, unknown>} form 当前决策表单。
+ * @param {Record<string, unknown>|null|undefined} prefill buildInventoryPrefillFromDecision 的结果。
+ * @returns {{ availableDays: unknown, availableStock: unknown, dailySales: unknown, replenishEta: unknown }} 合并后的四字段。
+ */
+export function applyInventoryPrefill(form, prefill) {
+  const source = form && typeof form === 'object' ? form : {}
+  const incoming = prefill && typeof prefill === 'object' ? prefill : {}
+  const next = {
+    availableDays: source.availableDays,
+    availableStock: source.availableStock,
+    dailySales: source.dailySales,
+    replenishEta: source.replenishEta
+  }
+  for (const key of ['availableDays', 'availableStock', 'dailySales', 'replenishEta']) {
+    const value = incoming[key]
+    if (value !== undefined && value !== null && value !== '') {
+      next[key] = value
+    }
+  }
+  return next
+}
+
+/**
+ * 第 199 轮 4②：从最新利润桥快照详情提取广告前贡献率，预填广告决策卡。
+ *
+ * 口径：利润桥 contributionProfit 不扣广告费（advertising_fee 为 not_deducted），
+ * 其 contributionRate 即「广告前」口径，与决策卡定义一致；两端均为 0~1 小数字符串，
+ * 不做单位换算，仅校验合法范围 [0, 1]——缺失/不可解析/越界时不产出、不伪造、不裁剪。
+ *
+ * @param {Record<string, unknown>|null|undefined} record 利润桥快照详情（GET /profit-recon/analyses/{id}）。
+ * @returns {{ value?: string, sourceNote?: string, warnings: string[] }} 预填结果（失败时仅有 warnings）。
+ */
+export function buildContributionPrefillFromProfit(record) {
+  const result = { warnings: [] }
+  if (!record || typeof record !== 'object' || Array.isArray(record)) {
+    result.warnings.push('未读取到利润桥快照，未带入广告前贡献率')
+    return result
+  }
+  const analysis = record.result && typeof record.result === 'object' && !Array.isArray(record.result)
+    ? record.result
+    : {}
+  const raw = analysis.contributionRate
+  if (raw === null || raw === undefined || (typeof raw === 'string' && !raw.trim())) {
+    result.warnings.push('最新利润桥快照缺失贡献率（可能成本或汇率不完整），未带入')
+    return result
+  }
+  const text = typeof raw === 'string' ? raw.trim() : typeof raw === 'number' ? String(raw) : ''
+  const value = Number(text)
+  if (!text || !Number.isFinite(value)) {
+    result.warnings.push('利润桥贡献率不可解析，未带入')
+    return result
+  }
+  if (value < 0 || value > 1) {
+    result.warnings.push(`利润桥贡献率 ${text} 不在 [0,1] 范围，未带入（不做裁剪或换算）`)
+    return result
+  }
+  const params = record.params && typeof record.params === 'object' && !Array.isArray(record.params)
+    ? record.params
+    : {}
+  const skuText = Array.isArray(params.skus)
+    ? params.skus.map((item) => formatText(item)).join('、')
+    : formatText(params.sku)
+  const start = params.start || record.businessDate || EMPTY_TEXT
+  const end = params.end || record.asOfDate || EMPTY_TEXT
+  const currency = typeof analysis.currency === 'string' && analysis.currency
+    ? analysis.currency
+    : EMPTY_TEXT
+  const id = record.id || analysis.analysisId || EMPTY_TEXT
+  result.value = text
+  result.sourceNote = `来自最新利润桥快照 ${id}（期间 ${start}~${end}，SKU ${skuText}，币种 ${currency}）：贡献率即广告前口径（advertising_fee 未扣）；原值 ${text}，不做单位换算`
+  return result
 }

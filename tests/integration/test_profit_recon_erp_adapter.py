@@ -415,3 +415,23 @@ def test_adapter_uses_configured_sales_orders_page_size() -> None:
         client.close()
     business = [c for c in calls if not c.url.path.endswith(TOKEN_PATH)]
     assert business[0].url.params["limit"] == "2"
+
+
+def test_fetch_commercial_invoices_page_size_override_and_default_unchanged() -> None:
+    """第 200 轮：fetch_commercial_invoices 可选 page_size 覆盖单次 limit；默认行为不变。"""
+    invoices = [{"id": i, "invoice_no": f"INV-{i}"} for i in range(1, 6)]
+    adapter, calls, client = _make_adapter(_paged(invoices), page_size=2)
+    try:
+        default_rows = adapter.fetch_commercial_invoices()
+        override_rows = adapter.fetch_commercial_invoices(page_size=4)
+    finally:
+        adapter.close()
+        client.close()
+    assert [row["id"] for row in default_rows] == [1, 2, 3, 4, 5]
+    assert [row["id"] for row in override_rows] == [1, 2, 3, 4, 5]
+    invoice_reqs = [c for c in calls if c.url.path.endswith("/commercial-invoices")]
+    assert [int(req.url.params["limit"]) for req in invoice_reqs] == [2, 2, 2, 4, 4]
+    for req in invoice_reqs:
+        assert set(req.url.params) == {"limit", "offset"}
+        for forbidden in ("direction", "date_from", "date_to", "page", "page_size"):
+            assert forbidden not in req.url.params

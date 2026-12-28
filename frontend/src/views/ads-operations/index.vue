@@ -99,6 +99,14 @@
                 :closable="false"
                 class="block-gap"
               />
+              <el-alert
+                v-if="observationCutoffView.available"
+                :title="`观察截点：截至 ${observationCutoffView.dateTo}（归因窗口 ${observationCutoffView.windowLabel}）`"
+                :description="observationCutoffView.maturityNote"
+                type="warning"
+                :closable="false"
+                class="block-gap"
+              />
               <el-table :data="weightedRows" size="small" stripe>
                 <el-table-column prop="currency" label="币种" min-width="70" />
                 <el-table-column prop="window" label="归因窗口" min-width="90" />
@@ -288,6 +296,27 @@
                 <el-button :loading="explaining" @click="handleExplain">生成解释</el-button>
                 <span class="hint">解释默认使用确定性模板；仅在配置开启 LLM 时调用模型润色，不改数字。</span>
               </div>
+              <!-- 第 197 轮 G8：前端组合——从供应链只读试算带入库存/销量/覆盖天数/补货 ETA -->
+              <div v-if="canGenerateDecision" class="prefill-toolbar">
+                <el-input
+                  v-model="inventorySku"
+                  placeholder="商品 SKU（默认取当前分析筛选，可修改）"
+                  clearable
+                  class="prefill-sku-input"
+                />
+                <el-button :loading="prefillLoading" @click="handlePrefillFromSupplyChain">
+                  从供应链带入
+                </el-button>
+              </div>
+              <p v-if="prefillNote" class="hint">{{ prefillNote }}</p>
+              <div v-if="prefillError" class="inline-error" role="alert">
+                <span>{{ prefillError }}</span>
+              </div>
+              <ul v-if="prefillWarnings.length" class="plain-list prefill-warnings">
+                <li v-for="(warning, index) in prefillWarnings" :key="`${index}-${warning}`">
+                  {{ warning }}
+                </li>
+              </ul>
               <el-form
                 v-if="canGenerateDecision"
                 :model="decisionForm"
@@ -295,8 +324,19 @@
                 class="decision-input-grid"
                 @submit.prevent="handleDecision"
               >
-                <el-form-item label="广告前贡献率（0~1）">
-                  <el-input v-model="decisionForm.preAdContributionRate" placeholder="如 0.3" clearable />
+                <el-form-item label="广告前贡献率（0~1）" :error="profitPrefillError">
+                  <div class="contribution-prefill">
+                    <div class="contribution-prefill-row">
+                      <el-input v-model="decisionForm.preAdContributionRate" placeholder="如 0.3" clearable />
+                      <el-button
+                        :loading="profitPrefillLoading"
+                        @click="handlePrefillContributionFromProfit"
+                      >
+                        从利润桥带入
+                      </el-button>
+                    </div>
+                    <p v-if="profitPrefillNote" class="hint">{{ profitPrefillNote }}</p>
+                  </div>
                 </el-form-item>
                 <el-form-item label="可售天数">
                   <el-input v-model="decisionForm.availableDays" placeholder="可选，如 5" clearable />
@@ -345,6 +385,14 @@
               <p v-if="explanationView?.message" class="hint">{{ explanationView.message }}</p>
 
               <template v-if="decisionResult">
+                <el-alert
+                  v-if="decisionCutoffView.available"
+                  :title="`观察截点：截至 ${decisionCutoffView.dateTo}（归因窗口 ${decisionCutoffView.windowLabel}）`"
+                  :description="decisionCutoffView.maturityNote"
+                  type="warning"
+                  :closable="false"
+                  class="block-gap"
+                />
                 <p class="section-label">诊断方向（调查线索，不是因果结论）</p>
                 <el-table v-if="diagnosisRows.length" :data="diagnosisRows" size="small" stripe>
                   <el-table-column prop="currency" label="币种" min-width="70" />
@@ -538,6 +586,18 @@
               <el-form-item label="回退动作" :error="experimentErrors.rollbackAction">
                 <el-input v-model="experimentForm.rollbackAction" placeholder="如恢复原竞价" />
               </el-form-item>
+              <el-form-item label="为什么改" :error="experimentErrors.reason">
+                <el-input
+                  v-model="experimentForm.reason"
+                  placeholder="如降低无效花费，提升 ACOS 表现"
+                />
+              </el-form-item>
+              <el-form-item label="观察多久" :error="experimentErrors.observationWindow">
+                <el-input
+                  v-model="experimentForm.observationWindow"
+                  placeholder="如观察 7 天，期间不做其他改动"
+                />
+              </el-form-item>
               <el-form-item label="干扰说明（逗号分隔，可选）">
                 <el-input v-model="experimentForm.interferenceNotes" placeholder="如 大促, 缺货" />
               </el-form-item>
@@ -654,6 +714,12 @@
               <el-descriptions-item label="停止线">{{ selectedExperiment.stopLine }}</el-descriptions-item>
               <el-descriptions-item label="负责人">{{ selectedExperiment.owner }}</el-descriptions-item>
               <el-descriptions-item label="回退动作">{{ selectedExperiment.rollbackAction }}</el-descriptions-item>
+              <el-descriptions-item label="为什么改">
+                {{ selectedExperiment.reason || '—' }}
+              </el-descriptions-item>
+              <el-descriptions-item label="观察多久">
+                {{ selectedExperiment.observationWindow || '—' }}
+              </el-descriptions-item>
               <el-descriptions-item label="状态">
                 {{ selectedExperiment.status }}
               </el-descriptions-item>
@@ -683,7 +749,7 @@
  * 广告与经营页：广告分析、诊断与经营模式决策、可选解释、单变量实验单与审批。
  * 只读分析 + 本地审批状态，不执行任何真实广告修改。
  */
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   approveAdExperiment,
@@ -699,6 +765,8 @@ import {
   fetchAdExperiments,
   rejectAdExperiment
 } from '@/api/adsOperations'
+import { fetchDemoDecision } from '@/api/supplyChain'
+import { fetchAnalyses, fetchAnalysis } from '@/api/profitRecon'
 import { useUserStore } from '@/stores/user'
 import { formatDateTime } from '@/utils/format'
 import {
@@ -707,10 +775,12 @@ import {
   ADS_OBJECT_TYPE_OPTIONS,
   ADS_OPERATING_MODE_OPTIONS,
   ADS_WINDOW_OPTIONS,
+  applyInventoryPrefill,
   buildAnalysisListRows,
   buildBlockedRows,
   buildBrandSeparationView,
   buildBudgetCapRows,
+  buildContributionPrefillFromProfit,
   buildDecisionPayload,
   buildDiagnosisRows,
   buildDrilldownPayload,
@@ -718,6 +788,8 @@ import {
   buildExplanationView,
   buildGroupRows,
   buildInventoryCardView,
+  buildInventoryPrefillFromDecision,
+  buildObservationCutoffView,
   buildOperatingModeView,
   buildQualityItems,
   buildRefusalItems,
@@ -776,6 +848,24 @@ const explaining = ref(false)
 const decisionResult = ref(null)
 const explanation = ref(null)
 
+// 第 197 轮 G8：从供应链试算带入库存与补货字段（可手工修改，失败不覆盖已有输入）
+const inventorySku = ref('')
+const prefillLoading = ref(false)
+const prefillError = ref('')
+const prefillNote = ref('')
+const prefillWarnings = ref([])
+watch(
+  () => result.value?.query?.sku ?? '',
+  (sku) => {
+    inventorySku.value = typeof sku === 'string' ? sku : ''
+  }
+)
+
+// 第 199 轮 4②：从最新利润桥快照带入广告前贡献率（仅覆盖该单字段，失败不覆盖手工值）
+const profitPrefillLoading = ref(false)
+const profitPrefillError = ref('')
+const profitPrefillNote = ref('')
+
 const experimentForm = reactive({
   objectType: 'keyword',
   objectKey: '',
@@ -789,6 +879,8 @@ const experimentForm = reactive({
   stopLine: '',
   owner: '广告运营',
   rollbackAction: '',
+  reason: '',
+  observationWindow: '',
   interferenceNotes: '',
   observationLimits: ''
 })
@@ -832,6 +924,8 @@ const reportView = computed(() => {
   }
 })
 const diagnosisRows = computed(() => buildDiagnosisRows(decisionResult.value))
+const observationCutoffView = computed(() => buildObservationCutoffView(result.value))
+const decisionCutoffView = computed(() => buildObservationCutoffView(decisionResult.value))
 const decisionSourceId = computed(
   () =>
     decisionResult.value?.sourceAnalysisId ||
@@ -990,6 +1084,84 @@ async function handleDrilldown() {
     ElMessage.error(err?.message || '异常下钻失败')
   } finally {
     drilling.value = false
+  }
+}
+
+/**
+ * 第 197 轮 G8：调用供应链只读试算接口，把可售库存/日均销量/覆盖天数/补货 ETA
+ * 带入诊断与决策表单（只填有产出的字段，失败或停止不覆盖用户已填值）。
+ * @returns {Promise<void>} 无返回值。
+ */
+async function handlePrefillFromSupplyChain() {
+  if (prefillLoading.value) return
+  const sku = String(inventorySku.value || '').trim()
+  if (!sku) {
+    prefillError.value = '请先输入商品 SKU'
+    prefillWarnings.value = []
+    prefillNote.value = ''
+    return
+  }
+  prefillLoading.value = true
+  prefillError.value = ''
+  prefillWarnings.value = []
+  prefillNote.value = ''
+  try {
+    const params = { sku }
+    const asOf = result.value?.query?.dateTo
+    if (typeof asOf === 'string' && asOf.trim()) params.asOf = asOf.trim()
+    const demo = await fetchDemoDecision(params, { silent: true })
+    const prefill = buildInventoryPrefillFromDecision(demo)
+    if (prefill.stopped) {
+      prefillError.value = prefill.warnings.join('；') || '供应链试算已停止，未带入数据'
+      return
+    }
+    Object.assign(decisionForm, applyInventoryPrefill(decisionForm, prefill))
+    prefillNote.value = prefill.sourceNote
+    prefillWarnings.value = prefill.warnings
+    if (prefill.warnings.length) {
+      ElMessage.warning('部分字段未带入，请查看提示')
+    } else {
+      ElMessage.success('已从供应链带入库存与补货信息')
+    }
+  } catch (err) {
+    prefillError.value = err?.message || '从供应链带入失败'
+  } finally {
+    prefillLoading.value = false
+  }
+}
+
+/**
+ * 第 199 轮 4②：两步读取最新利润桥快照（本地接口，零 ERP 调用）并带入广告前贡献率；
+ * 只覆盖 preAdContributionRate 单字段且可手工编辑，失败/无快照仅内联提示不改已填值。
+ * @returns {Promise<void>} 无返回值。
+ */
+async function handlePrefillContributionFromProfit() {
+  if (profitPrefillLoading.value) return
+  profitPrefillLoading.value = true
+  profitPrefillError.value = ''
+  profitPrefillNote.value = ''
+  try {
+    const listing = await fetchAnalyses(
+      { analysisType: 'profit_bridge', page: 1, pageSize: 1 },
+      { silent: true }
+    )
+    const items = Array.isArray(listing?.items) ? listing.items : []
+    if (!items.length) {
+      profitPrefillError.value = '暂无利润桥快照，请先在「利润与对账」执行一次利润桥分析'
+      return
+    }
+    const detail = await fetchAnalysis(items[0].id, { silent: true })
+    const prefill = buildContributionPrefillFromProfit(detail)
+    if (!prefill.value) {
+      profitPrefillError.value = prefill.warnings.join('；') || '最新利润桥快照不可用，未带入'
+      return
+    }
+    decisionForm.preAdContributionRate = prefill.value
+    profitPrefillNote.value = prefill.sourceNote
+  } catch (err) {
+    profitPrefillError.value = err?.message || '从利润桥带入失败'
+  } finally {
+    profitPrefillLoading.value = false
   }
 }
 
@@ -1226,6 +1398,34 @@ onMounted(() => {
 }
 .decision-select {
   width: 170px;
+}
+.prefill-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 0 10px;
+}
+.prefill-sku-input {
+  width: 280px;
+}
+.prefill-warnings {
+  margin-bottom: 10px;
+  color: #b88230;
+}
+.contribution-prefill {
+  width: 100%;
+}
+.contribution-prefill-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.contribution-prefill-row .el-input {
+  flex: 1;
+}
+.contribution-prefill .hint {
+  margin: 4px 0 0;
 }
 .decision-input-grid {
   display: grid;

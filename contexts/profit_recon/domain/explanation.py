@@ -232,6 +232,9 @@ def build_reconciliation_assumptions(
         if not hypothesis:
             continue
         confirmed = bool(row.confirmed_cause and row.confirmed_cause.strip())
+        # G5：应收证据状态 mismatch 的 MATCHED 行仍需核实，不标为已证实事实
+        if (row.evidence_status or "").strip().lower() == "mismatch":
+            confirmed = False
         items.append(
             AssumptionItem(
                 assumption_key=_reconciliation_key(row),

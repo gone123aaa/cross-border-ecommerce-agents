@@ -19,7 +19,8 @@
 
     <!-- 对账差异表 -->
     <h4>差异与匹配明细</h4>
-    <el-table :data="rows" border size="small" :default-sort="{ prop: 'difference', order: 'descending' }">
+    <!-- 不设默认排序：渲染顺序必须等于服务端 FR-050 多键排序结果（差额列保留手动 sortable） -->
+    <el-table :data="rows" border size="small">
       <el-table-column prop="statusLabel" label="类型" min-width="110">
         <template #default="{ row }">
           <el-tag :type="row.statusTag" size="small">{{ row.statusLabel }}</el-tag>
@@ -34,6 +35,7 @@
       <el-table-column prop="difference" label="差额" min-width="100" align="right" sortable />
       <el-table-column prop="unit" label="单位" min-width="70" />
       <el-table-column prop="feeRateVersion" label="费率版本" min-width="100" />
+      <el-table-column prop="evidenceStatus" label="证据状态" min-width="100" />
       <el-table-column prop="hypothesis" label="待验证假设" min-width="180" show-overflow-tooltip />
       <el-table-column prop="nextEvidence" label="下一步取证" min-width="180" show-overflow-tooltip />
       <el-table-column prop="evidenceSource" label="证据来源" min-width="160" show-overflow-tooltip />
@@ -51,6 +53,26 @@
     <FeeDisputeBlock :block="feeDispute" />
     <RefundCostBlock :block="refundCost" />
 
+    <!-- 第 199 轮 G9 用途 2：采购发票佐证（只读对照，不认定差异原因；旧快照无键不渲染） -->
+    <template v-if="invoiceEvidenceView">
+      <h4>采购发票佐证</h4>
+      <el-alert v-if="invoiceEvidenceView.note" :title="invoiceEvidenceView.note" type="info" :closable="false" />
+      <el-table :data="invoiceEvidenceView.rows" border size="small" style="margin-top: 8px">
+        <el-table-column prop="sku" label="SKU" min-width="120" />
+        <el-table-column prop="invoiceAmounts" label="发票金额合计（分币种）" min-width="200" />
+        <el-table-column prop="orderCost" label="订单成本合计" min-width="140" />
+        <el-table-column prop="statusLabel" label="状态" min-width="90">
+          <template #default="{ row }">
+            <el-tag :type="row.statusTagType" size="small">{{ row.statusLabel }}</el-tag>
+          </template>
+        </el-table-column>
+      </el-table>
+      <p v-if="invoiceEvidenceView.droppedInvoiceCount" class="invoice-hint">
+        本地过滤丢弃 {{ invoiceEvidenceView.droppedInvoiceCount }} 张无法归属到当前 SKU 的发票
+      </p>
+    </template>
+
+
     <!-- 解释 -->
     <ExplanationBlock :explanation="explanation" />
     <AssumptionsBlock :assumptions="assumptions" />
@@ -64,6 +86,7 @@ import { InfoFilled } from '@element-plus/icons-vue'
 import {
   ANALYSIS_KIND_LABELS,
   ANALYSIS_KIND_TAG_TYPES,
+  buildInvoiceEvidenceView,
   buildReconMetrics,
   buildReconRows
 } from '@/utils/profitRecon'
@@ -88,6 +111,7 @@ const period = computed(() => {
 const metrics = computed(() => buildReconMetrics(props.record.result?.summary || {}))
 const rows = computed(() => buildReconRows(props.record.result?.rows || []))
 const feeDispute = computed(() => props.record.result?.feeDisputeEvidence || null)
+const invoiceEvidenceView = computed(() => buildInvoiceEvidenceView(props.record.result || {}))
 const refundCost = computed(() => props.record.result?.refundCostEvidence || null)
 const explanation = computed(() => props.record.result?.explanation || null)
 const assumptions = computed(() => props.record.result?.assumptions || [])
@@ -192,4 +216,5 @@ h4 {
   color: #1f2430;
   white-space: pre-wrap;
 }
+.invoice-hint { font-size: 12px; color: #8b95a8; margin: 6px 0 0; }
 </style>

@@ -150,6 +150,8 @@ def create_experiment(
             stop_line=body.stop_line,
             owner=body.owner,
             rollback_action=body.rollback_action,
+            reason=body.reason,
+            observation_window=body.observation_window,
             interference_notes=body.interference_notes,
             observation_limits=body.observation_limits,
         )
@@ -228,7 +230,10 @@ def execute_experiment(
     role: AdsRole = _READ,
     service: AdsOperationsService = Depends(get_service),
 ) -> dict[str, Any]:
-    """尝试执行实验单：任何状态都拒绝（未审批拒绝执行；平台不执行真实广告修改）。"""
+    """尝试执行实验单：任何状态都拒绝（未审批拒绝执行；平台不执行真实广告修改）。
+
+    服务层 attempt_execute_experiment 恒抛 AdModificationRefusedError（经翻译为 409），
+    本路由不存在成功返回分支。
+    """
     with translate_domain_errors():
         service.attempt_execute_experiment(experimentId, role=role)
-    return ok({"executed": False})

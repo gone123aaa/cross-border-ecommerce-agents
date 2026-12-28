@@ -201,6 +201,18 @@ def calculate_sku_profit(
             )
         ):
             raise ProfitDomainError(f"invalid economics for {order.record_id}")
+        # G4：逐单恒等式自检 settlement = gross − fee − refund；不成立仅产出 warning，不阻断计算
+        expected_settlement = econ.gross_minor - econ.fee_minor - econ.refund_minor
+        if econ.settlement_minor != expected_settlement:
+            difference_minor = econ.settlement_minor - expected_settlement
+            issues.append(
+                ProfitIssue(
+                    "settlement_identity_mismatch",
+                    "结算额恒等式不成立：economics.settlement 与 gross−fee−refund "
+                    f"差额 {difference_minor} 分",
+                    order.record_id,
+                )
+            )
         gross_sum += econ.gross_minor
         fee_sum += econ.fee_minor
         refund_sum += econ.refund_minor

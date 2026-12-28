@@ -16,6 +16,8 @@ import {
   RESEARCH_INTENT_LABELS,
   RESEARCH_PATH_LABELS,
   RESEARCH_POLL_INTERVAL_MS,
+  RESEARCH_POLL_TIMEOUT_MESSAGE,
+  RESEARCH_POLL_TIMEOUT_MS,
   RESEARCH_QUERY_MAX_LENGTH,
   RESEARCH_RUN_STATUS_LABELS,
   RESEARCH_RUN_STATUS_TAG_TYPES,
@@ -59,6 +61,7 @@ import {
   canManageCache,
   canRunResearch,
   describeSupplyChainTier,
+  evaluateResearchPollTimeout,
   findStepData,
   isResearchRunTerminal,
   validateResearchForm
@@ -1706,4 +1709,27 @@ test('buildResearchPollHint 根据运行状态与步骤进度生成轮询提示'
   assert.ok(withSteps.includes('执行中'))
 
   assert.ok(buildResearchPollHint(null).includes('执行中'))
+})
+
+
+test('evaluateResearchPollTimeout 判定轮询上限、超时文案与恢复重置', () => {
+  assert.equal(RESEARCH_POLL_TIMEOUT_MS, 600000)
+  assert.ok(RESEARCH_POLL_TIMEOUT_MESSAGE.includes('获取进度超时'))
+  assert.ok(RESEARCH_POLL_TIMEOUT_MESSAGE.includes('继续获取进度'))
+
+  const beforeLimit = evaluateResearchPollTimeout(RESEARCH_POLL_TIMEOUT_MS - 1)
+  assert.deepEqual(beforeLimit, { timedOut: false, message: '' })
+
+  const atLimit = evaluateResearchPollTimeout(RESEARCH_POLL_TIMEOUT_MS)
+  assert.equal(atLimit.timedOut, true)
+  assert.equal(atLimit.message, RESEARCH_POLL_TIMEOUT_MESSAGE)
+
+  const overLimit = evaluateResearchPollTimeout(RESEARCH_POLL_TIMEOUT_MS + 1)
+  assert.equal(overLimit.timedOut, true)
+
+  // 手动恢复后 elapsed 从 0 重新计时，不立即超时。
+  assert.equal(evaluateResearchPollTimeout(0).timedOut, false)
+  assert.equal(evaluateResearchPollTimeout('bad').timedOut, false)
+  assert.equal(evaluateResearchPollTimeout(-1).timedOut, false)
+  assert.equal(evaluateResearchPollTimeout(1000, 0).timedOut, false)
 })

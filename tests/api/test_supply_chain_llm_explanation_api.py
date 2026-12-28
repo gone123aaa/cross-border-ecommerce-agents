@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import logging
+import threading
+import time
 from datetime import date
+
+import pytest
+from fastapi.testclient import TestClient
 
 from contexts.supply_chain.domain.models import (
     AutonomyLevel,
@@ -307,5 +313,175 @@ def test_rbac_and_missing_run_for_explanation(tmp_path) -> None:
         assert allowed.json()["data"]["mode"] == "llm"
         assert allowed.json()["data"]["requestedBy"] == "buyer"
         assert fake.calls == 1
+    finally:
+        api.close()
+
+
+def test_llm_failure_logs_warning_with_run_id_and_without_sensitive_data(
+    tmp_path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """LLM 异常降级产生 warning 日志：含 run_id 与异常类型，不含凭据/响应正文。"""
+    fake = FakeExplainer(
+        error=RuntimeError("secret-token-abc response-body-secret")
+    )
+    api = ApiHarness(
+        tmp_path,
+        supply_chain_explainer=fake,
+        supply_chain_llm_explanation_enabled=True,
+    )
+    try:
+        run = _create_run(api, "explain-log")
+        headers = api.login_headers("planner")
+        with caplog.at_level(logging.WARNING):
+            resp = _explain(api, run.run_id, headers)
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["data"]["degraded"] is True
+
+        warnings = [
+            record for record in caplog.records if record.levelno == logging.WARNING
+        ]
+        assert warnings
+        text = "\n".join(record.getMessage() for record in warnings)
+        assert run.run_id in text
+        assert "RuntimeError" in text
+        assert "secret-token-abc" not in caplog.text
+        assert "response-body-secret" not in caplog.text
+    finally:
+        api.close()
+
+
+def test_concurrent_explanation_same_run_calls_llm_once(tmp_path) -> None:
+    """双线程并发 POST 同一运行解释：仅调用一次 LLM，后到请求返回已存解释。"""
+
+    class _BlockingExplainer(FakeExplainer):
+        def __init__(self, response: str) -> None:
+            super().__init__(response=response)
+            self.started = threading.Event()
+            self.release = threading.Event()
+
+        def explain(self, *, system_prompt: str, user_prompt: str) -> str:
+            self.calls += 1
+            self.started.set()
+            if not self.release.wait(timeout=5):
+                raise RuntimeError("test release timeout")
+            return self.response
+
+    fake = _BlockingExplainer(
+        "SKU TEE-RD-S 建议补货 72 件，货值 2808 CNY，审批路由 auto。"
+    )
+    api = ApiHarness(
+        tmp_path,
+        supply_chain_explainer=fake,
+        supply_chain_llm_explanation_enabled=True,
+    )
+    results: list[tuple[int, dict]] = []
+
+    def _call() -> None:
+        client = TestClient(api.app)
+        try:
+            resp = client.post(
+                f"{BASE}/runs/{explain_run_id}/explanation", headers=headers
+            )
+            results.append((resp.status_code, resp.json().get("data") or {}))
+        finally:
+            client.close()
+
+    try:
+        run = _create_run(api, "explain-concurrent")
+        explain_run_id = run.run_id
+        headers = api.auth_headers("planner")
+
+        first = threading.Thread(target=_call, daemon=True)
+        first.start()
+        try:
+            assert fake.started.wait(timeout=5), "首个请求未进入解释模型"
+            second = threading.Thread(target=_call, daemon=True)
+            second.start()
+            time.sleep(0.3)
+            fake.release.set()
+            first.join(timeout=10)
+            second.join(timeout=10)
+            assert not first.is_alive() and not second.is_alive()
+        finally:
+            fake.release.set()
+
+        assert fake.calls == 1
+        assert len(results) == 2
+        assert all(status == 200 for status, _ in results)
+        assert {data["mode"] for _, data in results} == {"llm"}
+        assert len({data["savedAt"] for _, data in results}) == 1
+
+        detail = api.client.get(
+            f"{BASE}/runs/{run.run_id}", headers=headers
+        ).json()["data"]
+        assert detail["llmExplanation"]["mode"] == "llm"
+    finally:
+        api.close()
+
+
+def test_concurrent_explanation_different_runs_do_not_block_each_other(
+    tmp_path,
+) -> None:
+    """不同运行的解释并发互不阻塞（per-run 锁而非全局锁）。"""
+
+    class _FirstBlockingExplainer(FakeExplainer):
+        def __init__(self, response: str) -> None:
+            super().__init__(response=response)
+            self.started = threading.Event()
+            self.release = threading.Event()
+            self.guard = threading.Lock()
+
+        def explain(self, *, system_prompt: str, user_prompt: str) -> str:
+            with self.guard:
+                self.calls += 1
+                index = self.calls
+            if index == 1:
+                self.started.set()
+                if not self.release.wait(timeout=5):
+                    raise RuntimeError("test release timeout")
+            return self.response
+
+    fake = _FirstBlockingExplainer(
+        "SKU TEE-RD-S 建议补货 72 件，货值 2808 CNY，审批路由 auto。"
+    )
+    api = ApiHarness(
+        tmp_path,
+        supply_chain_explainer=fake,
+        supply_chain_llm_explanation_enabled=True,
+    )
+    statuses: list[int] = []
+
+    def _call(run_id: str) -> None:
+        client = TestClient(api.app)
+        try:
+            resp = client.post(
+                f"{BASE}/runs/{run_id}/explanation", headers=headers
+            )
+            statuses.append(resp.status_code)
+        finally:
+            client.close()
+
+    try:
+        run_a = _create_run(api, "explain-diff-a")
+        run_b = _create_run(api, "explain-diff-b")
+        headers = api.auth_headers("planner")
+
+        thread_a = threading.Thread(target=_call, args=(run_a.run_id,), daemon=True)
+        thread_a.start()
+        try:
+            assert fake.started.wait(timeout=5), "第一个运行未进入解释模型"
+            thread_b = threading.Thread(
+                target=_call, args=(run_b.run_id,), daemon=True
+            )
+            thread_b.start()
+            thread_b.join(timeout=5)
+            assert not thread_b.is_alive(), "不同运行被阻塞"
+        finally:
+            fake.release.set()
+        thread_a.join(timeout=10)
+        assert not thread_a.is_alive()
+
+        assert fake.calls == 2
+        assert statuses == [200, 200]
     finally:
         api.close()

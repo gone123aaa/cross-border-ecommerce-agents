@@ -26,7 +26,7 @@ from contexts.profit_recon.domain.rules import (
 
 
 def test_multi_sku_total_sums_amounts_then_computes_rate() -> None:
-    """FR-046 课堂金样：先汇总金额再算比率，不做利润率算术平均。"""
+    """ACC-030 / FR-046 课堂金样：先汇总金额再算比率（82.73%），不做利润率算术平均。"""
     rows = [
         SkuProfitSummary("A", Decimal("100"), Decimal("100"), Decimal("10"), Decimal("0.1")),
         SkuProfitSummary("B", Decimal("1000"), Decimal("1000"), Decimal("900"), Decimal("0.9")),
@@ -64,7 +64,7 @@ def test_multi_sku_total_returns_nulls_and_reasons_for_missing_or_nonpositive() 
 
 
 def test_sensitivity_gold_single_factor_and_distinct_actions() -> None:
-    """FR-053 金样：广告/退款/成本各 +50 均使利润 300 降至 250，责任动作不同。"""
+    """ACC-032 / FR-053 金样：广告/退款/成本各 +50 均使利润 300 降至 250，责任动作不同。"""
     adjustments = [
         SensitivityAdjustment(factor, Decimal("50")) for factor in ("advertising", "refund", "cost")
     ]
@@ -104,7 +104,7 @@ def test_sensitivity_rejects_unknown_factor_and_handles_incomplete_baseline() ->
 
 
 def test_fee_dispute_items_fill_real_values_and_mark_missing() -> None:
-    """FR-051：可得字段填真实值，缺项标「待补」，不输出平台多收费结论。"""
+    """ACC-041 / FR-051：可得字段填真实值，缺项标「待补」（未知费不按 0），不认定平台多收费。"""
     source = FeeDisputeSource(
         transaction_id="501",
         order_sn="SO-1",

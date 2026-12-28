@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
@@ -132,6 +132,15 @@ class AdTrafficQuery:
 
 
 @dataclass(frozen=True)
+class ObservationCutoff:
+    """观察截点（G2）：以查询窗口边界为截点，不伪造行级 business_date。"""
+
+    date_to: date | None
+    attribution_window_days: int | None
+    maturity_note: str
+
+
+@dataclass(frozen=True)
 class AdTrafficRow:
     """一条 ERP 广告日事实聚合行（ERP 实际返回的维度分组汇总）。"""
 
@@ -167,6 +176,9 @@ class AdTrafficFetchResult:
     total: int | None = None
     fetched: int = 0
     truncated: bool = False
+    # G3（FR-070 反例三）：本地币种/归因窗口过滤丢弃的行数（按原因计数）
+    dropped_by_currency: int = 0
+    dropped_by_window: int = 0
 
 
 @dataclass(frozen=True)
@@ -388,6 +400,8 @@ class ExperimentOrder:
     rollback_action: str
     interference_notes: tuple[str, ...] = ()
     observation_limits: tuple[str, ...] = ()
+    reason: str = ""
+    observation_window: str = ""
     status: ExperimentStatus = ExperimentStatus.PENDING_APPROVAL
     campaign_id: str | None = None
     created_by: str = ""
@@ -396,8 +410,9 @@ class ExperimentOrder:
     decided_at: datetime | None = None
     decision_note: str | None = None
     updated_at: datetime | None = None
+    legacy_payload: InitVar[bool] = False
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, legacy_payload: bool = False) -> None:
         required_text = (
             self.experiment_id,
             self.object_type,
@@ -412,6 +427,11 @@ class ExperimentOrder:
         )
         if any(not str(value).strip() for value in required_text):
             raise ValueError("experiment required fields must not be blank")
+        # G1：新建实验单必填「为什么改」与「观察多久」；历史快照缺字段容忍（legacy_payload=True）
+        if not legacy_payload and any(
+            not str(value).strip() for value in (self.reason, self.observation_window)
+        ):
+            raise ValueError("experiment reason and observation_window must not be blank")
         if self.budget_cap_cents < 0:
             raise ValueError("budget_cap_cents must not be negative")
         if not self.guardrail_metrics:

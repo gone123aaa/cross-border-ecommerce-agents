@@ -47,6 +47,11 @@
       class="poll-alert"
     />
 
+    <div v-if="run && pollError" class="inline-error" role="alert">
+      <span>{{ pollError }}</span>
+      <el-button size="small" @click="resumePolling">继续获取进度</el-button>
+    </div>
+
     <ResearchRunResult v-if="run" :run="run" />
   </div>
 </template>
@@ -64,6 +69,7 @@ import ResearchRunResult from '@/components/ResearchRunResult.vue'
 import {
   RESEARCH_POLL_INTERVAL_MS,
   buildResearchPollHint,
+  evaluateResearchPollTimeout,
   isResearchRunTerminal
 } from '@/utils/productResearch'
 
@@ -72,6 +78,7 @@ const route = useRoute()
 const run = ref(null)
 const loading = ref(false)
 const errorMessage = ref('')
+const pollError = ref('')
 // 当前运行 ID 与请求序号：序号用于丢弃过期响应，避免快速切换时旧结果覆盖新结果
 const currentRunId = ref('')
 let loadSeq = 0
@@ -119,16 +126,27 @@ function waitInterval(ms) {
 }
 
 /**
- * 轮询运行详情直到终态；请求失败记录错误并停止。
+ * 轮询运行详情直到终态、请求失败或超过 10 分钟上限；超时写入 pollError 并停止。
  *
  * @param {string} runId 运行 ID。
  * @param {number} seq 请求序号。
  * @returns {Promise<void>} 无返回值
  */
 async function pollDetail(runId, seq) {
+  const startedAt = Date.now()
   while (!unmounted && seq === loadSeq) {
+    const beforeWait = evaluateResearchPollTimeout(Date.now() - startedAt)
+    if (beforeWait.timedOut) {
+      pollError.value = beforeWait.message
+      return
+    }
     const shouldContinue = await waitInterval(RESEARCH_POLL_INTERVAL_MS)
     if (!shouldContinue || unmounted || seq !== loadSeq) return
+    const afterWait = evaluateResearchPollTimeout(Date.now() - startedAt)
+    if (afterWait.timedOut) {
+      pollError.value = afterWait.message
+      return
+    }
     try {
       const data = await fetchResearchRunDetail(runId, { silent: true })
       if (seq !== loadSeq || unmounted) return
@@ -155,10 +173,12 @@ async function loadDetail(runId) {
     run.value = null
     loading.value = false
     errorMessage.value = ''
+    pollError.value = ''
     return
   }
   loading.value = true
   errorMessage.value = ''
+  pollError.value = ''
   run.value = null
   try {
     const data = await fetchResearchRunDetail(runId, { silent: true })
@@ -183,6 +203,20 @@ async function loadDetail(runId) {
  */
 function handleRefresh() {
   return loadDetail(currentRunId.value)
+}
+
+/**
+ * 轮询超时后继续获取当前运行进度；重新调用 pollDetail 会从 0 重新计时。
+ *
+ * @returns {void}
+ */
+function resumePolling() {
+  const runId = currentRunId.value
+  if (!runId) return
+  stopPolling()
+  const seq = loadSeq
+  pollError.value = ''
+  pollDetail(runId, seq)
 }
 
 // 路由参数 runId 变化（含首次进入）时加载对应运行详情

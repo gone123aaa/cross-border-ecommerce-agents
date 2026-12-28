@@ -18,6 +18,7 @@ from sqlalchemy import func, select, update
 from contexts.product_research.application.dto import ExecutionPath
 from contexts.product_research.application.report import EVIDENCE_TABLE_HEADER
 from contexts.product_research.application.service import (
+    ProductResearchService,
     ResearchRunRecord,
     ResearchStepRecord,
 )
@@ -1652,3 +1653,29 @@ def test_background_service_build_failure_marks_run_failed(
     assert failed["status"] == "failed"
     assert "后台容器服务构建失败" in failed["message"]
     assert calls["count"] >= 2
+
+
+def test_background_execute_error_marks_failed_via_fresh_session(
+    make_api: Callable[..., ApiHarness], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """后台执行 execute_run 逸出异常时由路由外层用新会话把运行标 failed。"""
+    api = make_api()
+    headers = api.auth_headers("planner")
+
+    def _boom(self, run_id: str, plan: object):
+        raise RuntimeError("execute_run 后台异常")
+
+    monkeypatch.setattr(ProductResearchService, "execute_run", _boom)
+
+    resp = api.client.post(
+        RUNS_URL, json={"query": "后台执行异常测试"}, headers=headers
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["status"] == "running"
+
+    detail = api.client.get(f"{RUNS_URL}/{data['runId']}", headers=headers)
+    assert detail.status_code == 200, detail.text
+    failed = detail.json()["data"]
+    assert failed["status"] == "failed"
+    assert "execute_run 后台异常" in failed["message"]

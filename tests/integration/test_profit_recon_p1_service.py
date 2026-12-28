@@ -344,3 +344,77 @@ def test_bridge_skips_fx_lookup_for_orders_missing_economics(env) -> None:
         assert "m1" in record.result["reportPenetration"]["missingEconomicsRecordIds"]
     finally:
         session.close()
+
+
+def test_g5_and_g6_reconciliation_serializes_evidence_status_and_fx_limitation(
+    env, monkeypatch
+) -> None:
+    """G5/G6：对账行序列化证据状态与 mismatch 待核实语义；非 USD 说明汇率来源限制。"""
+    from contexts.profit_recon.application import service as service_module
+
+    _engine, factory, settings = env
+    usd_order = SalesOrder(
+        "501",
+        "SO-1",
+        "USD",
+        date(2026, 1, 5),
+        OrderEconomics(2056, 308, 0, 1748, 7000),
+    )
+    cny_order = SalesOrder(
+        "502",
+        "SO-CNY",
+        "CNY",
+        date(2026, 1, 6),
+        OrderEconomics(10000, 1000, 0, 9000, 0),
+    )
+    erp = FakeProfitErpAdapter(
+        orders=[usd_order, cny_order],
+        fx_by_order={"501": FX},
+        receivables=[
+            AccountReceivable(
+                "9001",
+                "SO-1",
+                "USD",
+                Decimal("20.56"),
+                "sales-orders",
+                evidence_status="mismatch",
+            ),
+            AccountReceivable(
+                "9002",
+                "SO-CNY",
+                "CNY",
+                Decimal("100.00"),
+                "sales-orders",
+                evidence_status="matched",
+            ),
+        ],
+    )
+    captured: list[object] = []
+    original = service_module.reconcile_receivables
+
+    def spy(orders, receivables, period, usd_fx_rates=None):
+        captured.append(usd_fx_rates)
+        return original(orders, receivables, period, usd_fx_rates=usd_fx_rates)
+
+    monkeypatch.setattr(service_module, "reconcile_receivables", spy)
+    service, session = _service(factory, settings, erp, id_factory=lambda: "p1-g56")
+    try:
+        record = service.run_reconciliation(skus=["SKU-A"], start=START, end=END, actor="finance")
+        rows = {row["key"]["orderSn"]: row for row in record.result["rows"]}
+
+        usd_row = rows["SO-1"]
+        assert usd_row["status"] == "matched"
+        assert usd_row["evidenceStatus"] == "mismatch"
+        assert usd_row["difference"] == "0"
+        assert "应收证据状态 mismatch，待核实" in usd_row["hypothesis"]
+        assert "应收证据状态 mismatch，待核实" in usd_row["confirmedCause"]
+
+        cny_row = rows["SO-CNY"]
+        assert cny_row["status"] == "incomplete"
+        assert cny_row["evidenceStatus"] == "matched"
+        assert "缺少该币种相对 USD 的历史汇率来源" in cny_row["hypothesis"]
+
+        # G6：服务层留 usd_fx_rates 传参口，目前无合规来源为空，不伪造汇率
+        assert captured and all(rates is None for rates in captured)
+    finally:
+        session.close()

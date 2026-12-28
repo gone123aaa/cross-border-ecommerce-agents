@@ -363,10 +363,19 @@ class ProfitErpHttpClient:
         return self.request_json("GET", path, params=params)
 
     def iter_items(
-        self, path: str, params: Mapping[str, Any] | None = None
+        self,
+        path: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        page_size: int | None = None,
     ) -> Iterator[Mapping[str, Any]]:
-        """按 limit/offset 迭代 items；超过 max_pages 抛 ProfitErpLimitError。"""
+        """按 limit/offset 迭代 items；超过 max_pages 抛 ProfitErpLimitError。
+
+        page_size 为 None 时使用客户端默认分页大小（现行为不变）；
+        指定时仅本次调用覆盖 limit，分页协议与 max_pages 保护不变。
+        """
         base_params = dict(params or {})
+        limit = self._page_size if page_size is None else max(int(page_size), 1)
         offset = 0
         pages_requested = 0
         while True:
@@ -375,7 +384,7 @@ class ProfitErpHttpClient:
                 raise ProfitErpLimitError(
                     f"{path} exceeded max pages {self._max_pages}; narrow the query range"
                 )
-            page_params = {**base_params, "limit": self._page_size, "offset": offset}
+            page_params = {**base_params, "limit": limit, "offset": offset}
             payload = self.get_json(path, page_params)
             if isinstance(payload, Mapping) and isinstance(payload.get("data"), (Mapping, list)):
                 inner = payload["data"]
@@ -401,7 +410,7 @@ class ProfitErpHttpClient:
             page_no = _to_minor(meta.get("page")) if meta else None
             if pages is not None and page_no is not None and page_no >= pages:
                 return
-            if total is None and len(items) < self._page_size:
+            if total is None and len(items) < limit:
                 return
 
 
@@ -521,21 +530,37 @@ class ProfitReconErpAdapter:
             raise ProfitErpResponseError("/api/v1/sales-report response is not an object")
         return payload
 
-    def _list(self, path: str, filters: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
+    def _list(
+        self,
+        path: str,
+        filters: Mapping[str, Any] | None = None,
+        *,
+        page_size: int | None = None,
+    ) -> list[dict[str, Any]]:
         params = {
             key: value.isoformat() if isinstance(value, date) else value
             for key, value in (filters or {}).items()
             if value is not None and (not isinstance(value, str) or value.strip())
         }
-        return [dict(row) for row in self._http.iter_items(path, params)]
+        return [
+            dict(row)
+            for row in self._http.iter_items(path, params, page_size=page_size)
+        ]
 
     def fetch_exchange_rates(self, **filters: Any) -> list[dict[str, Any]]:
         """读取未来生效汇率配置（不用于历史订单）。"""
         return self._list("/api/v1/exchange-rates", filters)
 
-    def fetch_commercial_invoices(self, **filters: Any) -> list[dict[str, Any]]:
-        """读取商业发票记录。"""
-        return self._list("/api/v1/commercial-invoices", filters)
+    def fetch_commercial_invoices(
+        self, *, page_size: int | None = None, **filters: Any
+    ) -> list[dict[str, Any]]:
+        """读取商业发票记录。
+
+        Args:
+            page_size: 可选单次分页大小（None 保持客户端默认；发票总量大时可传 100）。
+            **filters: 原样传给 ERP 的查询参数（真实接口仅接受 limit/offset）。
+        """
+        return self._list("/api/v1/commercial-invoices", filters, page_size=page_size)
 
     def fetch_payables(self, **filters: Any) -> list[dict[str, Any]]:
         """读取应付账款记录。"""

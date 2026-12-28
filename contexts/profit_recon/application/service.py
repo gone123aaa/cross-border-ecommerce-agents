@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 from uuid import uuid4
 
@@ -74,6 +74,10 @@ REPORT_CALIBER_DIFFERENCE = (
     "可能未扣广告、头程与管理费，两者不是同一口径，不能直接对比。"
 )
 SENSITIVITY_DISCLAIMER = "每次只改动单一因素，其余保持不变；退款变动不自动冲回商品成本。"
+# 第 198 轮 G9 用途 1：未来生效汇率配置只作参考，不参与历史订单核算
+FX_SETTINGS_NOTE = "未来生效汇率配置仅作参考，不改变历史订单核算"
+# 第 199 轮 G9 用途 2：采购发票仅作成本佐证（对照展示），不认定差异原因，不改任何金额
+INVOICE_EVIDENCE_NOTE = "采购发票仅作成本佐证（对照展示），不认定差异原因，不改任何金额"
 EXPLANATION_SYSTEM_PROMPT = (
     "你是跨境电商财务解释助手。只能依据给定的事实 JSON 与待验证假设清单解释"
     "利润桥、对账或敏感性结果，"
@@ -89,6 +93,97 @@ def _utc_now() -> datetime:
 
 def _decimal_str(value: Decimal | None) -> str | None:
     return None if value is None else str(value)
+
+
+def _fx_settings_item(row: Mapping[str, Any]) -> dict[str, Any]:
+    """把 ERP 汇率配置行转为 camelCase 字典（字段缺失保持 None，不伪造）。
+
+    Args:
+        row: ERP `/api/v1/exchange-rates` 返回的单行字典。
+
+    Returns:
+        未来生效汇率配置项（baseCurrency/quoteCurrency/rate/effectiveDate/version/reason）。
+    """
+
+    def pick(*keys: str) -> Any:
+        for key in keys:
+            if key not in row or row[key] is None:
+                continue
+            value = row[key]
+            if isinstance(value, str):
+                value = value.strip()
+                if not value:
+                    continue
+            return value
+        return None
+
+    return {
+        "baseCurrency": pick("base_currency", "baseCurrency"),
+        "quoteCurrency": pick("quote_currency", "quoteCurrency"),
+        "rate": pick("rate"),
+        "effectiveDate": pick("effective_date", "effectiveDate"),
+        "version": pick("version"),
+        "reason": pick("reason"),
+    }
+
+
+def _non_blank(value: Any) -> bool:
+    """值非 None 且去除空白后非空。"""
+    return value is not None and str(value).strip() != ""
+
+
+def _invoice_issue_date(value: Any) -> date | None:
+    """解析发票 issue_date（ISO 日期/日期时间前缀）为日期；缺失或非法返回 None。"""
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return date.fromisoformat(value.strip()[:10])
+    except ValueError:
+        return None
+
+
+def _invoice_line_amount(value: Any) -> Decimal | None:
+    """解析 item_list[].amount 行级金额为有限 Decimal；缺失或非法返回 None。"""
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        amount = Decimal(text)
+    except (InvalidOperation, ValueError):
+        return None
+    return amount if amount.is_finite() else None
+
+
+def _ad_spend_amount(row: Mapping[str, Any]) -> Decimal | None:
+    """从一条 ad-traffic 行提取 spend（优先 spend_cents 分，其次 spend 元）。
+
+    Args:
+        row: ERP `/api/v1/ad-traffic` 返回的单行字典。
+
+    Returns:
+        广告花费 Decimal；缺失或非法返回 None。
+    """
+    if row.get("spend_cents") is not None:
+        try:
+            cents = Decimal(str(row["spend_cents"]))
+        except (InvalidOperation, ValueError):
+            cents = None
+        if cents is not None and cents.is_finite():
+            return cents / Decimal(100)
+    if row.get("spend") is not None:
+        try:
+            spend = Decimal(str(row["spend"]))
+        except (InvalidOperation, ValueError):
+            spend = None
+        if spend is not None and spend.is_finite():
+            return spend
+    return None
 
 
 def _summary(analysis_type: str, result: dict[str, Any]) -> dict[str, Any]:
@@ -250,7 +345,269 @@ class ProfitReconService:
             build_bridge_assumptions(result.issues)
         )
         payload["modelBoundary"] = dict(MODEL_BOUNDARY)
+        # G9 用途 1：未来生效汇率配置（参考展示，不影响任何利润数字）
+        payload["fxSettings"] = self._build_fx_settings()
+        # G9 用途 4①：店铺级广告费参考备注（金额仍 None/not_deducted，不改任何数字）
+        ad_fee_reason = self._build_ad_spend_reason(start, end)
+        if ad_fee_reason:
+            self._apply_ad_fee_reason(payload, ad_fee_reason)
+        # G9 用途 2（第 199 轮）：采购发票佐证（只读对照，不改任何数字）
+        bridge_skus = [sku for sku, _ in orders_by_sku]
+        payload["invoiceEvidence"] = self._build_invoice_evidence(
+            bridge_skus,
+            start,
+            end,
+            {
+                sku: self._order_cost_total(sku_orders)
+                for sku, sku_orders in orders_by_sku
+            },
+        )
         return payload, result.caliber_version
+
+    def _build_invoice_evidence(
+        self,
+        skus: Sequence[str],
+        start: date,
+        end: date,
+        order_cost_by_sku: Mapping[str, dict[str, Any] | None],
+    ) -> dict[str, Any]:
+        """G9 用途 2 / 第 200 轮：采购发票佐证——裸调用分页拉取后本地过滤并按 SKU/币种对照。
+
+        真实 ERP 不接受业务过滤参数，故裸调用（page_size=100）后在本地按 direction=purchase、
+        非作废（voided_at/void_reason）、issue_date 在查询窗口内过滤，并经 item_list 匹配 SKU
+        （大小写/空白归一化）；整张不可归属发票计入 droppedInvoiceCount，行级金额缺失/非法
+        计入 droppedInvoiceLineCount（仅丢该行，不回退整张金额）；按发票 currency 分币种聚合
+        行级金额、跨币种不合并；缺发票 SKU 标 pending_invoice（待补），不认定差异原因、
+        不改任何既有数字；接口失败/空返回降级 available=false。
+
+        Args:
+            skus: 本次查询的 SKU 列表。
+            start: 查询起始日。
+            end: 查询截止日。
+            order_cost_by_sku: 各 SKU 既有订单成本合计（CNY，取既有数据不重算）。
+
+        Returns:
+            {available, message, note, droppedInvoiceCount, rows}。
+        """
+
+        def degraded(message: str) -> dict[str, Any]:
+            return {
+                "available": False,
+                "message": message,
+                "note": INVOICE_EVIDENCE_NOTE,
+                "droppedInvoiceCount": 0,
+                "droppedInvoiceLineCount": 0,
+                "rows": [],
+            }
+
+        fetch = getattr(self._erp, "fetch_commercial_invoices", None)
+        if not callable(fetch):
+            return degraded("当前 ERP 适配器不支持商业发票读取")
+        try:
+            # 真实 ERP 不接受 direction/date_from/date_to（会 400），改为裸调用 + 本地过滤；
+            # page_size=100 为真实接口单页上限，降低 547 张总量下的分页次数
+            raw_rows = fetch(page_size=100)
+        except Exception as exc:  # noqa: BLE001 - 可选增强失败降级，不阻断主分析
+            return degraded(f"采购发票不可用，已降级（{type(exc).__name__}）")
+        if not raw_rows:
+            return degraded("未查询到采购发票记录")
+        sku_lookup = {
+            str(sku).strip().upper(): sku for sku in skus if str(sku).strip()
+        }
+        totals: dict[str, dict[str, Decimal]] = {sku: {} for sku in skus}
+        dropped = 0
+        dropped_lines = 0
+        for row in raw_rows:
+            if not isinstance(row, Mapping):
+                dropped += 1
+                continue
+            if str(row.get("direction") or "").strip().lower() != "purchase":
+                dropped += 1
+                continue
+            # 作废发票（voided_at / void_reason 任一非空）整张排除
+            if _non_blank(row.get("voided_at")) or _non_blank(row.get("void_reason")):
+                dropped += 1
+                continue
+            # issue_date 缺失/非法或不在查询窗口内 → 整张排除（期间内无发票即待补）
+            issue_date = _invoice_issue_date(row.get("issue_date"))
+            if issue_date is None or not (start <= issue_date <= end):
+                dropped += 1
+                continue
+            currency = str(row.get("currency") or "").strip().upper()
+            if not currency:
+                dropped += 1
+                continue
+            item_list = row.get("item_list")
+            matched_lines: list[tuple[str, Decimal | None]] = []
+            if isinstance(item_list, list):
+                for item in item_list:
+                    if not isinstance(item, Mapping):
+                        continue
+                    normalized = str(item.get("sku") or "").strip().upper()
+                    target = sku_lookup.get(normalized)
+                    if target is None:
+                        continue
+                    matched_lines.append((target, _invoice_line_amount(item.get("amount"))))
+            if not matched_lines:
+                dropped += 1
+                continue
+            # 逐 SKU 按行级 item_list[].amount 归属（行金额缺失/非法仅丢该行并计数，不回退整张金额）
+            for target, line_amount in matched_lines:
+                if line_amount is None:
+                    dropped_lines += 1
+                    continue
+                bucket = totals[target]
+                bucket[currency] = bucket.get(currency, Decimal(0)) + line_amount
+        evidence_rows: list[dict[str, Any]] = []
+        for sku in skus:
+            bucket = totals.get(sku, {})
+            invoice_totals = [
+                {
+                    "currency": currency,
+                    "amount": str(
+                        total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    ),
+                }
+                for currency, total in sorted(bucket.items())
+            ]
+            evidence_rows.append(
+                {
+                    "sku": sku,
+                    "invoiceAmountTotal": invoice_totals,
+                    "orderCostTotal": order_cost_by_sku.get(sku),
+                    "status": "invoiced" if invoice_totals else "pending_invoice",
+                }
+            )
+        return {
+            "available": True,
+            "message": "",
+            "note": INVOICE_EVIDENCE_NOTE,
+            "droppedInvoiceCount": dropped,
+            "droppedInvoiceLineCount": dropped_lines,
+            "rows": evidence_rows,
+        }
+
+    @staticmethod
+    def _order_cost_total(orders: Sequence[SalesOrder]) -> dict[str, Any] | None:
+        """G9 用途 2：取既有订单 economics.cogs_cny_minor 合计（CNY，不重算利润指标）。"""
+        if not orders:
+            return None
+        values: list[int] = []
+        for order in orders:
+            econ = order.economics
+            if econ is None or econ.cogs_cny_minor is None:
+                return None
+            values.append(econ.cogs_cny_minor)
+        total = Decimal(sum(values)) / Decimal(100)
+        return {
+            "currency": "CNY",
+            "amount": str(total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+        }
+
+    @staticmethod
+    def _group_orders_by_sku(
+        skus: Sequence[str], orders: Sequence[SalesOrder]
+    ) -> dict[str, list[SalesOrder]]:
+        """按订单 sku 归组；订单缺 sku 且仅查单个 SKU 时归入该 SKU。"""
+        grouped: dict[str, list[SalesOrder]] = {sku: [] for sku in skus}
+        for order in orders:
+            sku = order.sku.strip() if isinstance(order.sku, str) else ""
+            if sku and sku in grouped:
+                grouped[sku].append(order)
+            elif not sku and len(grouped) == 1:
+                next(iter(grouped.values())).append(order)
+        return grouped
+
+    def _build_fx_settings(self) -> dict[str, Any]:
+        """G9 用途 1：读取未来生效汇率配置（可选只读增强）。
+
+        仅作参考展示，不参与历史订单核算；接口失败降级（available=false+原因），
+        不阻断利润桥。
+
+        Returns:
+            {available, items, note, message}。
+        """
+        fetch = getattr(self._erp, "fetch_exchange_rates", None)
+        if not callable(fetch):
+            return {
+                "available": False,
+                "items": [],
+                "note": FX_SETTINGS_NOTE,
+                "message": "当前 ERP 适配器不支持未来汇率配置读取",
+            }
+        try:
+            rows = fetch()
+        except Exception as exc:  # noqa: BLE001 - 可选增强失败降级，不阻断利润桥
+            return {
+                "available": False,
+                "items": [],
+                "note": FX_SETTINGS_NOTE,
+                "message": f"未来生效汇率配置不可用，已降级（{type(exc).__name__}）",
+            }
+        items = [
+            _fx_settings_item(row)
+            for row in (rows or [])
+            if isinstance(row, Mapping)
+        ]
+        available = bool(items)
+        return {
+            "available": available,
+            "items": items,
+            "note": FX_SETTINGS_NOTE,
+            "message": "" if available else "暂无未来生效汇率配置",
+        }
+
+    def _build_ad_spend_reason(self, start: date, end: date) -> str | None:
+        """G9 用途 4①：按查询期间聚合店铺级广告 spend（按币种分别列示，不跨币种合并）。
+
+        接口失败或无数据时返回 None，由调用方保留现有默认备注「店铺/活动级，不摊入单订单」。
+
+        Args:
+            start: 查询起始日。
+            end: 查询截止日。
+
+        Returns:
+            广告费扣费行增强备注；不可用时返回 None。
+        """
+        fetch = getattr(self._erp, "fetch_ad_traffic", None)
+        if not callable(fetch):
+            return None
+        try:
+            rows = fetch(date_from=start, date_to=end)
+        except Exception:  # noqa: BLE001 - 可选增强失败回退现有文案，不阻断利润桥
+            return None
+        totals: dict[str, Decimal] = {}
+        for row in rows or []:
+            if not isinstance(row, Mapping):
+                continue
+            currency = str(row.get("currency") or "").strip().upper()
+            if not currency:
+                continue
+            amount = _ad_spend_amount(row)
+            if amount is None:
+                continue
+            totals[currency] = totals.get(currency, Decimal(0)) + amount
+        if not totals:
+            return None
+        parts = [
+            f"店铺级本期广告费合计 {amount.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)} "
+            f"{currency}（未分摊）"
+            for currency, amount in sorted(totals.items())
+        ]
+        period = f"{start.isoformat()}~{end.isoformat()}"
+        return "；".join(parts) + f"（期间 {period}，仅作参考）"
+
+    @staticmethod
+    def _apply_ad_fee_reason(payload: dict[str, Any], reason: str) -> None:
+        """把增强备注写入扣费范围表与报表穿透费用覆盖中的广告费行（金额/状态不变）。"""
+        for line in payload.get("deductions") or []:
+            if isinstance(line, dict) and line.get("key") == "advertising_fee":
+                line["reason"] = reason
+        penetration = payload.get("reportPenetration")
+        if isinstance(penetration, dict):
+            for item in penetration.get("feeCoverage") or []:
+                if isinstance(item, dict) and item.get("key") == "advertising_fee":
+                    item["reason"] = reason
 
     def _serialize_sku_summary(self, row: SkuProfitSummary) -> dict[str, Any]:
         """序列化单 SKU 利润率摘要。"""
@@ -648,7 +1005,11 @@ class ProfitReconService:
                     continue
                 seen_ar.add(ar.record_id)
                 receivables.append(ar)
-        result = reconcile_receivables(orders, receivables, period)
+        # G6：usd_fx_rates 传参留口（当前无合规第三币种对 USD 汇率来源，返回 None，不伪造汇率）
+        usd_fx_rates = self._build_usd_fx_rates()
+        result = reconcile_receivables(
+            orders, receivables, period, usd_fx_rates=usd_fx_rates
+        )
         payload = self._serialize_reconciliation(result, period)
         payload["feeDisputeEvidence"] = self._build_reconciliation_fee_dispute(result)
         payload["refundCostEvidence"] = self._build_refund_cost_evidence(orders)
@@ -656,7 +1017,32 @@ class ProfitReconService:
             build_reconciliation_assumptions(result.rows)
         )
         payload["modelBoundary"] = dict(MODEL_BOUNDARY)
+        # G9 用途 2（第 199 轮）：采购发票佐证（不改对账行与任何数字）
+        recon_orders_by_sku = self._group_orders_by_sku(skus, orders)
+        payload["invoiceEvidence"] = self._build_invoice_evidence(
+            skus,
+            start,
+            end,
+            {
+                sku: self._order_cost_total(grouped_orders)
+                for sku, grouped_orders in recon_orders_by_sku.items()
+            },
+        )
         return payload, CALIBER_RECON
+
+    @staticmethod
+    def _build_usd_fx_rates() -> dict[str, HistoricalFx] | None:
+        """构建非 USD 币种相对 USD 的合规历史汇率表（G6 留口）。
+
+        ERP 仅提供 USD→CNY 的订单级历史汇率（用于 CNY 成本折算），
+        没有第三币种对 USD 的合规历史汇率来源；严禁伪造汇率。
+        当前返回 None（非 USD 组维持 INCOMPLETE 并说明数据源限制）；
+        未来若接入合规来源，在此构建 {币种: HistoricalFx} 并返回。
+
+        Returns:
+            币种到历史汇率的映射；当前恒为 None。
+        """
+        return None
 
     def _serialize_reconciliation(
         self, result: ReconciliationResult, period: Any
@@ -697,6 +1083,7 @@ class ProfitReconService:
                     ),
                     "evidenceSource": row.evidence_source,
                     "confirmedCause": row.confirmed_cause,
+                    "evidenceStatus": row.evidence_status,
                 }
             )
         summary = {

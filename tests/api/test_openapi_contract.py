@@ -205,6 +205,8 @@ def test_write_request_schemas_use_camel_case_fields(api: ApiHarness) -> None:
         "stopLine",
         "owner",
         "rollbackAction",
+        "reason",
+        "observationWindow",
         "interferenceNotes",
         "observationLimits",
     }
@@ -220,6 +222,8 @@ def test_write_request_schemas_use_camel_case_fields(api: ApiHarness) -> None:
         "stopLine",
         "owner",
         "rollbackAction",
+        "reason",
+        "observationWindow",
     }
 
 

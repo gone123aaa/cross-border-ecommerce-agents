@@ -18,6 +18,10 @@ import {
   buildExplanationView,
   buildGroupRows,
   buildInventoryCardView,
+  buildContributionPrefillFromProfit,
+  buildInventoryPrefillFromDecision,
+  applyInventoryPrefill,
+  buildObservationCutoffView,
   buildOperatingModeView,
   buildSearchTermReviewView,
   buildQualityItems,
@@ -345,6 +349,8 @@ test('P1：validateExperimentForm 校验实验单并生成 camelCase 载荷', ()
     stopLine: '点击连续 3 天下降 30%',
     owner: '广告运营',
     rollbackAction: '恢复原竞价',
+    reason: '降低无效花费，提升 ACOS 表现',
+    observationWindow: '观察 7 天，期间不做其他改动',
     interferenceNotes: '大促, 缺货',
     observationLimits: '不追求短期统计显著性'
   })
@@ -361,6 +367,8 @@ test('P1：validateExperimentForm 校验实验单并生成 camelCase 载荷', ()
     stopLine: '点击连续 3 天下降 30%',
     owner: '广告运营',
     rollbackAction: '恢复原竞价',
+    reason: '降低无效花费，提升 ACOS 表现',
+    observationWindow: '观察 7 天，期间不做其他改动',
     campaignId: '18224',
     interferenceNotes: ['大促', '缺货'],
     observationLimits: ['不追求短期统计显著性']
@@ -371,6 +379,29 @@ test('P1：validateExperimentForm 校验实验单并生成 camelCase 载荷', ()
   assert.ok(empty.errors.objectKey)
   assert.ok(empty.errors.guardrailMetrics)
   assert.ok(empty.errors.budgetCapCents)
+  assert.ok(empty.errors.reason)
+  assert.ok(empty.errors.observationWindow)
+
+  const missingWhyDuration = validateExperimentForm({
+    objectType: 'keyword',
+    objectKey: 'k',
+    currentState: 's',
+    changeFactor: 'budget',
+    primaryChange: 'c',
+    primaryMetric: 'acos',
+    guardrailMetrics: ['clicks'],
+    budgetCapCents: 100,
+    stopLine: 'x',
+    owner: 'o',
+    rollbackAction: 'r',
+    reason: '  ',
+    observationWindow: ''
+  })
+  assert.equal(missingWhyDuration.valid, false)
+  assert.ok(missingWhyDuration.errors.reason)
+  assert.ok(missingWhyDuration.errors.observationWindow)
+  assert.equal(missingWhyDuration.payload.reason, undefined)
+  assert.equal(missingWhyDuration.payload.observationWindow, undefined)
 
   const badBudget = validateExperimentForm({
     objectType: 'keyword',
@@ -383,11 +414,27 @@ test('P1：validateExperimentForm 校验实验单并生成 camelCase 载荷', ()
     budgetCapCents: -1,
     stopLine: 'x',
     owner: 'o',
-    rollbackAction: 'r'
+    rollbackAction: 'r',
+    reason: 'why',
+    observationWindow: '7 days'
   })
   assert.equal(badBudget.valid, false)
   assert.ok(badBudget.errors.budgetCapCents)
   assert.equal(validateExperimentForm(null).valid, false)
+})
+
+test('G1：实验单表单与详情接入为什么改/观察多久，旧数据缺字段展示「—」', async () => {
+  const { readFileSync } = await import('node:fs')
+  const source = readFileSync(
+    new URL('../src/views/ads-operations/index.vue', import.meta.url),
+    'utf8'
+  )
+  assert.match(source, /experimentForm\.reason/)
+  assert.match(source, /experimentForm\.observationWindow/)
+  assert.match(source, /experimentErrors\.reason/)
+  assert.match(source, /experimentErrors\.observationWindow/)
+  assert.match(source, /selectedExperiment\.reason \|\| '—'/)
+  assert.match(source, /selectedExperiment\.observationWindow \|\| '—'/)
 })
 
 test('P1：buildExperimentRows 格式化实验单列表行', () => {
@@ -580,4 +627,269 @@ test('修复：生成解释优先解释刚生成的决策快照', () => {
   )
   assert.equal(resolveExplainTargetId(null, null), '')
   assert.equal(resolveExplainTargetId({ analysisId: '  ' }, null), '')
+})
+
+
+test('G2：buildObservationCutoffView 展示观察截点与成熟度提示', async () => {
+  const view = buildObservationCutoffView({
+    observationCutoff: {
+      dateTo: '2025-11-30',
+      attributionWindowDays: 7,
+      maturityNote: '最近 7 天订单归因可能未成熟，勿对未成熟区间下确定性结论'
+    }
+  })
+  assert.equal(view.available, true)
+  assert.equal(view.dateTo, '2025-11-30')
+  assert.equal(view.windowLabel, '7 天')
+  assert.match(view.maturityNote, /勿对未成熟区间下确定性结论/)
+
+  const empty = buildObservationCutoffView({})
+  assert.equal(empty.available, false)
+  assert.equal(empty.dateTo, '—')
+  assert.equal(empty.windowLabel, '未指定')
+  assert.equal(buildObservationCutoffView(null).available, false)
+
+  const { readFileSync } = await import('node:fs')
+  const source = readFileSync(
+    new URL('../src/views/ads-operations/index.vue', import.meta.url),
+    'utf8'
+  )
+  assert.match(source, /observationCutoffView/)
+  assert.match(source, /buildObservationCutoffView/)
+})
+
+
+test('第197轮：buildInventoryPrefillFromDecision 正常试算带入库存/销量/覆盖天数/ETA', () => {
+  const demo = {
+    sku: 'SIM-AS-261116-CABLE',
+    asOf: '2026-11-19',
+    onHand: 4,
+    fba: 8,
+    dailyAvg: 2,
+    targetArrivalDate: '2026-12-09',
+    stopCondition: null
+  }
+  const prefill = buildInventoryPrefillFromDecision(demo)
+  assert.equal(prefill.stopped, false)
+  assert.equal(prefill.availableStock, 12)
+  assert.equal(prefill.dailySales, 2)
+  assert.equal(prefill.availableDays, 6)
+  assert.equal(prefill.replenishEta, '2026-12-09')
+  assert.deepEqual(prefill.warnings, [])
+  assert.match(prefill.sourceNote, /补货 ETA = 观察日 \+ 交期/)
+  assert.match(prefill.sourceNote, /即今日下追单最早到货/)
+  assert.match(prefill.sourceNote, /来源：供应链试算（观察日 2026-11-19）/)
+})
+
+test('第197轮：无销量（缺失或 ≤0）不产出覆盖天数并给出警告', () => {
+  const zero = buildInventoryPrefillFromDecision({
+    sku: 'S1', asOf: '2026-11-19', onHand: 5, fba: 5, dailyAvg: 0, targetArrivalDate: '2026-12-09'
+  })
+  assert.equal(zero.stopped, false)
+  assert.equal(zero.availableStock, 10)
+  assert.equal(zero.dailySales, 0)
+  assert.equal(zero.availableDays, undefined)
+  assert.ok(zero.warnings.some((w) => w.includes('无销量数据，覆盖天数不可算')))
+  assert.equal(zero.replenishEta, '2026-12-09')
+
+  const negative = buildInventoryPrefillFromDecision({
+    sku: 'S2', asOf: '2026-11-19', onHand: 5, fba: 5, dailyAvg: -1, targetArrivalDate: '2026-12-09'
+  })
+  assert.equal(negative.availableDays, undefined)
+  assert.equal(negative.dailySales, undefined)
+  assert.ok(negative.warnings.some((w) => w.includes('无销量数据，覆盖天数不可算')))
+
+  const missing = buildInventoryPrefillFromDecision({
+    sku: 'S3', asOf: '2026-11-19', onHand: 5, fba: 5, targetArrivalDate: '2026-12-09'
+  })
+  assert.equal(missing.dailySales, undefined)
+  assert.equal(missing.availableDays, undefined)
+  assert.ok(missing.warnings.some((w) => w.includes('无销量数据，覆盖天数不可算')))
+})
+
+test('第197轮：试算停止时全部不产出并给出停止原因警告', () => {
+  const stopped = buildInventoryPrefillFromDecision({
+    sku: 'S1',
+    asOf: '2026-11-19',
+    onHand: 5,
+    fba: 5,
+    dailyAvg: 2,
+    targetArrivalDate: '2026-12-09',
+    stopCondition: 'missing_sales'
+  })
+  assert.equal(stopped.stopped, true)
+  assert.equal(stopped.availableStock, undefined)
+  assert.equal(stopped.dailySales, undefined)
+  assert.equal(stopped.availableDays, undefined)
+  assert.equal(stopped.replenishEta, undefined)
+  assert.equal(stopped.sourceNote, '')
+  assert.ok(stopped.warnings.some((w) => w.includes('缺少销量数据')))
+
+  const noSupplier = buildInventoryPrefillFromDecision({
+    sku: 'S2', asOf: '2026-11-19', stopCondition: 'no_compliant_supplier'
+  })
+  assert.equal(noSupplier.stopped, true)
+  assert.ok(noSupplier.warnings.some((w) => w.includes('无合规供应商')))
+
+  const unknownStop = buildInventoryPrefillFromDecision({
+    sku: 'S3', asOf: '2026-11-19', stopCondition: 'late_shipment'
+  })
+  assert.equal(unknownStop.stopped, true)
+  assert.ok(unknownStop.warnings.some((w) => w.includes('late_shipment')))
+})
+
+test('第197轮：缺字段与日期非法时相应字段不产出且不伪造 0', () => {
+  const missingStock = buildInventoryPrefillFromDecision({
+    sku: 'S1',
+    asOf: '2026-11-19',
+    fba: 8,
+    dailyAvg: 2,
+    targetArrivalDate: '2026-12-09'
+  })
+  assert.equal(missingStock.availableStock, undefined)
+  assert.equal(missingStock.availableDays, undefined)
+  assert.equal(missingStock.dailySales, 2)
+  assert.equal(missingStock.replenishEta, '2026-12-09')
+  assert.ok(missingStock.warnings.some((w) => w.includes('库存')))
+
+  const missingEta = buildInventoryPrefillFromDecision({
+    sku: 'S2', asOf: '2026-11-19', onHand: 4, fba: 8, dailyAvg: 2
+  })
+  assert.equal(missingEta.availableStock, 12)
+  assert.equal(missingEta.availableDays, 6)
+  assert.equal(missingEta.replenishEta, undefined)
+  assert.ok(missingEta.warnings.some((w) => w.includes('到货日期')))
+
+  const badDate = buildInventoryPrefillFromDecision({
+    sku: 'S3', asOf: '2026-11-19', onHand: 4, fba: 8, dailyAvg: 2, targetArrivalDate: '2026-02-30'
+  })
+  assert.equal(badDate.replenishEta, undefined)
+  assert.equal(badDate.availableStock, 12)
+  assert.ok(badDate.warnings.some((w) => w.includes('日期非法')))
+
+  const garbageDate = buildInventoryPrefillFromDecision({
+    sku: 'S4', asOf: '2026-11-19', onHand: 4, fba: 8, dailyAvg: 2, targetArrivalDate: 'oops'
+  })
+  assert.equal(garbageDate.replenishEta, undefined)
+  assert.ok(garbageDate.warnings.some((w) => w.includes('日期非法')))
+
+  const empty = buildInventoryPrefillFromDecision(null)
+  assert.equal(empty.stopped, false)
+  assert.ok(empty.warnings.length > 0)
+  assert.equal(empty.availableStock, undefined)
+  assert.equal(empty.availableDays, undefined)
+  assert.equal(empty.dailySales, undefined)
+  assert.equal(empty.replenishEta, undefined)
+})
+
+test('第197轮：applyInventoryPrefill 只覆盖有产出的字段，保留手工值', () => {
+  const form = {
+    availableDays: '9',
+    availableStock: '99',
+    dailySales: '3',
+    replenishEta: '2026-12-31'
+  }
+  const partial = applyInventoryPrefill(form, {
+    availableStock: 12,
+    dailySales: 2,
+    availableDays: undefined,
+    replenishEta: undefined
+  })
+  assert.equal(partial.availableStock, 12)
+  assert.equal(partial.dailySales, 2)
+  assert.equal(partial.availableDays, '9')
+  assert.equal(partial.replenishEta, '2026-12-31')
+
+  const untouched = applyInventoryPrefill(form, {})
+  assert.deepEqual(untouched, form)
+  assert.notEqual(untouched, form)
+})
+
+test('第197轮：广告页接入供应链只读试算带入（前端组合，无后端改动）', async () => {
+  const { readFileSync } = await import('node:fs')
+  const source = readFileSync(
+    new URL('../src/views/ads-operations/index.vue', import.meta.url),
+    'utf8'
+  )
+  assert.match(source, /fetchDemoDecision/)
+  assert.match(source, /buildInventoryPrefillFromDecision/)
+  assert.match(source, /applyInventoryPrefill/)
+  assert.match(source, /handlePrefillFromSupplyChain/)
+  assert.match(source, /从供应链带入/)
+  assert.match(source, /inventorySku/)
+})
+
+
+test('第199轮4②：buildContributionPrefillFromProfit 正常带入贡献率与来源注记', () => {
+  const prefill = buildContributionPrefillFromProfit({
+    id: 'an-9',
+    analysisType: 'profit_bridge',
+    params: { skus: ['SKU-A', 'SKU-B'], start: '2026-01-01', end: '2026-01-31' },
+    result: { contributionRate: '0.6394163', currency: 'USD' }
+  })
+  assert.equal(prefill.value, '0.6394163')
+  assert.deepEqual(prefill.warnings, [])
+  assert.match(prefill.sourceNote, /an-9/)
+  assert.match(prefill.sourceNote, /2026-01-01~2026-01-31/)
+  assert.match(prefill.sourceNote, /SKU-A、SKU-B/)
+  assert.match(prefill.sourceNote, /USD/)
+  assert.match(prefill.sourceNote, /广告前/)
+  assert.match(prefill.sourceNote, /advertising_fee/)
+})
+
+test('第199轮4②：贡献率边界 0/1 可带入，数字类型也接受且无单位换算', () => {
+  const base = {
+    id: 'an-10',
+    params: { skus: ['SKU-A'], start: '2026-01-01', end: '2026-01-31' },
+    result: { currency: 'USD' }
+  }
+  const zero = buildContributionPrefillFromProfit({ ...base, result: { ...base.result, contributionRate: '0' } })
+  assert.equal(zero.value, '0')
+  const one = buildContributionPrefillFromProfit({ ...base, result: { ...base.result, contributionRate: '1' } })
+  assert.equal(one.value, '1')
+  const numeric = buildContributionPrefillFromProfit({ ...base, result: { ...base.result, contributionRate: 0.3 } })
+  assert.equal(numeric.value, '0.3')
+  assert.equal(buildDecisionPayload({ preAdContributionRate: numeric.value }).preAdContributionRate, 0.3)
+})
+
+test('第199轮4②：贡献率缺失/不可解析/越界不产出且不伪造不裁剪', () => {
+  const base = {
+    id: 'an-11',
+    params: { skus: ['SKU-A'], start: '2026-01-01', end: '2026-01-31' },
+    result: { currency: 'USD' }
+  }
+  for (const [bad, pattern] of [
+    [null, /缺失/],
+    [undefined, /缺失/],
+    ['', /缺失/],
+    ['abc', /不可解析/],
+    ['-0.1', /不在 \[0,1\]/],
+    ['1.5', /不在 \[0,1\]/],
+    ['63.94', /不在 \[0,1\]/]
+  ]) {
+    const prefill = buildContributionPrefillFromProfit({
+      ...base,
+      result: { ...base.result, contributionRate: bad }
+    })
+    assert.equal(prefill.value, undefined)
+    assert.ok(prefill.warnings.some((w) => pattern.test(w)), `bad=${String(bad)}`)
+  }
+  const empty = buildContributionPrefillFromProfit(null)
+  assert.equal(empty.value, undefined)
+  assert.ok(empty.warnings.length > 0)
+})
+
+test('第199轮4②：广告页接入利润桥带入（两步本地只读，不覆盖手工值）', async () => {
+  const { readFileSync } = await import('node:fs')
+  const source = readFileSync(
+    new URL('../src/views/ads-operations/index.vue', import.meta.url),
+    'utf8'
+  )
+  assert.match(source, /fetchAnalyses/)
+  assert.match(source, /fetchAnalysis/)
+  assert.match(source, /buildContributionPrefillFromProfit/)
+  assert.match(source, /handlePrefillContributionFromProfit/)
+  assert.match(source, /从利润桥带入/)
+  assert.match(source, /profitPrefillLoading/)
+  assert.match(source, /profit_bridge/)
 })

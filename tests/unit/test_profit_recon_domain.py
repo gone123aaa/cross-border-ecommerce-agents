@@ -285,3 +285,82 @@ def test_real_bridge_allows_negative_settlement_from_full_refund_fee() -> None:
     negative_gross = replace(ORDER, economics=OrderEconomics(-1, 0, 0, 0, 0))
     with pytest.raises(ProfitDomainError):
         calculate_sku_profit([negative_gross], {"o1": FX})
+
+
+def test_g4_settlement_identity_self_check_emits_warning_without_blocking() -> None:
+    """G4：economics 恒等式 settlement=gross-fee-refund 不成立时产出 warning 且不阻断计算。"""
+    matched = calculate_sku_profit([ORDER], {"o1": FX})
+    assert all(issue.code != "settlement_identity_mismatch" for issue in matched.issues)
+
+    mismatched = replace(
+        ORDER,
+        economics=OrderEconomics(2056, 308, 0, 1700, 7000),
+    )
+    result = calculate_sku_profit([mismatched], {"o1": FX})
+    issues = [issue for issue in result.issues if issue.code == "settlement_identity_mismatch"]
+    assert len(issues) == 1
+    issue = issues[0]
+    assert issue.record_id == "o1"
+    assert "48" in issue.message
+    # 不阻断利润桥计算（金额与贡献利润照常输出）
+    assert result.order_amount == Decimal("20.56")
+    assert result.net_sales == Decimal("20.56")
+    assert result.contribution_profit is not None
+    assert result.settlement == Decimal("17.00")
+
+
+def test_g5_reconciliation_propagates_evidence_status_and_flags_mismatch_matched_rows() -> None:
+    """G5：应收证据状态透传到对账行；mismatch 的 MATCHED 行附「待核实」但差额不变。"""
+    from contexts.profit_recon.domain.explanation import build_reconciliation_assumptions
+
+    matched_ar = AccountReceivable(
+        "ar1", "SO-1", "USD", Decimal("20.56"), "sales-orders", evidence_status="matched"
+    )
+    normal = reconcile_receivables([ORDER], [matched_ar], JAN).rows[0]
+    assert normal.status is ReconciliationStatus.MATCHED
+    assert normal.evidence_status == "matched"
+    assert normal.hypothesis == ""
+    assert "mismatch" not in (normal.confirmed_cause or "")
+
+    mismatch_ar = replace(matched_ar, record_id="ar2", evidence_status="mismatch")
+    mismatch = reconcile_receivables([ORDER], [mismatch_ar], JAN)
+    row = mismatch.rows[0]
+    assert row.status is ReconciliationStatus.MATCHED
+    assert row.difference == Decimal(0)
+    assert row.expected == Decimal("20.56")
+    assert row.actual == Decimal("20.56")
+    assert row.evidence_status == "mismatch"
+    assert "应收证据状态 mismatch，待核实" in row.hypothesis
+    assert "应收证据状态 mismatch，待核实" in (row.confirmed_cause or "")
+
+    assumptions = build_reconciliation_assumptions(mismatch.rows)
+    assert len(assumptions) == 1
+    assert assumptions[0].status == "pending_confirmation"
+    assert "应收证据状态 mismatch，待核实" in assumptions[0].hypothesis
+
+    # 仅有应收（无订单预期）的行同样透传证据状态
+    orphan_ar = AccountReceivable(
+        "ar3", "SO-9", "USD", Decimal("10.00"), "sales-orders", evidence_status="mismatch"
+    )
+    orphan = reconcile_receivables([], [orphan_ar], JAN).rows[0]
+    assert orphan.status is ReconciliationStatus.UNMATCHED_ACTUAL
+    assert orphan.evidence_status == "mismatch"
+
+
+def test_g6_non_usd_reconciliation_incomplete_states_missing_fx_source() -> None:
+    """G6：非 USD 且无合规汇率来源时维持 INCOMPLETE，并明确说明数据源限制。"""
+    order = SalesOrder(
+        "o-cny",
+        "SO-C",
+        "CNY",
+        date(2026, 1, 5),
+        OrderEconomics(10000, 1000, 0, 9000, 0),
+    )
+    ar = AccountReceivable("ar-cny", "SO-C", "CNY", Decimal("100.00"), "sales-orders")
+    result = reconcile_receivables([order], [ar], JAN)
+    row = result.rows[0]
+    assert row.status is ReconciliationStatus.INCOMPLETE
+    assert row.expected is None and row.actual is None and row.difference is None
+    assert "缺少该币种相对 USD 的历史汇率来源" in row.hypothesis
+    assert "ERP" in row.hypothesis
+    assert "不伪造" in row.next_evidence or "合规" in row.next_evidence

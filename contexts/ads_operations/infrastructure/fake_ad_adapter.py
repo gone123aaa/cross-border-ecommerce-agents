@@ -43,17 +43,22 @@ class FakeAdTrafficRepository:
             raise error
         expected_currency = (query.currency or "").strip().upper() or None
         filtered: list[AdTrafficRow] = []
+        dropped_by_currency = 0
+        dropped_by_window = 0
         for row in self.rows:
             if row.dimension and row.dimension != query.dimension.value:
                 continue
             if query.campaign_id and str(row.campaign_id) != str(query.campaign_id).strip():
                 continue
-            if expected_currency is not None and (row.currency or "").upper() != expected_currency:
+            row_currency = (row.currency or "").strip().upper()
+            if expected_currency is not None and row_currency != expected_currency:
+                dropped_by_currency += 1
                 continue
             if (
                 query.attribution_window_days is not None
                 and row.attribution_window_days != query.attribution_window_days
             ):
+                dropped_by_window += 1
                 continue
             filtered.append(row)
         return AdTrafficFetchResult(
@@ -61,6 +66,8 @@ class FakeAdTrafficRepository:
             total=len(self.rows),
             fetched=len(filtered),
             truncated=self.truncated,
+            dropped_by_currency=dropped_by_currency,
+            dropped_by_window=dropped_by_window,
         )
 
     def fetch_report(self, granularity: str = "month") -> AdReportSummary:

@@ -74,15 +74,18 @@ def _queue_research_run(
     def _execute_background() -> None:
         """后台任务：使用独立会话执行编排并更新终态与缓存。
 
-        服务/编排器构建异常也落 failed，避免 running 记录遗漏到重启清理。
+        服务/编排器构建或执行逸出异常时，改用全新独立会话兜底标记 failed，
+        不依赖可能已被污染/回滚的原会话，避免记录卡 running 直到重启清理。
         """
         with container.session_factory() as session:
             try:
                 service = container.service(session)
+                service.execute_run(run_id, plan)
             except Exception as exc:
-                mark_run_failed(SqlResearchRunRepository(session), run_id, exc)
-                return
-            service.execute_run(run_id, plan)
+                with container.session_factory() as fresh_session:
+                    mark_run_failed(
+                        SqlResearchRunRepository(fresh_session), run_id, exc
+                    )
 
     background_tasks.add_task(_execute_background)
 

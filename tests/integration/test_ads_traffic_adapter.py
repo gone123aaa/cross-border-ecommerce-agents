@@ -147,6 +147,48 @@ def test_fetch_traffic_sends_only_supported_params_filters_locally_and_truncates
         assert "view" not in call["params"]
 
 
+def test_fetch_traffic_currency_filter_is_case_insensitive():
+    """B1：本地币种过滤对行值大小写/空白不敏感（与分组层 upper 口径一致）。"""
+    rows = [
+        _row(keyword_text="lower-usd", currency="usd", attribution_window_days=7),
+        _row(keyword_text="mixed-usd", currency="Usd", attribution_window_days=7),
+        _row(keyword_text="padded-usd", currency=" usd ", attribution_window_days=7),
+        _row(keyword_text="upper-usd", currency="USD", attribution_window_days=7),
+        _row(keyword_text="cny", currency="cny", attribution_window_days=7),
+        _row(keyword_text="missing", currency=None, attribution_window_days=7),
+    ]
+
+    def traffic(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "dimension": request.url.params.get("dimension"),
+                "view": "summary",
+                "items": rows,
+                "total": len(rows),
+                "limit": 100,
+                "offset": 0,
+            },
+        )
+
+    handler, _, _ = _server({"/api/v1/ad-traffic": traffic})
+    adapter = _adapter(handler)
+    query = AdTrafficQuery(
+        dimension=AdDimension.KEYWORDS,
+        currency="USD",
+        attribution_window_days=7,
+    )
+
+    result = adapter.fetch_traffic(query)
+
+    assert [row.keyword_text for row in result.rows] == [
+        "lower-usd",
+        "mixed-usd",
+        "padded-usd",
+        "upper-usd",
+    ]
+
+
 def test_fetch_traffic_parses_dimension_fields_and_missing_auto_keyword_stays_null():
     """自动投放关键词缺失时保持 None，不拿活动名填充；搜索词/广告位按维度字段解析。"""
     rows = [
@@ -251,3 +293,41 @@ def test_adapter_errors_are_sanitized_and_include_status_only():
     assert "503" in message
     assert "test-secret" not in message
     assert "tok-1" not in message
+
+
+def test_g3_adapter_counts_locally_dropped_rows_by_currency_and_window():
+    """G3：本地币种/窗口过滤丢弃行按原因计数（FR-070 反例三）。"""
+    rows = [
+        _row(keyword_text="usd7", currency="usd", attribution_window_days=7),
+        _row(keyword_text="cny7", currency="CNY", attribution_window_days=7),
+        _row(keyword_text="usd14", currency="USD", attribution_window_days=14),
+        _row(keyword_text="missing-currency", currency=None, attribution_window_days=7),
+        _row(keyword_text="missing-window", currency="usd", attribution_window_days=None),
+    ]
+
+    def traffic(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "dimension": request.url.params.get("dimension"),
+                "view": "summary",
+                "items": rows,
+                "total": len(rows),
+                "limit": 100,
+                "offset": 0,
+            },
+        )
+
+    handler, _, _ = _server({"/api/v1/ad-traffic": traffic})
+    adapter = _adapter(handler)
+    query = AdTrafficQuery(
+        dimension=AdDimension.KEYWORDS,
+        currency="USD",
+        attribution_window_days=7,
+    )
+
+    result = adapter.fetch_traffic(query)
+
+    assert [row.keyword_text for row in result.rows] == ["usd7"]
+    assert result.dropped_by_currency == 2
+    assert result.dropped_by_window == 2

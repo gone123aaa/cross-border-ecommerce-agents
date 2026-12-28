@@ -401,6 +401,7 @@ import {
   RESEARCH_STEP_OPTIONS,
   buildResearchPollHint,
   buildRunDetailPath,
+  evaluateResearchPollTimeout,
   canManageCache,
   canRunResearch,
   isResearchRunTerminal,
@@ -558,16 +559,27 @@ function waitInterval(ms) {
 }
 
 /**
- * 轮询运行详情直到终态；请求失败记录 pollError 并停止。
+ * 轮询运行详情直到终态、请求失败或超过 10 分钟上限；超时/失败记录 pollError 并停止。
  *
  * @param {string} runId 运行 ID。
  * @param {number} seq 轮询序号。
  * @returns {Promise<Record<string, unknown>|null>} 终态详情或 null。
  */
 async function waitForRun(runId, seq) {
+  const startedAt = Date.now()
   while (!unmounted && seq === pollSeq) {
+    const beforeWait = evaluateResearchPollTimeout(Date.now() - startedAt)
+    if (beforeWait.timedOut) {
+      pollError.value = beforeWait.message
+      return null
+    }
     const shouldContinue = await waitInterval(RESEARCH_POLL_INTERVAL_MS)
     if (!shouldContinue || unmounted || seq !== pollSeq) return null
+    const afterWait = evaluateResearchPollTimeout(Date.now() - startedAt)
+    if (afterWait.timedOut) {
+      pollError.value = afterWait.message
+      return null
+    }
     try {
       const detail = await fetchResearchRunDetail(runId, { silent: true })
       if (seq !== pollSeq || unmounted) return null
@@ -637,7 +649,7 @@ async function executeRun(payload) {
 }
 
 /**
- * 轮询出错后继续获取当前 running 运行的进度。
+ * 轮询出错或超时后继续获取当前 running 运行的进度；重新调用 waitForRun 会从 0 重新计时。
  *
  * @returns {Promise<void>} 无返回值
  */

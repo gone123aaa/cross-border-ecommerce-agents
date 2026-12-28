@@ -100,6 +100,7 @@ export function buildReconRows(rows = []) {
     hypothesis: row.hypothesis ?? EMPTY_TEXT,
     nextEvidence: row.nextEvidence ?? EMPTY_TEXT,
     evidenceComplete: Boolean(row.evidenceComplete),
+    evidenceStatus: row.evidenceStatus ?? EMPTY_TEXT,
     evidenceSource: row.evidenceSource ?? EMPTY_TEXT,
     confirmedCause: row.confirmedCause ?? EMPTY_TEXT,
     resolutionDueOn: row.resolutionDueOn ?? EMPTY_TEXT
@@ -431,4 +432,98 @@ export function buildVersionChainRows(records = [], currentId = '') {
       createdAt: row?.createdAt ?? EMPTY_TEXT,
       current: String(row?.id) === String(currentId)
     }))
+}
+
+/**
+ * 第 198 轮 G9 用途 1：未来生效汇率配置参考视图（仅参考，不改变历史订单核算）。
+ *
+ * @param {Record<string, unknown>|null|undefined} result 利润桥结果。
+ * @returns {{ available: boolean, rows: Array<Record<string, string>>, note: string, message: string }|null} 展示视图；缺失返回 null。
+ */
+export function buildFxSettingsView(result) {
+  const settings = result && typeof result === 'object' ? result.fxSettings : null
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return null
+  const items = Array.isArray(settings.items) ? settings.items : []
+  const rows = items
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => ({
+      baseCurrency: item.baseCurrency ?? EMPTY_TEXT,
+      quoteCurrency: item.quoteCurrency ?? EMPTY_TEXT,
+      rate: formatDecimal(item.rate),
+      effectiveDate: item.effectiveDate ?? EMPTY_TEXT,
+      version: item.version ?? EMPTY_TEXT,
+      reason: item.reason ?? EMPTY_TEXT
+    }))
+  const note = settings.note ? String(settings.note) : ''
+  if (settings.available !== true || !rows.length) {
+    return {
+      available: false,
+      rows: [],
+      note,
+      message: settings.message ? String(settings.message) : ''
+    }
+  }
+  return { available: true, rows, note, message: '' }
+}
+
+/** 第 199 轮 G9 用途 2：采购发票佐证状态中文名。 */
+export const INVOICE_EVIDENCE_STATUS_LABELS = Object.freeze({
+  invoiced: '有发票',
+  pending_invoice: '待补'
+})
+
+/** 第 199 轮 G9 用途 2：采购发票佐证状态标签色。 */
+export const INVOICE_EVIDENCE_STATUS_TAG_TYPES = Object.freeze({
+  invoiced: 'success',
+  pending_invoice: 'warning'
+})
+
+/**
+ * 第 199 轮 G9 用途 2：采购发票佐证展示视图（逐 SKU 对照行，仅佐证不认定差异原因）。
+ *
+ * 可用且存在对照行时返回视图；降级（available=false）或旧快照无 invoiceEvidence 键返回 null（不渲染）。
+ *
+ * @param {Record<string, unknown>|null|undefined} result 利润桥或对账结果。
+ * @returns {{ rows: Array<Record<string, string>>, note: string, message: string, droppedInvoiceCount: number }|null} 展示视图。
+ */
+export function buildInvoiceEvidenceView(result) {
+  const evidence = result && typeof result === 'object' ? result.invoiceEvidence : null
+  if (
+    !evidence ||
+    typeof evidence !== 'object' ||
+    Array.isArray(evidence) ||
+    evidence.available !== true
+  ) {
+    return null
+  }
+  const rows = (Array.isArray(evidence.rows) ? evidence.rows : [])
+    .filter((row) => row && typeof row === 'object')
+    .map((row) => {
+      const totals = Array.isArray(row.invoiceAmountTotal) ? row.invoiceAmountTotal : []
+      const invoiceText = totals
+        .filter((item) => item && typeof item === 'object')
+        .map((item) => `${formatDecimal(item.amount)} ${item.currency ?? ''}`.trim())
+        .filter(Boolean)
+        .join('；')
+      const cost =
+        row.orderCostTotal && typeof row.orderCostTotal === 'object'
+          ? `${formatDecimal(row.orderCostTotal.amount)} ${row.orderCostTotal.currency ?? ''}`.trim()
+          : ''
+      const status = typeof row.status === 'string' ? row.status : ''
+      return {
+        sku: formatText(row.sku),
+        invoiceAmounts: invoiceText || EMPTY_TEXT,
+        orderCost: cost || EMPTY_TEXT,
+        status,
+        statusLabel: INVOICE_EVIDENCE_STATUS_LABELS[status] || formatText(status) || EMPTY_TEXT,
+        statusTagType: INVOICE_EVIDENCE_STATUS_TAG_TYPES[status] || 'info'
+      }
+    })
+  if (!rows.length) return null
+  return {
+    rows,
+    note: evidence.note ? String(evidence.note) : '',
+    message: evidence.message ? String(evidence.message) : '',
+    droppedInvoiceCount: Number(evidence.droppedInvoiceCount) || 0
+  }
 }

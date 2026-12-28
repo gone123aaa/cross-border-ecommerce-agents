@@ -7,6 +7,9 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
+from sqlalchemy.exc import IntegrityError, OperationalError
+
 from contexts.product_research.application.dto import (
     ExecutionPath,
     ResearchResult,
@@ -29,6 +32,7 @@ from contexts.product_research.domain.models import (
 )
 from contexts.product_research.domain.rules import build_research_cache_key
 from contexts.product_research.infrastructure.memory_cache import MemoryResearchCache
+from contexts.product_research.infrastructure.repositories import _commit
 
 BASE_TIME = datetime(2026, 12, 24, 8, 0, tzinfo=UTC)
 
@@ -161,6 +165,8 @@ class _Orchestrator:
             ],
             status=RunStatus.COMPLETED,
         )
+        if step_listener is not None:
+            step_listener(PipelineStep.MARKET_OVERVIEW, output)
         return ResearchResult(
             intent_result=intent_result,
             path=ExecutionPath.PIPELINE,
@@ -492,3 +498,57 @@ def test_execute_run_marks_failed_when_orchestrator_build_raises() -> None:
     assert final.steps == ()
     assert repo.records[-1].status is RunStatus.FAILED
     assert cache.stats().entries == 0
+
+
+class _AppendStepFailingRepo(_Repo):
+    """append_step 提交时抛非 IntegrityError DB 异常的仓储替身。"""
+
+    def append_step(self, run_id: str, step: object) -> None:
+        raise OperationalError(
+            "database is locked", {}, Exception("database is locked")
+        )
+
+
+def test_execute_run_marks_failed_when_append_step_raises_db_error() -> None:
+    """append_step 遇非 IntegrityError DB 异常时 execute_run 仍把运行标 failed。"""
+    clock = _Clock()
+    repo = _AppendStepFailingRepo(clock)
+    service = ProductResearchService(
+        orchestrator=_Orchestrator(),  # type: ignore[arg-type]
+        repository=repo,  # type: ignore[arg-type]
+    )
+
+    running, plan = service.start_run("宠物饮水机", created_by="planner")
+    assert plan is not None
+    final = service.execute_run(running.run_id, plan)
+
+    assert final.status is RunStatus.FAILED
+    assert "database is locked" in final.message
+    assert repo.records[-1].status is RunStatus.FAILED
+
+
+def test_commit_rolls_back_and_reraises_non_integrity_db_error() -> None:
+    """_commit 对任何 DB 异常统一 rollback 后重抛；IntegrityError 仍转 ValueError。"""
+
+    class _FailingSession:
+        def __init__(self, error: Exception) -> None:
+            self.error = error
+            self.rolled_back = False
+
+        def commit(self) -> None:
+            raise self.error
+
+        def rollback(self) -> None:
+            self.rolled_back = True
+
+    locked = OperationalError("database is locked", {}, Exception("locked"))
+    session = _FailingSession(locked)
+    with pytest.raises(OperationalError) as exc_info:
+        _commit(session)  # type: ignore[arg-type]
+    assert exc_info.value is locked
+    assert session.rolled_back is True
+
+    duplicate = _FailingSession(IntegrityError("stmt", {}, Exception("unique")))
+    with pytest.raises(ValueError, match="integrity constraint violated"):
+        _commit(duplicate)  # type: ignore[arg-type]
+    assert duplicate.rolled_back is True

@@ -310,6 +310,8 @@ class ReconciliationRow:
     resolution_due_on: date | None = None
     evidence_source: str = ""
     confirmed_cause: str | None = None
+    # G5：应收证据状态（从 AccountReceivable.evidence_status 透传；无应收为空）
+    evidence_status: str | None = None
 
     @property
     def unit(self) -> str:

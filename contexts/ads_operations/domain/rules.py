@@ -31,6 +31,7 @@ from contexts.ads_operations.domain.models import (
     IncomparableAggregationError,
     InventoryAdDecisionCard,
     MetricGroup,
+    ObservationCutoff,
     OperatingMode,
     OperatingModeDecision,
     RefusalRecord,
@@ -41,6 +42,32 @@ from contexts.ads_operations.domain.models import (
 )
 
 _SIX_PLACES = Decimal("0.000001")
+
+
+def build_observation_cutoff(query: AdTrafficQuery) -> ObservationCutoff:
+    """构造观察截点（G2）：dateTo 取查询截止日，附归因成熟度提示。
+
+    ERP 广告行不返回 business_date，不能伪造行级日期；以请求的查询窗口边界
+    （date_to）与请求的归因窗口（attribution_window_days）为观察截点。
+
+    Args:
+        query: 广告查询条件。
+
+    Returns:
+        观察截点：查询截止日、归因窗口天数与成熟度提示文案。
+    """
+    window = query.attribution_window_days
+    if window is not None:
+        note = (
+            f"最近 {window} 天订单归因可能未成熟，勿对未成熟区间下确定性结论"
+        )
+    else:
+        note = "归因窗口未指定，最近订单归因可能未成熟，勿对未成熟区间下确定性结论"
+    return ObservationCutoff(
+        date_to=query.date_to,
+        attribution_window_days=window,
+        maturity_note=note,
+    )
 
 
 def _ratio(numerator: int | Decimal, denominator: int | Decimal) -> Decimal | None:
@@ -268,18 +295,25 @@ def check_data_quality(
     query: AdTrafficQuery,
     *,
     truncated: bool = False,
+    total: int | None = None,
+    fetched: int | None = None,
+    dropped_by_currency: int = 0,
+    dropped_by_window: int = 0,
 ) -> list[DataQualityIssue]:
     """检查数据完整性与典型反例（FR-070），先核完整性再谈算法效果。
 
     Args:
-        rows: 本次从 ERP 拉取的实际数据行。
-        query: 本次查询条件（保留供提示与扩展）。
+        rows: 本次从 ERP 拉取并本地过滤后的实际数据行。
+        query: 本次查询条件（用于说明本地过滤丢弃原因）。
         truncated: 是否因最大页数限制只拉取了部分数据。
+        total: ERP 返回的总行数（截断时用于核对覆盖范围）。
+        fetched: 本次实际拉取的行数（未传时按 rows 长度估算）。
+        dropped_by_currency: 本地币种过滤丢弃的行数（FR-070 反例三）。
+        dropped_by_window: 本地归因窗口过滤丢弃的行数（FR-070 反例三）。
 
     Returns:
         去重后的质量问题列表（warning/blocking）。
     """
-    del query  # 查询条件当前仅作为上下文，预留用于扩展范围核对
     issues: list[DataQualityIssue] = []
     seen: set[str] = set()
 
@@ -291,11 +325,36 @@ def check_data_quality(
 
     if not rows:
         add("empty_result", "warning", "当前筛选条件下 ERP 未返回广告数据")
+    dropped_total = dropped_by_currency + dropped_by_window
+    if dropped_total > 0:
+        reasons: list[str] = []
+        if dropped_by_currency > 0:
+            reasons.append(
+                f"按币种 {query.currency or '未指定'} 过滤丢弃 {dropped_by_currency} 行"
+            )
+        if dropped_by_window > 0:
+            window_text = (
+                f"{query.attribution_window_days} 天"
+                if query.attribution_window_days is not None
+                else "未指定"
+            )
+            reasons.append(f"按归因窗口 {window_text} 过滤丢弃 {dropped_by_window} 行")
+        add(
+            "local_filter_dropped_rows",
+            "warning",
+            f"本地过滤丢弃 {dropped_total} 行（{'；'.join(reasons)}），未参与统计；"
+            "如需覆盖请调整筛选条件重新分析",
+        )
     if truncated:
+        fetched_count = fetched if fetched is not None else len(rows)
+        total_text = str(total) if total is not None else "未知"
+        campaign_count = len({row.campaign_id for row in rows})
         add(
             "pagination_truncated",
             "warning",
-            "数据超过最大分页上限，本次仅基于已拉取数据计算；请缩小筛选范围并先核对完整性",
+            "数据超过最大分页上限，本次仅基于已拉取数据计算"
+            f"（ERP total={total_text}，已拉取 {fetched_count} 行，"
+            f"已覆盖活动 {campaign_count} 个）；可能少采高花费活动，请缩小范围复核",
         )
     for row in rows:
         if not (row.currency or "").strip():

@@ -148,8 +148,13 @@ def _row_for_group(
             None,
             tuple(orders),
             tuple(ars),
-            hypothesis="缺少所选币种相对 USD 的历史汇率，不能比较金额",
-            next_evidence="提供带来源与日期的历史汇率后重新对账",
+            hypothesis=(
+                "缺少该币种相对 USD 的历史汇率来源（ERP 仅提供 USD→CNY 订单级历史汇率），"
+                "不能比较金额"
+            ),
+            next_evidence=(
+                "等待提供该币种对 USD 的合规历史汇率来源后重新对账；不得伪造汇率"
+            ),
         )
     expected = (
         sum(
@@ -287,13 +292,29 @@ def reconcile_receivables(
                         hypothesis="应收交易类型不是销售订单，未匹配订单预期",
                         next_evidence="确认交易类型是否属于费用补扣、调账或其他业务",
                         evidence_complete=bool(ar.voucher_ids),
+                        evidence_status=ar.evidence_status,
                     )
                 )
             continue
         factor = _currency_factor(key.currency, usd_fx_rates)
         row = _row_for_group(key, group_orders, group_ars, factor)
-        if group_ars and row.resolution_due_on is None:
-            row = replace(row, resolution_due_on=group_ars[0].resolution_due_on)
+        if group_ars:
+            # G5：透传应收证据状态；mismatch 的 MATCHED 行附加「待核实」语义（不改变匹配/差额）
+            ar_evidence_status = next(
+                (ar.evidence_status for ar in group_ars if ar.evidence_status), None
+            )
+            updates: dict[str, object] = {"evidence_status": ar_evidence_status}
+            if row.resolution_due_on is None:
+                updates["resolution_due_on"] = group_ars[0].resolution_due_on
+            if row.status is ReconciliationStatus.MATCHED and (
+                (ar_evidence_status or "").strip().lower() == "mismatch"
+            ):
+                note = "应收证据状态 mismatch，待核实"
+                hypothesis = row.hypothesis.strip() if row.hypothesis else ""
+                updates["hypothesis"] = f"{hypothesis}；{note}" if hypothesis else note
+                cause = row.confirmed_cause.strip() if row.confirmed_cause else ""
+                updates["confirmed_cause"] = f"{cause}；{note}" if cause else note
+            row = replace(row, **updates)
         rows.append(row)
 
     def sort_key(row: ReconciliationRow) -> tuple:

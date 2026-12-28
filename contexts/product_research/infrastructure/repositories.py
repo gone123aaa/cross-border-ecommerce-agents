@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from contexts.product_research.domain.models import (
@@ -48,12 +48,15 @@ def _as_utc(value: datetime | None) -> datetime | None:
 
 
 def _commit(session: Session) -> None:
-    """提交事务；违反唯一约束等完整性错误回滚并转换为 ValueError。"""
+    """提交事务；任何数据库异常都先回滚：完整性冲突转 ValueError，其余原样重抛。"""
     try:
         session.commit()
     except IntegrityError as exc:
         session.rollback()
         raise ValueError("integrity constraint violated") from exc
+    except SQLAlchemyError:
+        session.rollback()
+        raise
 
 
 def _load_json_object(raw: str | None) -> dict[str, Any]:

@@ -303,6 +303,8 @@ def test_experiment_repository_persists_and_updates_status(
             stop_line="点击连续 3 天下降 30%",
             owner="广告运营",
             rollback_action="恢复原竞价",
+            reason="降低无效花费",
+            observation_window="观察 7 天后复盘",
             interference_notes=("大促",),
             observation_limits=("不追求短期统计显著性",),
             created_by="buyer",
@@ -503,7 +505,7 @@ def test_explain_analysis_llm_guard_fallback_and_no_repeat_call(
 def test_experiment_workflow_permissions_approval_and_execute_rejection(
     session_factory: sessionmaker[Session],
 ) -> None:
-    """实验单：buyer 创建、planner 审批/驳回、状态冲突、执行一律拒绝、越权与不存在处理。"""
+    """ACC-036：实验单 8 要素创建、planner 审批/驳回、状态冲突、执行一律拒绝、越权与不存在处理。"""
     from contexts.ads_operations.domain.models import (
         AdModificationRefusedError,
         AdsNotFoundError,
@@ -524,6 +526,8 @@ def test_experiment_workflow_permissions_approval_and_execute_rejection(
             "stop_line": "点击连续 3 天下降 30%",
             "owner": "广告运营",
             "rollback_action": "恢复原竞价",
+            "reason": "降低无效花费",
+            "observation_window": "观察 7 天后复盘",
             "interference_notes": ["大促"],
         }
 
@@ -672,3 +676,183 @@ def test_build_decision_p2_budget_inventory_brand_and_search_review(
         assert minimal_result["brandSeparation"] is None
         assert minimal_result["searchTermReview"] is None
         assert any("未提供广告前贡献率" in note for note in minimal_result["notes"])
+
+
+def test_g1_experiment_reason_and_observation_window_persist_and_legacy_payload_tolerated(
+    session_factory: sessionmaker[Session],
+) -> None:
+    """G1：reason/observationWindow 随 payload_json 持久化；旧负载缺字段反序列化容忍。"""
+    from shared.infrastructure.db.models.ads_operations import AdsExperimentModel
+
+    legacy_payload = json.dumps(
+        {
+            "currentState": "ACOS 24%",
+            "changeFactor": "bid",
+            "primaryChange": "仅下调关键词竞价 10%",
+            "primaryMetric": "acos",
+            "guardrailMetrics": ["clicks"],
+            "budgetCapCents": 30000,
+            "stopLine": "点击连续 3 天下降 30%",
+            "owner": "广告运营",
+            "rollbackAction": "恢复原竞价",
+            "interferenceNotes": [],
+            "observationLimits": ["不追求短期证明统计显著性"],
+        },
+        ensure_ascii=False,
+    )
+    with session_factory() as session:
+        session.add(
+            AdsExperimentModel(
+                id="exp-legacy",
+                object_type="keyword",
+                object_key="tee",
+                campaign_id=None,
+                payload_json=legacy_payload,
+                status="pending_approval",
+                created_by="buyer",
+                created_at=datetime(2026, 12, 27, 8, 0, tzinfo=UTC),
+                updated_at=datetime(2026, 12, 27, 8, 0, tzinfo=UTC),
+            )
+        )
+        session.commit()
+        repo = SqlAdsExperimentRepository(session)
+        legacy = repo.get("exp-legacy")
+        assert legacy is not None
+        assert legacy.reason == ""
+        assert legacy.observation_window == ""
+
+        experiment = ExperimentOrder(
+            experiment_id="exp-new",
+            object_type="keyword",
+            object_key="casual clothing",
+            campaign_id="18224",
+            current_state="ACOS 24%",
+            change_factor="bid",
+            primary_change="仅下调关键词竞价 10%",
+            primary_metric="acos",
+            guardrail_metrics=("clicks",),
+            budget_cap_cents=30000,
+            stop_line="点击连续 3 天下降 30%",
+            owner="广告运营",
+            rollback_action="恢复原竞价",
+            reason="降低无效花费，提升 ACOS 表现",
+            observation_window="观察 7 天，期间不做其他改动",
+            created_by="buyer",
+            created_at=datetime(2026, 12, 27, 9, 0, tzinfo=UTC),
+            updated_at=datetime(2026, 12, 27, 9, 0, tzinfo=UTC),
+        )
+        saved = repo.save(experiment)
+        assert saved.reason == "降低无效花费，提升 ACOS 表现"
+        assert saved.observation_window == "观察 7 天，期间不做其他改动"
+        fetched = repo.get("exp-new")
+        assert fetched is not None
+        assert fetched.reason == "降低无效花费，提升 ACOS 表现"
+        assert fetched.observation_window == "观察 7 天，期间不做其他改动"
+
+
+def test_g2_analysis_and_decision_snapshot_record_observation_cutoff(
+    session_factory: sessionmaker[Session],
+) -> None:
+    """G2：分析/决策快照记录观察截点三要素；不伪造行级日期。"""
+    from datetime import date
+
+    traffic = FakeAdTrafficRepository(rows=sample_ad_rows())
+    with session_factory() as session:
+        service = AdsOperationsService(
+            traffic=traffic,
+            analyses=SqlAdsAnalysisRepository(session),
+            experiments=SqlAdsExperimentRepository(session),
+        )
+        query = AdTrafficQuery(
+            dimension=AdDimension.KEYWORDS,
+            date_from=date(2025, 11, 1),
+            date_to=date(2025, 11, 30),
+            attribution_window_days=7,
+        )
+        run = service.analyze(query, role=AdsRole.PLANNER)
+        result = json.loads(run.result_json)
+        assert result["observationCutoff"] == {
+            "dateTo": "2025-11-30",
+            "attributionWindowDays": 7,
+            "maturityNote": "最近 7 天订单归因可能未成熟，勿对未成熟区间下确定性结论",
+        }
+        assert all("businessDate" not in group for group in result["groups"])
+
+        decision = service.build_decision(run.analysis_id, role=AdsRole.PLANNER)
+        decision_result = json.loads(decision.result_json)
+        assert decision_result["observationCutoff"]["dateTo"] == "2025-11-30"
+        assert decision_result["observationCutoff"]["attributionWindowDays"] == 7
+        assert "勿对未成熟区间下确定性结论" in decision_result["observationCutoff"][
+            "maturityNote"
+        ]
+
+
+def test_g3_analyze_reports_local_filter_dropped_rows_and_truncated_details(
+    session_factory: sessionmaker[Session],
+) -> None:
+    """G3：服务层把本地过滤丢弃计数与分页截断细节写入质量警示。"""
+    rows = [
+        AdTrafficRow(
+            dimension="keywords",
+            campaign_id=1,
+            keyword_text="usd7",
+            currency="USD",
+            attribution_window_days=7,
+            impressions=1000,
+            clicks=100,
+            attributed_orders=10,
+            spend_cents=5000,
+            attributed_sales_cents=20000,
+        ),
+        AdTrafficRow(
+            dimension="keywords",
+            campaign_id=2,
+            keyword_text="cny7",
+            currency="CNY",
+            attribution_window_days=7,
+            impressions=1000,
+            clicks=100,
+            attributed_orders=10,
+            spend_cents=5000,
+            attributed_sales_cents=20000,
+        ),
+        AdTrafficRow(
+            dimension="keywords",
+            campaign_id=3,
+            keyword_text="usd14",
+            currency="USD",
+            attribution_window_days=14,
+            impressions=1000,
+            clicks=100,
+            attributed_orders=10,
+            spend_cents=5000,
+            attributed_sales_cents=20000,
+        ),
+    ]
+    traffic = FakeAdTrafficRepository(rows=rows)
+    traffic.truncated = True
+    with session_factory() as session:
+        service = AdsOperationsService(
+            traffic=traffic, analyses=SqlAdsAnalysisRepository(session)
+        )
+        run = service.analyze(
+            AdTrafficQuery(
+                dimension=AdDimension.KEYWORDS,
+                currency="USD",
+                attribution_window_days=7,
+            ),
+            role=AdsRole.PLANNER,
+        )
+        result = json.loads(run.result_json)
+        by_code = {issue["code"]: issue for issue in result["qualityIssues"]}
+        dropped = by_code["local_filter_dropped_rows"]
+        assert dropped["severity"] == "warning"
+        assert "丢弃 2 行" in dropped["message"]
+        assert "USD" in dropped["message"]
+        assert "7 天" in dropped["message"]
+
+        truncated = by_code["pagination_truncated"]
+        assert "total=3" in truncated["message"]
+        assert "已拉取 1 行" in truncated["message"]
+        assert "已覆盖活动 1 个" in truncated["message"]
+        assert "可能少采高花费活动" in truncated["message"]

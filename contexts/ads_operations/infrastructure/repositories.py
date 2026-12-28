@@ -119,6 +119,8 @@ def _experiment_payload(experiment: ExperimentOrder) -> dict[str, Any]:
         "rollbackAction": experiment.rollback_action,
         "interferenceNotes": list(experiment.interference_notes),
         "observationLimits": list(experiment.observation_limits),
+        "reason": experiment.reason,
+        "observationWindow": experiment.observation_window,
     }
 
 
@@ -127,6 +129,8 @@ def _experiment_to_domain(row: AdsExperimentModel) -> ExperimentOrder:
     payload = json.loads(row.payload_json) if row.payload_json else {}
     if not isinstance(payload, dict):
         payload = {}
+    # G1：旧实验单负载不含 reason/observationWindow，反序列化时容忍缺失（展示为空）
+    legacy_payload = "reason" not in payload and "observationWindow" not in payload
     return ExperimentOrder(
         experiment_id=row.id,
         object_type=row.object_type,
@@ -143,6 +147,8 @@ def _experiment_to_domain(row: AdsExperimentModel) -> ExperimentOrder:
         rollback_action=str(payload.get("rollbackAction") or ""),
         interference_notes=tuple(str(item) for item in payload.get("interferenceNotes") or []),
         observation_limits=tuple(str(item) for item in payload.get("observationLimits") or []),
+        reason=str(payload.get("reason") or ""),
+        observation_window=str(payload.get("observationWindow") or ""),
         status=ExperimentStatus(row.status),
         created_by=row.created_by,
         created_at=_as_utc(row.created_at),
@@ -150,6 +156,7 @@ def _experiment_to_domain(row: AdsExperimentModel) -> ExperimentOrder:
         decided_at=_as_utc(row.decided_at),
         decision_note=row.decision_note,
         updated_at=_as_utc(row.updated_at),
+        legacy_payload=legacy_payload,
     )
 
 

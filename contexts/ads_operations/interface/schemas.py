@@ -135,6 +135,8 @@ class ExperimentCreateRequest(BaseModel):
     stop_line: str = Field(alias="stopLine", min_length=1, max_length=500)
     owner: str = Field(min_length=1, max_length=64)
     rollback_action: str = Field(alias="rollbackAction", min_length=1, max_length=500)
+    reason: str = Field(min_length=1, max_length=500)
+    observation_window: str = Field(alias="observationWindow", min_length=1, max_length=500)
     interference_notes: list[str] | None = Field(default=None, alias="interferenceNotes")
     observation_limits: list[str] | None = Field(default=None, alias="observationLimits")
 
@@ -176,6 +178,8 @@ def serialize_experiment(experiment: ExperimentOrder) -> dict[str, Any]:
         "stopLine": experiment.stop_line,
         "owner": experiment.owner,
         "rollbackAction": experiment.rollback_action,
+        "reason": experiment.reason,
+        "observationWindow": experiment.observation_window,
         "interferenceNotes": list(experiment.interference_notes),
         "observationLimits": list(experiment.observation_limits),
         "status": experiment.status.value,

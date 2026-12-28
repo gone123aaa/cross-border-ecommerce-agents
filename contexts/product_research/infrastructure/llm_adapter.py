@@ -86,6 +86,7 @@ class OpenAICompatibleLLMAdapter:
         timeout_seconds: 单次 HTTP 请求超时（秒），必须大于 0。
         max_retries: 瞬态错误最大重试次数，默认 1，不能为负。
         transport: 可注入的 httpx 传输层（测试用 MockTransport）。
+        client: 可注入的共享 httpx 客户端（运行级适配器复用同一客户端）。
         sleep: 重试等待函数（测试可注入假睡眠）。
         retry_backoff_seconds: 重试前等待秒数，默认 1.0。
         temperature: 采样温度，默认 0.2。
@@ -102,6 +103,7 @@ class OpenAICompatibleLLMAdapter:
         timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS,
         max_retries: int = DEFAULT_LLM_MAX_RETRIES,
         transport: httpx.BaseTransport | None = None,
+        client: httpx.Client | None = None,
         sleep: Callable[[float], None] = time.sleep,
         retry_backoff_seconds: float = DEFAULT_LLM_RETRY_BACKOFF_SECONDS,
         temperature: float = DEFAULT_LLM_TEMPERATURE,
@@ -117,10 +119,16 @@ class OpenAICompatibleLLMAdapter:
         self._model = model.strip()
         self._budget = budget if budget is not None else LLMCallBudget(max_calls)
         self._max_retries = max_retries
+        self._timeout_seconds = timeout_seconds
         self._sleep = sleep
         self._retry_backoff_seconds = retry_backoff_seconds
         self._temperature = temperature
-        self._client = httpx.Client(timeout=timeout_seconds, transport=transport)
+        if client is not None:
+            self._client = client
+            self._owns_client = False
+        else:
+            self._client = httpx.Client(timeout=timeout_seconds, transport=transport)
+            self._owns_client = True
 
     @property
     def budget(self) -> LLMCallBudget:
@@ -138,8 +146,24 @@ class OpenAICompatibleLLMAdapter:
         return self._budget.remaining
 
     def close(self) -> None:
-        """关闭底层 HTTP 客户端。"""
-        self._client.close()
+        """关闭底层 HTTP 客户端；共享客户端（运行级适配器）不重复关闭。"""
+        if self._owns_client:
+            self._client.close()
+
+    def new_run_adapter(self) -> OpenAICompatibleLLMAdapter:
+        """创建共享 HTTP 客户端但拥有独立调用预算的运行级适配器实例。"""
+        return OpenAICompatibleLLMAdapter(
+            self._base_url,
+            self._api_key,
+            self._model,
+            max_calls=self._budget.limit,
+            timeout_seconds=self._timeout_seconds,
+            max_retries=self._max_retries,
+            sleep=self._sleep,
+            retry_backoff_seconds=self._retry_backoff_seconds,
+            temperature=self._temperature,
+            client=self._client,
+        )
 
     def chat(self, system_prompt: str, user_prompt: str) -> str:
         """调用一次 Chat Completions 并返回文本内容。

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from logging.config import fileConfig
 
 from sqlalchemy import engine_from_config, pool
@@ -13,7 +14,8 @@ from shared.infrastructure.db.base import Base
 
 config = context.config
 
-if config.config_file_name is not None:
+if config.config_file_name is not None and not logging.getLogger().handlers:
+    # 已有日志处理器（如测试 caplog）时不重配 root，避免丢失捕获处理器或禁用既有 logger。
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata

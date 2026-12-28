@@ -255,6 +255,8 @@ class ErpAdTrafficAdapter:
         total: int | None = None
         raw_fetched = 0
         truncated = False
+        dropped_by_currency = 0
+        dropped_by_window = 0
         for page in range(self._max_pages):
             page_params = {**params, "offset": offset}
             payload = self._http.get_json(TRAFFIC_PATH, page_params)
@@ -269,9 +271,13 @@ class ErpAdTrafficAdapter:
                 if not isinstance(item, Mapping):
                     continue
                 row = self._parse_row(item, query.dimension)
-                if expected_currency is not None and (row.currency or "") != expected_currency:
+                # 币种行值规范化后再比较，避免小写/空白币种行被静默丢弃（与分组层 upper 口径一致）
+                row_currency = (row.currency or "").strip().upper()
+                if expected_currency is not None and row_currency != expected_currency:
+                    dropped_by_currency += 1
                     continue
                 if expected_window is not None and row.attribution_window_days != expected_window:
+                    dropped_by_window += 1
                     continue
                 rows.append(row)
             offset += len(items)
@@ -292,6 +298,8 @@ class ErpAdTrafficAdapter:
             total=total,
             fetched=raw_fetched,
             truncated=truncated,
+            dropped_by_currency=dropped_by_currency,
+            dropped_by_window=dropped_by_window,
         )
 
     def fetch_report(self, granularity: str = "month") -> AdReportSummary:

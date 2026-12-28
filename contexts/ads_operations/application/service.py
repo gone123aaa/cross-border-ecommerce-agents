@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
@@ -47,6 +48,7 @@ from contexts.ads_operations.domain.rules import (
     build_brand_keyword_separation,
     build_diagnosis_directions,
     build_inventory_ad_decision_card,
+    build_observation_cutoff,
     build_operating_mode_decision,
     check_data_quality,
     check_permission,
@@ -160,6 +162,16 @@ def _refusal_payload(code: str, message: str, alternative: str) -> dict[str, str
     return {"code": code, "message": message, "alternative": alternative}
 
 
+def _observation_cutoff_payload(query: AdTrafficQuery) -> dict[str, Any]:
+    """把观察截点转为 camelCase 字典（G2）。"""
+    cutoff = build_observation_cutoff(query)
+    return {
+        "dateTo": _iso(cutoff.date_to),
+        "attributionWindowDays": cutoff.attribution_window_days,
+        "maturityNote": cutoff.maturity_note,
+    }
+
+
 class AdsOperationsService:
     """模块四应用服务：P0 广告分析（实时读 ERP，控制面保存快照）。"""
 
@@ -212,7 +224,13 @@ class AdsOperationsService:
         if limit_rows is not None and limit_rows >= 0:
             groups = groups[:limit_rows]
         quality: list[DataQualityIssue] = check_data_quality(
-            rows, query, truncated=fetch_result.truncated
+            rows,
+            query,
+            truncated=fetch_result.truncated,
+            total=fetch_result.total,
+            fetched=fetch_result.fetched,
+            dropped_by_currency=fetch_result.dropped_by_currency,
+            dropped_by_window=fetch_result.dropped_by_window,
         )
 
         scope_map: dict[tuple[str, int], list[MetricGroup]] = {}
@@ -271,6 +289,7 @@ class AdsOperationsService:
             "kind": kind.value,
             "parentId": parent_id,
             "query": _query_payload(query),
+            "observationCutoff": _observation_cutoff_payload(query),
             "fieldLimits": [
                 "ERP ad-traffic 不返回 fact_id/business_date/store_id/store_name/"
                 "sku/listing_id，相关字段不伪造"
@@ -548,6 +567,15 @@ class AdsOperationsService:
             "parentId": analysis_id,
             "sourceAnalysisId": analysis_id,
             "query": source.get("query") or {},
+            "observationCutoff": (
+                source.get("observationCutoff")
+                if isinstance(source.get("observationCutoff"), dict)
+                else _observation_cutoff_payload(
+                    _query_from_payload(
+                        source.get("query") if isinstance(source.get("query"), dict) else {}
+                    )
+                )
+            ),
             "diagnoses": diagnoses,
             "operatingMode": mode_payload,
             "budgetCaps": budget_caps,
@@ -621,6 +649,11 @@ class AdsOperationsService:
                 system_prompt=system_prompt, user_prompt=user_prompt
             )
         except Exception as exc:  # 外部解释失败一律降级，不阻塞分析结论
+            logging.getLogger(__name__).warning(
+                "广告分析 %s 的 LLM 解释失败，已降级为确定性模板：%s",
+                analysis_id,
+                exc.__class__.__name__,
+            )
             explanation = ExplanationResult(
                 mode="deterministic",
                 text=deterministic,
@@ -689,6 +722,8 @@ class AdsOperationsService:
         stop_line: str,
         owner: str,
         rollback_action: str,
+        reason: str,
+        observation_window: str,
         campaign_id: str | None = None,
         interference_notes: Sequence[str] | None = None,
         observation_limits: Sequence[str] | None = None,
@@ -722,6 +757,8 @@ class AdsOperationsService:
             stop_line=stop_line.strip(),
             owner=owner.strip(),
             rollback_action=rollback_action.strip(),
+            reason=reason.strip(),
+            observation_window=observation_window.strip(),
             interference_notes=notes,
             observation_limits=limits,
             status=ExperimentStatus.PENDING_APPROVAL,

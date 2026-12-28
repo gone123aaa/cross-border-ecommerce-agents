@@ -139,6 +139,7 @@ class OkDataHttpClient:
         self._api_key = (api_key or "").strip()
         self._client = client or httpx.Client(timeout=timeout_seconds)
         self._owns_client = client is None
+        self._timeout_seconds = timeout_seconds
         self._max_calls = max(int(max_calls), 1)
         self.calls = 0
         self.total_cost = Decimal("0")
@@ -157,6 +158,16 @@ class OkDataHttpClient:
         """开始新的一次调研：清零调用次数与累计费用。"""
         self.calls = 0
         self.total_cost = Decimal("0")
+
+    def new_run_client(self) -> OkDataHttpClient:
+        """创建共享 HTTP 客户端但拥有独立调用计数/费用的运行级客户端。"""
+        return OkDataHttpClient(
+            self._base_url,
+            self._api_key,
+            client=self._client,
+            timeout_seconds=self._timeout_seconds,
+            max_calls=self._max_calls,
+        )
 
     def call(self, capability_id: str, params: Mapping[str, Any] | None = None) -> OkDataPage:
         """调用一个 OKData 接口（GET），返回解析后的数据页。

@@ -331,3 +331,155 @@ test('profitRecon 计算数值展示统一保留 2 位小数', async () => {
     ]
   )
 })
+
+test('对账差异表不设默认排序，行序保持服务端多键排序结果（B2）', async () => {
+  const { readFileSync } = await import('node:fs')
+  // 页面不得对差异表配置默认排序（会覆盖服务端 FR-050 多键排序）
+  const source = readFileSync(
+    new URL('../src/views/profit-recon/ReconciliationResult.vue', import.meta.url),
+    'utf8'
+  )
+  assert.equal(source.includes('default-sort'), false)
+  // 差额列仍保留手动排序入口（用户显式点击属自主行为）
+  assert.match(source, /prop="difference"[^>]*sortable/)
+
+  // 纯函数层保序：即使差额乱序或为 null，行序 = API 返回顺序
+  const { buildReconRows } = await import('../src/utils/profitRecon.js')
+  const rows = buildReconRows([
+    { key: { orderSn: 'SO-1' }, difference: '1.00' },
+    { key: { orderSn: 'SO-2' }, difference: '500.00' },
+    { key: { orderSn: 'SO-3' }, difference: null },
+    { key: { orderSn: 'SO-4' }, difference: '20.00' }
+  ])
+  assert.deepEqual(
+    rows.map((row) => row.orderSn),
+    ['SO-1', 'SO-2', 'SO-3', 'SO-4']
+  )
+})
+
+test('G5：对账行透传应收证据状态并在差异表展示「证据状态」列', async () => {
+  const { buildReconRows } = await import('../src/utils/profitRecon.js')
+  const rows = buildReconRows([
+    {
+      key: { orderSn: 'SO-1' },
+      status: 'matched',
+      evidenceStatus: 'mismatch',
+      hypothesis: '应收证据状态 mismatch，待核实',
+      confirmedCause: '订单毛额与应收金额一致（仅口径匹配）；应收证据状态 mismatch，待核实'
+    },
+    { key: { orderSn: 'SO-2' }, status: 'difference' }
+  ])
+  assert.equal(rows[0].evidenceStatus, 'mismatch')
+  assert.equal(rows[1].evidenceStatus, '—')
+
+  const { readFileSync } = await import('node:fs')
+  const source = readFileSync(
+    new URL('../src/views/profit-recon/ReconciliationResult.vue', import.meta.url),
+    'utf8'
+  )
+  assert.match(source, /prop="evidenceStatus"[^>]*label="证据状态"/)
+})
+
+test('第198轮：未来生效汇率配置参考视图（缺失/降级不渲染，仅参考不改历史订单）', async () => {
+  const { buildFxSettingsView } = await import('../src/utils/profitRecon.js')
+  const view = buildFxSettingsView({
+    fxSettings: {
+      available: true,
+      note: '未来生效汇率配置仅作参考，不改变历史订单核算',
+      items: [
+        {
+          baseCurrency: 'USD',
+          quoteCurrency: 'CNY',
+          rate: '7.35',
+          effectiveDate: '2026-02-01',
+          version: 'v2',
+          reason: 'future configuration'
+        }
+      ]
+    }
+  })
+  assert.equal(view.available, true)
+  assert.match(view.note, /不改变历史订单/)
+  assert.equal(view.rows.length, 1)
+  assert.equal(view.rows[0].baseCurrency, 'USD')
+  assert.equal(view.rows[0].quoteCurrency, 'CNY')
+  assert.equal(view.rows[0].rate, '7.35')
+  assert.equal(view.rows[0].effectiveDate, '2026-02-01')
+  assert.equal(view.rows[0].version, 'v2')
+  assert.equal(view.rows[0].reason, 'future configuration')
+
+  const degraded = buildFxSettingsView({
+    fxSettings: { available: false, items: [], note: 'x', message: '未来生效汇率配置不可用，已降级' }
+  })
+  assert.equal(degraded.available, false)
+  assert.equal(degraded.rows.length, 0)
+  assert.equal(buildFxSettingsView({}), null)
+  assert.equal(buildFxSettingsView(null), null)
+
+  const { readFileSync } = await import('node:fs')
+  const source = readFileSync(
+    new URL('../src/views/profit-recon/ProfitBridgeResult.vue', import.meta.url),
+    'utf8'
+  )
+  assert.match(source, /buildFxSettingsView/)
+  assert.match(source, /未来生效汇率配置（参考）/)
+  assert.match(source, /fxSettingsView\.available/)
+})
+
+test('第199轮用途2：buildInvoiceEvidenceView 展示有发票/待补/降级/旧快照容忍', async () => {
+  const { buildInvoiceEvidenceView } = await import('../src/utils/profitRecon.js')
+  const view = buildInvoiceEvidenceView({
+    invoiceEvidence: {
+      available: true,
+      message: '',
+      note: '采购发票仅作成本佐证（对照展示），不认定差异原因，不改任何金额',
+      droppedInvoiceCount: 2,
+      rows: [
+        {
+          sku: 'SKU-A',
+          invoiceAmountTotal: [
+            { currency: 'CNY', amount: '150.50' },
+            { currency: 'USD', amount: '12.00' }
+          ],
+          orderCostTotal: { currency: 'CNY', amount: '70.00' },
+          status: 'invoiced'
+        },
+        {
+          sku: 'SKU-B',
+          invoiceAmountTotal: [],
+          orderCostTotal: null,
+          status: 'pending_invoice'
+        }
+      ]
+    }
+  })
+  assert.equal(view.droppedInvoiceCount, 2)
+  assert.match(view.note, /不认定差异原因/)
+  assert.equal(view.rows.length, 2)
+  assert.equal(view.rows[0].sku, 'SKU-A')
+  assert.equal(view.rows[0].invoiceAmounts, '150.50 CNY；12.00 USD')
+  assert.equal(view.rows[0].orderCost, '70.00 CNY')
+  assert.equal(view.rows[0].statusLabel, '有发票')
+  assert.equal(view.rows[0].statusTagType, 'success')
+  assert.equal(view.rows[1].status, 'pending_invoice')
+  assert.equal(view.rows[1].statusLabel, '待补')
+  assert.equal(view.rows[1].statusTagType, 'warning')
+  assert.equal(view.rows[1].invoiceAmounts, '—')
+  assert.equal(view.rows[1].orderCost, '—')
+
+  // 降级 / 旧快照无键 / 空结果 → 不渲染
+  assert.equal(buildInvoiceEvidenceView({ invoiceEvidence: { available: false, message: 'x', rows: [] } }), null)
+  assert.equal(buildInvoiceEvidenceView({}), null)
+  assert.equal(buildInvoiceEvidenceView(null), null)
+
+  const { readFileSync } = await import('node:fs')
+  for (const name of ['ProfitBridgeResult.vue', 'ReconciliationResult.vue']) {
+    const source = readFileSync(
+      new URL(`../src/views/profit-recon/${name}`, import.meta.url),
+      'utf8'
+    )
+    assert.match(source, /buildInvoiceEvidenceView/)
+    assert.match(source, /采购发票佐证/)
+    assert.match(source, /invoiceEvidenceView/)
+  }
+})
