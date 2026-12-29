@@ -215,3 +215,116 @@ def test_refresh_comparison_contains_detailed_changes(env) -> None:
         assert "rowsAdded" in comparison and "rowsRemoved" in comparison
     finally:
         session.close()
+
+
+class ScriptedLLM:
+    """按调用次序返回预设文本/异常的假模型（第 205 轮 N3 数字校验用例）。"""
+
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def chat(self, system_prompt: str, user_prompt: str) -> str:
+        self.calls.append((system_prompt, user_prompt))
+        item = self.responses[min(len(self.calls) - 1, len(self.responses) - 1)]
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def _good_profit_text() -> str:
+    return "订单 SO-1 预期 20.56，实际 20.50，差额 0.06，原因待核实。"
+
+
+def _bad_profit_text() -> str:
+    return "该笔差异金额应为 99.99，原因待核实。"
+
+
+def test_n3_profit_explanation_number_check_retries_once_then_llm(env, caplog) -> None:
+    """第 205 轮 N3：含不可溯源数字触发重生成一次，第二次通过则 mode=llm。"""
+    import logging
+
+    _engine, factory, settings = env
+    llm = ScriptedLLM([_bad_profit_text(), _good_profit_text()])
+    service, session = _service(
+        factory,
+        settings,
+        _erp_with_difference(),
+        llm=llm,
+        id_factory=lambda: "n3-p1",
+    )
+    try:
+        record = service.run_reconciliation(
+            skus=["SKU-A"], start=START, end=END, actor="finance"
+        )
+        with caplog.at_level(logging.WARNING):
+            explained = service.explain_analysis(record.id, actor="finance")
+        explanation = explained.result["explanation"]
+        assert explanation["mode"] == "llm"
+        assert explanation["text"] == _good_profit_text()
+        assert len(llm.calls) == 2
+        warnings = [
+            record_.getMessage()
+            for record_ in caplog.records
+            if record_.levelno >= logging.WARNING
+        ]
+        assert any(
+            "n3-p1" in message
+            and "1 个不可溯源数字" in message
+            and "第 1 次" in message
+            for message in warnings
+        )
+        assert all("99.99" not in message for message in warnings)
+    finally:
+        session.close()
+
+
+def test_n3_profit_explanation_number_fail_twice_degrades_no_third_call(env) -> None:
+    """第 205 轮 N3：两次生成均含不可溯源数字 → 降级 deterministic，无第三次调用。"""
+    _engine, factory, settings = env
+    llm = ScriptedLLM([_bad_profit_text(), _bad_profit_text()])
+    service, session = _service(
+        factory,
+        settings,
+        _erp_with_difference(),
+        llm=llm,
+        id_factory=lambda: "n3-p2",
+    )
+    try:
+        record = service.run_reconciliation(
+            skus=["SKU-A"], start=START, end=END, actor="finance"
+        )
+        explained = service.explain_analysis(record.id, actor="finance")
+        explanation = explained.result["explanation"]
+        assert explanation["mode"] == "deterministic"
+        assert explanation["guarded"] is False
+        assert "不可溯源数字" in explanation["message"]
+        assert "降级" in explanation["message"] or "确定性" in explanation["message"]
+        assert len(llm.calls) == 2
+    finally:
+        session.close()
+
+
+def test_n3_profit_explanation_budget_exhausted_skips_retry(env) -> None:
+    """第 205 轮 N3：运行级预算仅 1 次 → 首调失败不重生成，直接降级。"""
+    _engine, factory, settings = env
+    limited = settings.model_copy(update={"llm_max_calls_per_run": 1})
+    llm = ScriptedLLM([_bad_profit_text()])
+    service, session = _service(
+        factory,
+        limited,
+        _erp_with_difference(),
+        llm=llm,
+        id_factory=lambda: "n3-p3",
+    )
+    try:
+        record = service.run_reconciliation(
+            skus=["SKU-A"], start=START, end=END, actor="finance"
+        )
+        explained = service.explain_analysis(record.id, actor="finance")
+        explanation = explained.result["explanation"]
+        assert explanation["mode"] == "deterministic"
+        assert "不可溯源数字" in explanation["message"]
+        assert len(llm.calls) == 1
+    finally:
+        session.close()

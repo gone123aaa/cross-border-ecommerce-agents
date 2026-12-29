@@ -486,3 +486,98 @@ def test_concurrent_explanation_different_runs_do_not_block_each_other(
         assert statuses == [200, 200]
     finally:
         api.close()
+
+
+class SequencedExplainer(FakeExplainer):
+    """按调用次序返回预设响应/异常的供应链假解释器（第 205 轮 N3 用例）。"""
+
+    def __init__(self, responses: list) -> None:
+        super().__init__(response=str(responses[0]))
+        self.responses = list(responses)
+
+    def explain(self, *, system_prompt: str, user_prompt: str) -> str:
+        self.calls += 1
+        self.system_prompts.append(system_prompt)
+        self.user_prompts.append(user_prompt)
+        item = self.responses[min(self.calls - 1, len(self.responses) - 1)]
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def test_n3_supply_explanation_number_check_retries_once_then_llm(tmp_path, caplog) -> None:
+    """第 205 轮 N3：含不可溯源数字重生成一次，第二次通过 mode=llm，日志无正文。"""
+    good = "SKU TEE-RD-S 建议补货 72 件，货值 2808 CNY，审批路由 auto。"
+    bad = "金额应为 99.99 元。"
+    fake = SequencedExplainer([bad, good])
+    api = ApiHarness(
+        tmp_path,
+        supply_chain_explainer=fake,
+        supply_chain_llm_explanation_enabled=True,
+    )
+    try:
+        run = _create_run(api, "n3-s1")
+        headers = api.login_headers("planner")
+        with caplog.at_level(logging.WARNING):
+            resp = _explain(api, run.run_id, headers)
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["mode"] == "llm"
+        assert data["text"] == good
+        assert fake.calls == 2
+        warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        assert any(
+            run.run_id in message
+            and "1 个不可溯源数字" in message
+            and "第 1 次" in message
+            for message in warnings
+        )
+        assert all("99.99" not in message for message in warnings)
+    finally:
+        api.close()
+
+
+def test_n3_supply_explanation_number_fail_twice_degrades_no_third_call(tmp_path) -> None:
+    """第 205 轮 N3：两次均不可溯源 → 降级 deterministic，无第三次调用。"""
+    bad = "金额应为 99.99 元。"
+    fake = SequencedExplainer([bad, bad])
+    api = ApiHarness(
+        tmp_path,
+        supply_chain_explainer=fake,
+        supply_chain_llm_explanation_enabled=True,
+    )
+    try:
+        run = _create_run(api, "n3-s2")
+        headers = api.login_headers("planner")
+        resp = _explain(api, run.run_id, headers)
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["mode"] == "deterministic"
+        assert data["degraded"] is True
+        assert "不可溯源数字" in data["message"]
+        assert fake.calls == 2
+    finally:
+        api.close()
+
+
+def test_n3_supply_explanation_budget_exhausted_skips_retry(tmp_path) -> None:
+    """第 205 轮 N3：运行级预算仅 1 次 → 不重生成直接降级。"""
+    bad = "金额应为 99.99 元。"
+    fake = SequencedExplainer([bad])
+    api = ApiHarness(
+        tmp_path,
+        supply_chain_explainer=fake,
+        supply_chain_llm_explanation_enabled=True,
+        llm_max_calls_per_run=1,
+    )
+    try:
+        run = _create_run(api, "n3-s3")
+        headers = api.login_headers("planner")
+        resp = _explain(api, run.run_id, headers)
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["mode"] == "deterministic"
+        assert "不可溯源数字" in data["message"]
+        assert fake.calls == 1
+    finally:
+        api.close()

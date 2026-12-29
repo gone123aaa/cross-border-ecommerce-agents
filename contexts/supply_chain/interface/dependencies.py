@@ -204,6 +204,7 @@ class SupplyChainContainer:
                 self._settings.supply_chain_llm_explanation_enabled
             ),
             llm_model=self._settings.llm_model,
+            llm_max_calls_per_run=self._settings.llm_max_calls_per_run,
         )
 
 

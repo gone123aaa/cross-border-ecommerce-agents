@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from contexts.ads_operations.domain.models import (
@@ -786,32 +787,60 @@ class AdsOperationsService:
         )
         user_prompt = f"规则引擎确定性结果如下，请据此生成解释：\n{deterministic}"
         try:
-            raw_text = self._explainer.explain(
-                system_prompt=system_prompt, user_prompt=user_prompt
+            facts = json.loads(run.result_json)
+        except (TypeError, ValueError):
+            facts = {}
+        if not isinstance(facts, dict):
+            facts = {}
+        max_attempts = 2 if self._llm_max_calls_per_run >= 2 else 1
+        explanation: ExplanationResult
+        for attempt in range(1, max_attempts + 1):
+            try:
+                raw_text = self._explainer.explain(
+                    system_prompt=system_prompt, user_prompt=user_prompt
+                )
+            except Exception as exc:  # 外部解释失败一律降级，不阻塞分析结论
+                logging.getLogger(__name__).warning(
+                    "广告分析 %s 的 LLM 解释失败，已降级为确定性模板：%s",
+                    analysis_id,
+                    exc.__class__.__name__,
+                )
+                explanation = ExplanationResult(
+                    mode="deterministic",
+                    text=deterministic,
+                    degraded=True,
+                    message=f"LLM 解释失败，已降级为确定性模板：{exc.__class__.__name__}",
+                )
+                break
+            cleaned, replaced = guard_explanation(raw_text)
+            if not cleaned.strip():
+                explanation = ExplanationResult(
+                    mode="deterministic",
+                    text=deterministic,
+                    degraded=True,
+                    message="LLM 返回空解释，已降级为确定性模板",
+                )
+                break
+            mismatches = explanation_number_mismatches(
+                cleaned, facts, reference_text=deterministic
             )
-        except Exception as exc:  # 外部解释失败一律降级，不阻塞分析结论
-            logging.getLogger(__name__).warning(
-                "广告分析 %s 的 LLM 解释失败，已降级为确定性模板：%s",
-                analysis_id,
-                exc.__class__.__name__,
-            )
-            explanation = ExplanationResult(
-                mode="deterministic",
-                text=deterministic,
-                degraded=True,
-                message=f"LLM 解释失败，已降级为确定性模板：{exc.__class__.__name__}",
-            )
-            self._save_explanation(run, explanation, role)
-            return explanation
-        cleaned, replaced = guard_explanation(raw_text)
-        if not cleaned.strip():
-            explanation = ExplanationResult(
-                mode="deterministic",
-                text=deterministic,
-                degraded=True,
-                message="LLM 返回空解释，已降级为确定性模板",
-            )
-        else:
+            if mismatches:
+                # 第 205 轮 N3：生成后数字校验失败日志不含正文/事实内容
+                logging.getLogger(__name__).warning(
+                    "广告分析 %s 的 LLM 解释第 %s 次生成含 %s 个不可溯源数字",
+                    analysis_id,
+                    attempt,
+                    len(mismatches),
+                )
+                if attempt < max_attempts:
+                    continue
+                explanation = ExplanationResult(
+                    mode="deterministic",
+                    text=deterministic,
+                    degraded=True,
+                    message="LLM 解释含不可溯源数字，已降级为确定性模板",
+                )
+                break
             explanation = ExplanationResult(
                 mode="llm",
                 text=cleaned,
@@ -820,6 +849,7 @@ class AdsOperationsService:
                 degraded=False,
                 message="",
             )
+            break
         self._save_explanation(run, explanation, role)
         return explanation
 
@@ -1220,3 +1250,128 @@ def _metric_groups_from_payload(source: dict[str, Any]) -> list[MetricGroup]:
             )
         )
     return groups
+
+
+# === 第 205 轮 N3：LLM 解释生成后数字校验（三模块逐字一致代码块）===
+_EXPLANATION_DATE_PATTERNS = (
+    re.compile(
+        r"(?<!\d)\d{4}[-/.](?:0?[1-9]|1[0-2])(?:[-/.](?:0?[1-9]|[12]\d|3[01]))?"
+        r"(?:[T ]\d{1,2}:\d{2}(?::\d{2})?)?(?!\d)"
+    ),
+    re.compile(r"(?<!\d)\d{4}年\d{1,2}月(?:\d{1,2}日)?"),
+)
+_EXPLANATION_IDENTIFIER_PATTERN = re.compile(r"[A-Za-z0-9_]+(?:[-./][A-Za-z0-9_]+)*")
+_EXPLANATION_NUMBER_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_])[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:\s*[%％])?"
+)
+
+
+def _explanation_mask_non_numbers(text: str) -> str:
+    """屏蔽日期串与含字母标识符（SKU/单号/v2 等），避免其中数字被当作数值校验。"""
+
+    def _mask_identifier(match: re.Match[str]) -> str:
+        token = match.group(0)
+        return " " if any(ch.isalpha() for ch in token) else token
+
+    masked = text
+    for pattern in _EXPLANATION_DATE_PATTERNS:
+        masked = pattern.sub(" ", masked)
+    return _EXPLANATION_IDENTIFIER_PATTERN.sub(_mask_identifier, masked)
+
+
+def _explanation_parse_decimal(raw: str) -> Decimal | None:
+    """把数值文本解析为有限 Decimal；非法返回 None。"""
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        value = Decimal(text)
+    except (InvalidOperation, ValueError):
+        return None
+    return value if value.is_finite() else None
+
+
+def _explanation_extract_numbers(text: str) -> list[tuple[str, Decimal, bool]]:
+    """提取独立数字 token，返回 (原始 token, Decimal 值, 是否百分数)。"""
+    if not isinstance(text, str) or not text:
+        return []
+    masked = _explanation_mask_non_numbers(text.replace("−", "-"))
+    results: list[tuple[str, Decimal, bool]] = []
+    for match in _EXPLANATION_NUMBER_PATTERN.finditer(masked):
+        raw = match.group(0).strip()
+        is_percent = raw.endswith("%") or raw.endswith("％")
+        numeric_text = raw.rstrip("%％").strip()
+        value = _explanation_parse_decimal(numeric_text.replace(",", ""))
+        if value is None:
+            continue
+        results.append((raw, value, is_percent))
+    return results
+
+
+def _explanation_collect_fact_numbers(facts: Any) -> set[Decimal]:
+    """递归收集事实 JSON 中全部数值（含数字字符串），用于溯源校验。"""
+    collected: set[Decimal] = set()
+
+    def visit(value: Any) -> None:
+        if value is None or isinstance(value, bool):
+            return
+        if isinstance(value, (int, float, Decimal)):
+            numeric = _explanation_parse_decimal(str(value))
+            if numeric is not None:
+                collected.add(numeric)
+            return
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return
+            if any(pattern.fullmatch(text) for pattern in _EXPLANATION_DATE_PATTERNS):
+                return
+            if _EXPLANATION_IDENTIFIER_PATTERN.fullmatch(text) and any(
+                ch.isalpha() for ch in text
+            ):
+                return
+            numeric = _explanation_parse_decimal(text.replace(",", ""))
+            if numeric is not None:
+                collected.add(numeric)
+            return
+        if isinstance(value, Mapping):
+            for item in value.values():
+                visit(item)
+            return
+        if isinstance(value, (list, tuple, set)):
+            for item in value:
+                visit(item)
+
+    visit(facts)
+    return collected
+
+
+def explanation_number_mismatches(text: str, facts: Any, reference_text: str = "") -> list[str]:
+    """校验解释文本中的数字是否全部可溯源至事实 JSON（生成后数字校验）。
+
+    - 独立数字 token（整数/小数/千分位/负号/前导 +/百分号）参与校验；
+    - 日期串与含字母标识符（SKU/单号/v2 等）不参与；
+    - 允许格式变体：千分位、尾零精度（Decimal 等值）、±号；百分数按 ×100 显示约定
+      可溯源（事实 0.38 允许 38%/38.00%，或事实 24 允许 24%）；
+    - Decimal 精确等值，不允许四舍五入（事实 4.1667 写成 4.17 即不可溯源）；
+    - reference_text（可信确定性解释）中的数字同样视为可溯源。
+
+    Returns:
+        不可溯源数字的原始 token 列表（按出现顺序）。
+    """
+    allowed = _explanation_collect_fact_numbers(facts)
+    if reference_text:
+        allowed |= {
+            value for _raw, value, _percent in _explanation_extract_numbers(reference_text)
+        }
+    mismatches: list[str] = []
+    for raw, value, is_percent in _explanation_extract_numbers(text):
+        if value in allowed:
+            continue
+        if is_percent and (value / Decimal("100")) in allowed:
+            continue
+        mismatches.append(raw)
+    return mismatches
+
+
+# === 第 205 轮 N3 代码块结束 ===

@@ -1118,3 +1118,126 @@ def test_g7_spend_comparison_degrades_on_previous_failure_empty_or_no_dates(
         )
         assert "spendPeriodComparison" not in drill
         assert len([c for c in drill_traffic.calls if c[0] == "fetch_traffic"]) == 1
+
+
+class _ScriptedAdsExplainer:
+    """按调用次序返回预设文本的假广告解释模型。"""
+
+    def __init__(self, responses: list[str]) -> None:
+        self.responses = list(responses)
+        self.calls = 0
+
+    def explain(self, *, system_prompt: str, user_prompt: str) -> str:
+        self.calls += 1
+        return self.responses[min(self.calls - 1, len(self.responses) - 1)]
+
+
+def _good_ads_text() -> str:
+    return (
+        "加权 ACOS 14.71%，错误行均值 ACOS 31.25%，共 2 组，"
+        "拒绝/阻断 0 条，数据质量警示 0 条。"
+    )
+
+
+def _bad_ads_text() -> str:
+    return "预计花费为 999.99 元，建议暂停。"
+
+
+class TestAdsExplanationNumberVerification:
+    """第 205 轮 N3：广告解释生成后数字校验（重生成一次→降级）。"""
+
+    def test_number_check_retries_once_then_llm(self, session_factory, caplog) -> None:
+        import logging
+
+        traffic = FakeAdTrafficRepository(rows=sample_ad_rows())
+        explainer = _ScriptedAdsExplainer([_bad_ads_text(), _good_ads_text()])
+        with session_factory() as session:
+            repo = SqlAdsAnalysisRepository(session)
+            base = AdsOperationsService(traffic=traffic, analyses=repo).analyze(
+                AdTrafficQuery(), role=AdsRole.PLANNER
+            )
+            service = AdsOperationsService(
+                traffic=traffic,
+                analyses=repo,
+                explainer=explainer,
+                llm_enabled=True,
+                llm_max_calls_per_run=2,
+            )
+            with caplog.at_level(logging.WARNING):
+                result = service.explain_analysis(base.analysis_id, role=AdsRole.PLANNER)
+            assert result.mode == "llm"
+            assert result.text == _good_ads_text()
+            assert explainer.calls == 2
+            warnings = [
+                record.getMessage()
+                for record in caplog.records
+                if record.levelno >= logging.WARNING
+            ]
+            assert any(
+                base.analysis_id in message
+                and "1 个不可溯源数字" in message
+                and "第 1 次" in message
+                for message in warnings
+            )
+            assert all("999.99" not in message for message in warnings)
+
+    def test_number_check_fail_twice_degrades_no_third_call(self, session_factory) -> None:
+        traffic = FakeAdTrafficRepository(rows=sample_ad_rows())
+        explainer = _ScriptedAdsExplainer([_bad_ads_text(), _bad_ads_text()])
+        with session_factory() as session:
+            repo = SqlAdsAnalysisRepository(session)
+            base = AdsOperationsService(traffic=traffic, analyses=repo).analyze(
+                AdTrafficQuery(), role=AdsRole.PLANNER
+            )
+            service = AdsOperationsService(
+                traffic=traffic,
+                analyses=repo,
+                explainer=explainer,
+                llm_enabled=True,
+                llm_max_calls_per_run=2,
+            )
+            result = service.explain_analysis(base.analysis_id, role=AdsRole.PLANNER)
+            assert result.mode == "deterministic"
+            assert result.degraded is True
+            assert "不可溯源数字" in result.message
+            assert explainer.calls == 2
+
+    def test_budget_exhausted_skips_retry(self, session_factory) -> None:
+        traffic = FakeAdTrafficRepository(rows=sample_ad_rows())
+        explainer = _ScriptedAdsExplainer([_bad_ads_text()])
+        with session_factory() as session:
+            repo = SqlAdsAnalysisRepository(session)
+            base = AdsOperationsService(traffic=traffic, analyses=repo).analyze(
+                AdTrafficQuery(), role=AdsRole.PLANNER
+            )
+            service = AdsOperationsService(
+                traffic=traffic,
+                analyses=repo,
+                explainer=explainer,
+                llm_enabled=True,
+                llm_max_calls_per_run=1,
+            )
+            result = service.explain_analysis(base.analysis_id, role=AdsRole.PLANNER)
+            assert result.mode == "deterministic"
+            assert result.degraded is True
+            assert "不可溯源数字" in result.message
+            assert explainer.calls == 1
+
+    def test_format_variants_rounding_identifiers_and_dates(self) -> None:
+        from contexts.ads_operations.application.service import (
+            explanation_number_mismatches,
+        )
+
+        facts = {"total": 1234.5, "rate": 0.38, "count": 38, "negative": -42.52}
+        good = "合计 1,234.50，转化 38%，比率 0.38，数量 38.00，+38，-42.52，38.0。"
+        assert explanation_number_mismatches(good, facts) == []
+        assert explanation_number_mismatches("ROAS 4.17", {"roas": 4.1667}) == ["4.17"]
+        assert explanation_number_mismatches("ROAS 4.1667", {"roas": "4.1667"}) == []
+        identifiers = (
+            "SKU TEE-RD-2026，PO-2026-0001，ads-af24a894，v2，"
+            "2026-01-01，2026-01-05T10:20:30，2026年1月5日，数值 5。"
+        )
+        assert explanation_number_mismatches(identifiers, {"x": 5}) == []
+        assert explanation_number_mismatches("转化 24.5%", {"acos": 0.24}) == ["24.5%"]
+        assert explanation_number_mismatches("转化 24%", {"acos": 0.24}) == []
+        assert explanation_number_mismatches("共 2 组", {}, reference_text="共 2 组") == []
