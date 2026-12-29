@@ -720,6 +720,12 @@ class ProfitReconService:
                     order_sn=order.order_sn,
                     event_date=order.order_date,
                     amount=fee,
+                    region=order.fee_region,
+                    product_spec=order.fee_product_spec,
+                    fee_rate_version=order.fee_rate_version,
+                    calculated_difference=order.fee_calculated_difference,
+                    attachments=order.fee_attachments,
+                    owner=order.fee_owner,
                 )
             )
         items = build_fee_dispute_items(sources)
@@ -771,6 +777,8 @@ class ProfitReconService:
                 row.key.period.start if row.key is not None else None
             )
             amount = row.actual if row.actual is not None else row.expected
+            order = row.orders[0] if row.orders else None
+            receivable = row.receivables[0] if row.receivables else None
             sources.append(
                 FeeDisputeSource(
                     transaction_id=transaction_id,
@@ -778,8 +786,18 @@ class ProfitReconService:
                     fee_type="结算差异（平台费/履约费待拆分）",
                     event_date=event_date,
                     amount=amount,
-                    fee_rate_version=row.fee_rate_version,
+                    region=(order.fee_region if order else None)
+                    or (receivable.fee_region if receivable else None),
+                    product_spec=(order.fee_product_spec if order else None)
+                    or (receivable.fee_product_spec if receivable else None),
+                    fee_rate_version=row.fee_rate_version
+                    or (order.fee_rate_version if order else None)
+                    or (receivable.fee_rate_version if receivable else None),
                     calculated_difference=row.difference,
+                    attachments=(order.fee_attachments if order else None)
+                    or (receivable.fee_attachments if receivable else None),
+                    owner=(order.fee_owner if order else None)
+                    or (receivable.fee_owner if receivable else None),
                 )
             )
         items = build_fee_dispute_items(sources)
@@ -826,12 +844,22 @@ class ProfitReconService:
                 "missingEvidenceCount": 0,
             }
         items = build_refund_cost_items(returns)
+        all_complete = bool(items) and all(
+            item.inspection_record != "待补"
+            and item.inventory_disposal != "待补"
+            and item.cost_reversal != "待补证据"
+            for item in items
+        )
         return {
-            "status": "needs_evidence" if items else "no_returns",
+            "status": (
+                "evidence_complete"
+                if all_complete
+                else ("needs_evidence" if items else "no_returns")
+            ),
             "autoReversedCost": False,
             "message": REFUND_COST_NOTE,
             "items": [self._serialize_refund_cost_item(item) for item in items],
-            "missingEvidenceCount": len(items),
+            "missingEvidenceCount": 0 if all_complete else len(items),
         }
 
     def _serialize_refund_cost_item(self, item: RefundCostItem) -> dict[str, Any]:

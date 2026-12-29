@@ -26,6 +26,7 @@ from contexts.supply_chain.infrastructure.fake_erp_write import FakeErpWriteAdap
 from contexts.supply_chain.infrastructure.repositories import (
     SqlActionLedgerRepository,
     SqlApprovalRepository,
+    SqlDemoDataResetRepository,
     SqlDraftRepository,
     SqlIdempotencyKeyRepository,
     SqlPolicyVersionRepository,
@@ -223,6 +224,8 @@ class Harness:
             runs=SqlRunRepository(session),
             idempotency_keys=SqlIdempotencyKeyRepository(session),
             policies=SqlPolicyVersionRepository(session),
+            demo_reset=SqlDemoDataResetRepository(session),
+            reset_erp_state=getattr(self.erp, "reset_state", None),
             budget=self.budget,
         )
 

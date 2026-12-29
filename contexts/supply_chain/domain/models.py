@@ -83,6 +83,7 @@ class Permission(StrEnum):
     CONFIGURE_AUTONOMY = "configure_autonomy"
     MANAGE_SCAN_SCHEDULE = "manage_scan_schedule"
     DELETE_SCAN = "delete_scan"
+    RESET_DEMO_DATA = "reset_demo_data"
 
 
 class ApprovalStatus(StrEnum):
@@ -209,6 +210,10 @@ class ScanRunningError(DomainError):
 
 class LLMExplanationUnavailableError(DomainError):
     """LLM 解释未启用或运行非终态时抛出（接口层映射为 409）。"""
+
+
+class DemoResetUnavailableError(DomainError):
+    """真实 ERP 写开启（非本地 Fake 写）时禁止重置演示数据（接口层映射为 409）。"""
 
 
 class DataSourceError(RuntimeError):

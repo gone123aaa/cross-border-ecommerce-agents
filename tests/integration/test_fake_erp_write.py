@@ -54,6 +54,22 @@ def test_acc015_idempotent_create_returns_po_2026_0001():
     assert next_order.po_no == "PO-2026-0002"
 
 
+def test_fake_erp_reset_state_restores_initial_sequence_and_caches():
+    """reset_state 清空序号与内存缓存：重置后首单重新从 PO-2026-0001 开始。"""
+    adapter = FakeErpWriteAdapter()
+    first = adapter.create_purchase_order(_request())
+    assert first.po_no == "PO-2026-0001"
+    assert adapter.submit_purchase_order("PO-2026-0001").status == "confirmed"
+
+    adapter.reset_state()
+
+    assert adapter.list_purchase_orders("TEE-RD-S") == []
+    assert adapter.submit_purchase_order("PO-2026-0001").status == "rejected"
+    # 重置后幂等缓存清空，同幂等键可重新创建并复用序号
+    recreated = adapter.create_purchase_order(_request())
+    assert recreated.po_no == "PO-2026-0001"
+
+
 def test_fake_erp_rejects_supplier_not_in_master_data():
     """供应商不在 ERP 主数据时拒绝，且不占用 PO 序号。"""
     adapter = FakeErpWriteAdapter()

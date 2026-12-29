@@ -324,6 +324,20 @@ export function buildGroupRows(result) {
         roas: formatMetricNumber(metrics.roas),
         nullFlags: Array.isArray(metrics.nullFlags) && metrics.nullFlags.length
           ? metrics.nullFlags.join(', ')
+          : EMPTY_TEXT,
+        storeNames: Array.isArray(item.storeNames) && item.storeNames.length
+          ? item.storeNames.join('、')
+          : EMPTY_TEXT,
+        skus: Array.isArray(item.skus) && item.skus.length ? item.skus.join('、') : EMPTY_TEXT,
+        businessDates:
+          Array.isArray(item.businessDates) && item.businessDates.length
+            ? item.businessDates.join('、')
+            : EMPTY_TEXT,
+        factIds: Array.isArray(item.factIds) && item.factIds.length
+          ? item.factIds.join('、')
+          : EMPTY_TEXT,
+        listingIds: Array.isArray(item.listingIds) && item.listingIds.length
+          ? item.listingIds.join('、')
           : EMPTY_TEXT
       }
     })
@@ -454,6 +468,42 @@ export const ADS_OPERATING_MODE_LABELS = Object.freeze({
   brand: '品牌'
 })
 
+/** 诊断与决策演示案例：点击填入决策表单，并自动从最新利润桥快照带入广告前贡献率。 */
+export const ADS_DECISION_DEMO_CASES = Object.freeze([
+  Object.freeze({
+    key: 'stockout_boutique',
+    label: '断货风险 · 精品模式',
+    operatingMode: 'boutique',
+    useProfitPrefill: true,
+    availableDays: '5',
+    availableStock: '120',
+    dailySales: '24',
+    replenishEta: '2025-12-15',
+    brandTerms: 'pet water fountain, acme official',
+    searchTerms: 'pet water fountain filter, cat water fountain',
+    competitorTerms: 'competitor brand',
+    restrictedTerms: '',
+    productFitNotes: '适合家庭养宠场景',
+    note: '演示 ACOS 低但可售仅够 5 天、补货 ETA 较晚时的联合决策卡'
+  }),
+  Object.freeze({
+    key: 'scale_brand',
+    label: '正常扩量 · 品牌模式',
+    operatingMode: 'brand',
+    useProfitPrefill: true,
+    availableDays: '30',
+    availableStock: '900',
+    dailySales: '30',
+    replenishEta: '2025-12-25',
+    brandTerms: 'acme, acme official',
+    searchTerms: '',
+    competitorTerms: '',
+    restrictedTerms: '',
+    productFitNotes: '品牌词与通用词分开观察',
+    note: '演示库存充足、可考虑扩量时的预算上限与经营模式建议'
+  })
+])
+
 /** 实验单状态中文名与标签色。 */
 export const ADS_EXPERIMENT_STATUS_LABELS = Object.freeze({
   pending_approval: '待审批',
@@ -482,6 +532,50 @@ export const ADS_OBJECT_TYPE_OPTIONS = Object.freeze([
   { value: 'keyword', label: '关键词' },
   { value: 'search_term', label: '搜索词' },
   { value: 'placement', label: '广告位' }
+])
+
+/** 单变量实验单演示案例：点击填入实验单表单，便于演示创建与审批流程。 */
+export const ADS_EXPERIMENT_DEMO_CASES = Object.freeze([
+  Object.freeze({
+    key: 'bid_down_keyword',
+    label: '关键词竞价下调 · 降无效花费',
+    objectType: 'keyword',
+    objectKey: 'pet water fountain',
+    campaignId: '101',
+    currentState: 'ACOS 24%，点击 4800，花费 $7,200',
+    changeFactor: 'bid',
+    primaryChange: '竞价下调 15%（仅改变竞价）',
+    primaryMetric: 'acos',
+    guardrailMetrics: 'clicks, attributed_orders, roas',
+    budgetCapCents: 720000,
+    stopLine: '点击连续 3 天下降 30% 或 ACOS 高于 30% 时停止',
+    owner: '广告运营',
+    rollbackAction: '恢复原竞价',
+    reason: '降低无效花费，提升 ACOS 表现',
+    observationWindow: '观察 7 天，期间不做其他改动',
+    interferenceNotes: '无大促、无断货',
+    observationLimits: ''
+  }),
+  Object.freeze({
+    key: 'budget_up_campaign',
+    label: '活动预算上调 · 扩量测试',
+    objectType: 'campaign',
+    objectKey: '演示活动-宠物饮水机',
+    campaignId: '101',
+    currentState: '日预算 $200，ACOS 24%，可售 30 天',
+    changeFactor: 'budget',
+    primaryChange: '日预算上调 20%（仅改变预算）',
+    primaryMetric: 'roas',
+    guardrailMetrics: 'clicks, attributed_orders, acos',
+    budgetCapCents: 240000,
+    stopLine: 'ROAS 低于 3.5 连续 3 天时停止',
+    owner: '广告运营',
+    rollbackAction: '恢复原日预算 $200',
+    reason: '库存充足且广告前贡献率较高，测试扩量空间',
+    observationWindow: '观察 14 天',
+    interferenceNotes: '无大促',
+    observationLimits: ''
+  })
 ])
 
 /**

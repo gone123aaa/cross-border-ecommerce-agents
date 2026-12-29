@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from decimal import Decimal
 
 from contexts.product_research.domain.models import (
@@ -15,7 +16,33 @@ from contexts.product_research.domain.models import (
     ReviewFetchResult,
     SupplierPlatform,
     SupplierSearchResult,
+    TrendSeries,
 )
+
+
+class FallbackTrendAdapter:
+    """趋势端口：主源（Google Trends 抓取）不可用或空结果时回退备源（OKData）。"""
+
+    def __init__(self, primary: object, secondary: object) -> None:
+        self._primary = primary
+        self._secondary = secondary
+
+    def fetch_trend(
+        self,
+        keyword: str,
+        marketplace: Marketplace = DEFAULT_MARKETPLACE,
+        timeframe: str = "12m",
+    ) -> TrendSeries:
+        result = self._primary.fetch_trend(keyword, marketplace, timeframe)  # type: ignore[attr-defined]
+        if result.available and result.points:
+            return result
+        fallback = self._secondary.fetch_trend(keyword, marketplace, timeframe)  # type: ignore[attr-defined]
+        if not fallback.available and result.message:
+            return replace(
+                fallback,
+                message=f"{fallback.message}；Google Trends 原失败原因：{result.message}",
+            )
+        return fallback
 
 
 class FallbackAmazonAdapter:

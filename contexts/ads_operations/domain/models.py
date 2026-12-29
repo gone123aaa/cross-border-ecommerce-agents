@@ -221,6 +221,13 @@ class MetricGroup:
     metrics: FunnelMetrics
     row_count: int = 1
     fact_count: int = 0
+    # 规格书可选字段的聚合元数据（真实 ERP 不返回时为空；演示模拟数据可填充）
+    fact_ids: tuple[str, ...] = ()
+    business_dates: tuple[date, ...] = ()
+    store_ids: tuple[str, ...] = ()
+    store_names: tuple[str, ...] = ()
+    skus: tuple[str, ...] = ()
+    listing_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

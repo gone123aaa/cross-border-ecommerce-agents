@@ -42,6 +42,7 @@ from contexts.product_research.infrastructure.fallback_adapters import (
     FallbackKeywordAdapter,
     FallbackReviewAdapter,
     FallbackSupplierAdapter,
+    FallbackTrendAdapter,
 )
 from contexts.product_research.infrastructure.google_trends_adapter import (
     GoogleTrendsAdapter,
@@ -314,11 +315,12 @@ class ProductResearchContainer:
             else:  # pragma: no cover - _resolve_okdata 已保证存在
                 okdata = self._okdata
         overseas = okdata
+        okdata_trend = okdata if callable(getattr(okdata, "fetch_trend", None)) else None
         if source == "okdata":
             return ProductResearchOrchestrator(
                 llm,  # type: ignore[arg-type]
                 okdata,  # type: ignore[arg-type]
-                trend,  # type: ignore[arg-type]
+                okdata_trend or trend,  # type: ignore[arg-type]
                 category=okdata,  # type: ignore[arg-type]
                 review=okdata,  # type: ignore[arg-type]
                 keyword=okdata,  # type: ignore[arg-type]
@@ -330,10 +332,13 @@ class ProductResearchContainer:
             self._okdata_override is not None
             or bool(self._settings.okdata_api_key.strip())
         ):
+            auto_trend = (
+                FallbackTrendAdapter(trend, okdata) if okdata_trend is not None else trend
+            )
             return ProductResearchOrchestrator(
                 llm,  # type: ignore[arg-type]
                 FallbackAmazonAdapter(okdata, amazon),  # type: ignore[arg-type]
-                trend,  # type: ignore[arg-type]
+                auto_trend,  # type: ignore[arg-type]
                 category=FallbackCategoryAdapter(okdata, category),  # type: ignore[arg-type]
                 review=FallbackReviewAdapter(okdata, review),  # type: ignore[arg-type]
                 keyword=FallbackKeywordAdapter(okdata, keyword),  # type: ignore[arg-type]

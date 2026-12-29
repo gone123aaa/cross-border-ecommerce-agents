@@ -1098,9 +1098,45 @@ class SqlReplenishmentScanScheduleRepository:
         return _schedule_to_domain(row)
 
 
+class SqlDemoDataResetRepository:
+    """演示数据重置仓储：单事务清空供应链运行链路数据并返回各表删除数。"""
+
+    # 按外键依赖顺序删除（检查点先于运行记录）。
+    _TABLES: tuple[tuple[str, type], ...] = (
+        ("run_checkpoints", RunCheckpointModel),
+        ("action_ledger", ActionLedgerModel),
+        ("approvals", ApprovalModel),
+        ("drafts", DraftModel),
+        ("purchase_orders", PurchaseOrderModel),
+        ("idempotency_keys", IdempotencyKeyModel),
+        ("runs", RunModel),
+    )
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def clear_run_pipeline_data(self) -> dict[str, int]:
+        """清空运行/检查点/草稿/审批/采购单/动作账本/幂等键并返回各表删除数。
+
+        Returns:
+            表名到删除行数的映射（单事务提交；异常时整体回滚并抛出）。
+        """
+        counts: dict[str, int] = {}
+        try:
+            for key, model in self._TABLES:
+                result = self._session.execute(delete(model))
+                counts[key] = int(result.rowcount or 0)
+            self._session.commit()
+        except Exception:
+            self._session.rollback()
+            raise
+        return counts
+
+
 __all__ = [
     "SqlActionLedgerRepository",
     "SqlApprovalRepository",
+    "SqlDemoDataResetRepository",
     "SqlDraftRepository",
     "SqlIdempotencyKeyRepository",
     "SqlPolicyVersionRepository",

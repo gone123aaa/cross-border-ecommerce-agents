@@ -79,6 +79,7 @@ _RESUME = Depends(require_permission(Permission.RESUME))
 _ROLLBACK = Depends(require_permission(Permission.ROLLBACK_POLICY))
 _MANAGE_SCAN_SCHEDULE = Depends(require_permission(Permission.MANAGE_SCAN_SCHEDULE))
 _DELETE_SCAN = Depends(require_permission(Permission.DELETE_SCAN))
+_RESET_DEMO_DATA = Depends(require_permission(Permission.RESET_DEMO_DATA))
 
 
 def _pagination(
@@ -324,6 +325,47 @@ def get_replenishment_scan(
     if scan is None:
         raise NotFoundError("扫描批次不存在")
     return ok(serialize_replenishment_scan(scan))
+
+
+@router.post("/demo-data/reset")
+def reset_supply_chain_demo_data(
+    role: Role = _RESET_DEMO_DATA,
+    service: SupplyChainService = Depends(get_service),
+) -> dict[str, Any]:
+    """一键重置供应链演示数据（仅 planner）。
+
+    清空运行、检查点、草稿、审批单、采购单、动作账本与幂等键，并复位本地 Fake ERP
+    序号（下一单重新从 PO-2026-0001 开始）；保留补货扫描批次、策略版本、定时配置与
+    平台控制台账本等其他数据。
+
+    Args:
+        role: 通过 reset_demo_data 权限校验的角色（仅 planner）。
+        service: 请求级供应链应用服务。
+
+    Returns:
+        统一响应包装的重置结果（`cleared` 各表删除数、`erpSequenceReset` 与 `total`）。
+
+    Raises:
+        ConflictError: 存在运行中的补货扫描批次，或当前使用真实 ERP 写适配器。
+    """
+    with translate_domain_errors():
+        counts = service.reset_demo_data(role=role)
+    cleared = {
+        "runs": counts.get("runs", 0),
+        "runCheckpoints": counts.get("run_checkpoints", 0),
+        "drafts": counts.get("drafts", 0),
+        "approvals": counts.get("approvals", 0),
+        "purchaseOrders": counts.get("purchase_orders", 0),
+        "actionLedger": counts.get("action_ledger", 0),
+        "idempotencyKeys": counts.get("idempotency_keys", 0),
+    }
+    return ok(
+        {
+            "cleared": cleared,
+            "erpSequenceReset": True,
+            "total": sum(cleared.values()),
+        }
+    )
 
 
 @router.delete("/replenishment-scans/{scanId}")

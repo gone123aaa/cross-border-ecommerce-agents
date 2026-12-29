@@ -12,7 +12,7 @@ import logging
 import re
 import threading
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
@@ -27,6 +27,7 @@ from contexts.supply_chain.domain.models import (
     ApprovalStatus,
     AutonomyLevel,
     DataSourceError,
+    DemoResetUnavailableError,
     Draft,
     DraftStatus,
     ERPReceipt,
@@ -68,6 +69,7 @@ from contexts.supply_chain.domain.models import (
 from contexts.supply_chain.domain.ports import (
     ActionLedgerRepository,
     ApprovalRepository,
+    DemoDataResetRepository,
     DraftRepository,
     ERPPort,
     IdempotencyKeyRepository,
@@ -620,6 +622,8 @@ class SupplyChainService:
         runs: RunRepository,
         idempotency_keys: IdempotencyKeyRepository,
         policies: PolicyVersionRepository,
+        demo_reset: DemoDataResetRepository | None = None,
+        reset_erp_state: Callable[[], None] | None = None,
         budget: Decimal = Decimal("10000"),
         explainer: LLMExplanationPort | None = None,
         llm_explanation_enabled: bool = False,
@@ -647,6 +651,8 @@ class SupplyChainService:
         self._runs = runs
         self._idempotency_keys = idempotency_keys
         self._policies = policies
+        self._demo_reset = demo_reset
+        self._reset_erp_state = reset_erp_state
         self._budget = budget
         self._explainer = explainer
         self._llm_explanation_enabled = bool(llm_explanation_enabled)
@@ -1510,6 +1516,35 @@ class SupplyChainService:
         if scan.status is ReplenishmentScanStatus.RUNNING:
             raise ScanRunningError()
         return self._scans.delete_scan(scan_id)
+
+    def reset_demo_data(self, *, role: Role) -> dict[str, int]:
+        """一键重置供应链演示数据（仅 planner）：清空运行链路数据并复位本地 Fake ERP 状态。
+
+        保留补货扫描批次、策略版本、定时扫描配置与平台控制台账本等其他数据。
+
+        Args:
+            role: 当前角色，需具备 reset_demo_data 权限。
+
+        Returns:
+            各表删除行数映射（run_checkpoints/action_ledger/approvals/drafts/
+            purchase_orders/idempotency_keys/runs）。
+
+        Raises:
+            PermissionDenied: 角色无 reset_demo_data 权限。
+            DemoResetUnavailableError: 当前非本地 Fake ERP 写适配器，禁止重置。
+            ScanInProgressError: 存在运行中的补货扫描批次，拒绝重置。
+            ValueError: 未配置演示数据重置仓储。
+        """
+        check_permission(role, Permission.RESET_DEMO_DATA)
+        if self._demo_reset is None:
+            raise ValueError("demo reset repository is not configured")
+        if self._reset_erp_state is None:
+            raise DemoResetUnavailableError()
+        if self._scans is not None and self._scans.get_running_scan() is not None:
+            raise ScanInProgressError()
+        counts = self._demo_reset.clear_run_pipeline_data()
+        self._reset_erp_state()
+        return counts
 
     def run_replenishment_from_scan(
         self,

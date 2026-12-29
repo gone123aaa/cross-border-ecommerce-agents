@@ -387,6 +387,17 @@ export function resumeRun(runId, payload = {}, config = {}) {
 }
 
 /**
+ * 一键重置供应链演示数据（仅 planner）：清空运行链路数据并复位本地 Fake ERP 序号。
+ *
+ * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }` 由调用方内联展示错误）
+ * @returns {Promise<{ cleared: Record<string, number>, erpSequenceReset: boolean, total: number }>} 重置结果
+ * @throws {Error} 请求失败时 reject（如存在运行中扫描返回 409）
+ */
+export function resetSupplyChainDemoData(config = {}) {
+  return request.post(`${BASE}/demo-data/reset`, null, config)
+}
+
+/**
  * 回滚策略到指定已登记版本（仅 planner）。
  *
  * @param {string} version 目标策略版本号

@@ -1876,6 +1876,7 @@ def run_score_step(
     """
     market_data = _available_data(outputs, PipelineStep.MARKET_OVERVIEW)
     trend_data = _available_data(outputs, PipelineStep.TREND)
+    competitor_data = _available_data(outputs, PipelineStep.COMPETITOR)
     profit_data = _available_profit_data(outputs)
     supply_data = _available_data(outputs, PipelineStep.SUPPLIER)
 
@@ -1888,8 +1889,13 @@ def run_score_step(
     trend_score = _score_trend(trend_data)
     if not trend_data:
         missing.append(ScoreDimension.TREND)
-    competition = _score_competition(market_data)
-    if market_data.get("brand_concentration") is None:
+    competition_concentration, competition_brand_count = _competition_inputs(
+        market_data, competitor_data
+    )
+    competition = _score_competition_values(
+        competition_concentration, competition_brand_count
+    )
+    if competition_concentration is None:
         missing.append(ScoreDimension.COMPETITION)
     profit = _score_profit(profit_data)
     if not profit_data:
@@ -2018,18 +2024,62 @@ def _score_trend(trend_data: dict[str, Any]) -> Decimal:
     return Decimal("0")
 
 
-def _score_competition(market_data: dict[str, Any]) -> Decimal:
-    """竞争得分：按 CR3 品牌集中度与品牌数分档，无数据 0。"""
+def _competition_inputs(
+    market_data: dict[str, Any], competitor_data: dict[str, Any]
+) -> tuple[Any, int]:
+    """取竞争评分的 CR3 与品牌数：优先市场概览，缺失时用竞品步骤的品牌样本兜底。"""
     concentration = market_data.get("brand_concentration")
+    brand_count = int(market_data.get("brand_count") or 0)
+    if concentration is not None:
+        return concentration, brand_count
+    fallback_concentration, fallback_count = _competitor_brand_stats(competitor_data)
+    if fallback_concentration is not None:
+        return fallback_concentration, fallback_count
+    return None, 0
+
+
+def _competitor_brand_stats(
+    competitor_data: dict[str, Any],
+) -> tuple[Any, int]:
+    """从竞品步骤的品牌列表计算 CR3 与品牌数；无有效品牌返回 (None, 0)。"""
+    competitors = competitor_data.get("competitors")
+    if not isinstance(competitors, list):
+        return None, 0
+    counts: dict[str, int] = {}
+    for item in competitors:
+        if not isinstance(item, dict):
+            continue
+        brand = str(item.get("brand") or "").strip()
+        if brand:
+            counts[brand] = counts.get(brand, 0) + 1
+    if not counts:
+        return None, 0
+    total = sum(counts.values())
+    top3 = sum(count for _, count in sorted(counts.items(), key=lambda x: (-x[1], x[0]))[:3])
+    concentration = (Decimal(top3) / Decimal(total)).quantize(
+        _FOUR_PLACES, rounding=ROUND_HALF_UP
+    )
+    return float(concentration), len(counts)
+
+
+def _score_competition_values(concentration: Any, brand_count: int) -> Decimal:
+    """按 CR3 与品牌数分档计算竞争得分；缺失返回 0。"""
     if concentration is None:
         return Decimal("0")
     cr3 = Decimal(str(concentration))
-    brand_count = int(market_data.get("brand_count") or 0)
     if cr3 < _COMPETITION_LOW_CR3 and brand_count >= _COMPETITION_MIN_BRANDS:
         return Decimal("85")
     if cr3 < _COMPETITION_MID_CR3:
         return Decimal("65")
     return Decimal("40")
+
+
+def _score_competition(market_data: dict[str, Any]) -> Decimal:
+    """竞争得分（仅市场概览口径），无数据 0。"""
+    return _score_competition_values(
+        market_data.get("brand_concentration"),
+        int(market_data.get("brand_count") or 0),
+    )
 
 
 def _score_profit(profit_data: dict[str, Any]) -> Decimal:

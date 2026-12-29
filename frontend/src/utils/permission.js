@@ -25,7 +25,8 @@ export const PERMISSIONS = Object.freeze({
   CONFIRM: 'confirm',
   MANAGE_VERSIONS: 'manage_versions',
   MANAGE_SCAN_SCHEDULE: 'manage_scan_schedule',
-  DELETE_SCAN: 'delete_scan'
+  DELETE_SCAN: 'delete_scan',
+  RESET_DEMO_DATA: 'reset_demo_data'
 })
 
 /** 角色权限矩阵：只读冻结，避免运行时被误改。 */
@@ -62,7 +63,8 @@ export const PERMISSION_LABELS = Object.freeze({
   [PERMISSIONS.CONFIRM]: '财务确认',
   [PERMISSIONS.MANAGE_VERSIONS]: '管理口径版本',
   [PERMISSIONS.MANAGE_SCAN_SCHEDULE]: '配置定时扫描',
-  [PERMISSIONS.DELETE_SCAN]: '删除扫描记录'
+  [PERMISSIONS.DELETE_SCAN]: '删除扫描记录',
+  [PERMISSIONS.RESET_DEMO_DATA]: '重置演示数据'
 })
 
 /**

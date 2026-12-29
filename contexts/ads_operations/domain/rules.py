@@ -212,6 +212,12 @@ def group_rows_by_window_currency(
                 "attributed_sales_cents": 0,
                 "row_count": 0,
                 "fact_count": 0,
+                "fact_ids": set(),
+                "business_dates": set(),
+                "store_ids": set(),
+                "store_names": set(),
+                "skus": set(),
+                "listing_ids": set(),
             }
             buckets[bucket_key] = bucket
         bucket["impressions"] = int(bucket["impressions"]) + row.impressions
@@ -223,6 +229,18 @@ def group_rows_by_window_currency(
         )
         bucket["row_count"] = int(bucket["row_count"]) + 1
         bucket["fact_count"] = int(bucket["fact_count"]) + row.fact_count
+        if row.fact_id:
+            bucket["fact_ids"].add(row.fact_id)  # type: ignore[union-attr]
+        if row.business_date is not None:
+            bucket["business_dates"].add(row.business_date)  # type: ignore[union-attr]
+        if row.store_id:
+            bucket["store_ids"].add(row.store_id)  # type: ignore[union-attr]
+        if row.store_name:
+            bucket["store_names"].add(row.store_name)  # type: ignore[union-attr]
+        if row.sku:
+            bucket["skus"].add(row.sku)  # type: ignore[union-attr]
+        if row.listing_id:
+            bucket["listing_ids"].add(row.listing_id)  # type: ignore[union-attr]
 
     groups: list[MetricGroup] = []
     for (currency, window, group_key), bucket in sorted(buckets.items()):
@@ -243,6 +261,12 @@ def group_rows_by_window_currency(
                 metrics=metrics,
                 row_count=int(bucket["row_count"]),
                 fact_count=int(bucket["fact_count"]),
+                fact_ids=tuple(sorted(bucket["fact_ids"])),  # type: ignore[arg-type]
+                business_dates=tuple(sorted(bucket["business_dates"])),  # type: ignore[arg-type]
+                store_ids=tuple(sorted(bucket["store_ids"])),  # type: ignore[arg-type]
+                store_names=tuple(sorted(bucket["store_names"])),  # type: ignore[arg-type]
+                skus=tuple(sorted(bucket["skus"])),  # type: ignore[arg-type]
+                listing_ids=tuple(sorted(bucket["listing_ids"])),  # type: ignore[arg-type]
             )
         )
     return groups, blocked

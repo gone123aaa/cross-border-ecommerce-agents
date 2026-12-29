@@ -16,6 +16,7 @@ from contexts.supply_chain.application.scan_scheduler import ReplenishmentScanSc
 from contexts.supply_chain.application.services import SupplyChainService
 from contexts.supply_chain.domain.models import (
     DataSourceError,
+    DemoResetUnavailableError,
     IdempotencyConflictError,
     IllegalTransitionError,
     LLMExplanationUnavailableError,
@@ -38,6 +39,7 @@ from contexts.supply_chain.infrastructure.llm_explainer import (
 from contexts.supply_chain.infrastructure.repositories import (
     SqlActionLedgerRepository,
     SqlApprovalRepository,
+    SqlDemoDataResetRepository,
     SqlDraftRepository,
     SqlIdempotencyKeyRepository,
     SqlPolicyVersionRepository,
@@ -198,6 +200,10 @@ class SupplyChainContainer:
             runs=SqlRunRepository(session),
             idempotency_keys=SqlIdempotencyKeyRepository(session),
             policies=SqlPolicyVersionRepository(session),
+            demo_reset=SqlDemoDataResetRepository(session),
+            reset_erp_state=(
+                erp.reset_state if isinstance(erp, FakeErpWriteAdapter) else None
+            ),
             budget=Decimal(str(self._settings.erp_budget_cny)),
             explainer=self._resolve_explainer(),
             llm_explanation_enabled=(
@@ -349,6 +355,7 @@ def translate_domain_errors() -> Iterator[None]:
         ScanInProgressError,
         ScanRunningError,
         LLMExplanationUnavailableError,
+        DemoResetUnavailableError,
     ) as exc:
         raise ConflictError(str(exc)) from exc
     except ValueError as exc:

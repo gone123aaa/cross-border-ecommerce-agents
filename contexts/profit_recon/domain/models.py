@@ -138,6 +138,13 @@ class SalesOrder:
     received_minor: int | None = None
     actual_refund_minor: int | None = None
     sku: str | None = None
+    # 费用争议证据的可选来源字段（真实 ERP 未提供时保持 None，由规则标待补）
+    fee_rate_version: str | None = None
+    fee_region: str | None = None
+    fee_product_spec: str | None = None
+    fee_calculated_difference: Decimal | None = None
+    fee_attachments: str | None = None
+    fee_owner: str | None = None
 
 
 # 四类口径定义：金额口径不同，不得混用或相互替代。
@@ -280,6 +287,12 @@ class AccountReceivable:
     evidence_status: str | None = None
     voucher_ids: tuple[str, ...] = ()
     resolution_due_on: date | None = None
+    # 费用争议证据的可选来源字段（真实 ERP 未提供时保持 None，由规则标待补）
+    fee_rate_version: str | None = None
+    fee_region: str | None = None
+    fee_product_spec: str | None = None
+    fee_attachments: str | None = None
+    fee_owner: str | None = None
 
 
 @dataclass(frozen=True)

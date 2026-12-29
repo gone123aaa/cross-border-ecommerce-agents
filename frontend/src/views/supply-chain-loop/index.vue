@@ -10,6 +10,16 @@
         </p>
       </div>
       <div class="header-actions">
+        <el-button
+          v-if="canResetDemo"
+          type="danger"
+          plain
+          class="reset-button"
+          :loading="resetting"
+          @click="handleResetDemoData"
+        >
+          重置演示数据
+        </el-button>
         <el-button :loading="loading" @click="refreshAll">刷新</el-button>
       </div>
     </section>
@@ -199,7 +209,7 @@
               </el-button>
             </template>
             <span class="action-hint">
-              计划员可在本页直接审批通过并续跑写入 ERP 与到货；终态运行不会重复执行。
+              计划员可在本页直接审批通过并续跑写入 ERP 与到货跟踪；终态运行不会重复执行。
             </span>
           </div>
 
@@ -428,7 +438,7 @@
  * 供应链闭环页（对应指导文档 Tab4）：从最近成功扫描批次的决策结果选择 SKU
  * 「运行供应链」（按快照创建运行，不重新读取 ERP）；运行列表与详情展示
  * 补货决策 → 采购计划 → 采购执行 → 到货跟踪 四步时间线、检查点与下一步操作
- * （待审批去审批中心、审批通过后续跑写 ERP/到货、完成后查看采购订单与到货）。
+ * （待审批去审批中心、审批通过后续跑写 ERP/到货跟踪、完成后查看采购订单与到货）。
  */
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -440,6 +450,7 @@ import {
   fetchRunDetail,
   fetchRuns,
   generateRunExplanation,
+  resetSupplyChainDemoData,
   resumeRun
 } from '@/api/supplyChain'
 import DecisionDetail from '@/components/DecisionDetail.vue'
@@ -461,12 +472,14 @@ import {
   validateScanRunForm
 } from '@/utils/supplyChain'
 import {
+  buildDemoResetSummary,
   buildLoopFormOptions,
   buildLoopNextActions,
   buildLoopTimeline,
   buildRunExplanationError,
   buildRunExplanationView,
   canGenerateRunExplanation,
+  canResetDemoData,
   isLoopRunTerminal,
   resolvePendingApprovalId
 } from '@/utils/supplyChainLoop'
@@ -476,6 +489,8 @@ const router = useRouter()
 const store = useUserStore()
 
 const canRun = computed(() => canRunDecision(store.role))
+const canResetDemo = computed(() => canResetDemoData(store.role))
+const resetting = ref(false)
 
 // 运行供应链表单：SKU 选项来自最近成功扫描批次的有决策结果明细
 const candidatesLoading = ref(false)
@@ -604,6 +619,43 @@ async function handleRunSupplyChain() {
     ElMessage.error(err?.message || '运行供应链失败')
   } finally {
     runningRun.value = false
+  }
+}
+
+/**
+ * 一键重置供应链演示数据（仅 planner）：二次确认后清空运行链路数据并复位本地 Fake ERP 序号，
+ * 成功后关闭已删除运行的详情并刷新列表与 SKU 下拉选项。
+ *
+ * @returns {Promise<void>}
+ */
+async function handleResetDemoData() {
+  if (resetting.value || !canResetDemo.value) return
+  try {
+    await ElMessageBox.confirm(
+      '确认重置供应链演示数据？将清空运行记录、草稿、审批单、采购单、动作账本、检查点与幂等键，并复位本地 Fake ERP 采购单序号；补货扫描批次、策略版本、定时配置与平台控制台账本不受影响。',
+      '重置演示数据',
+      { type: 'warning', confirmButtonText: '确认重置', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  resetting.value = true
+  try {
+    const result = await resetSupplyChainDemoData({ silent: true })
+    activeRunId = ''
+    detail.value = null
+    detailError.value = ''
+    drawerVisible.value = false
+    if (route.query.runId) {
+      await router.replace({ path: '/supply-chain-loop' })
+    }
+    pagination.page = 1
+    await refreshAll()
+    ElMessage.success(buildDemoResetSummary(result))
+  } catch (err) {
+    ElMessage.error(err?.message || '重置演示数据失败')
+  } finally {
+    resetting.value = false
   }
 }
 
@@ -939,9 +991,14 @@ onMounted(() => {
 }
 .header-actions {
   flex-shrink: 0;
+  display: flex;
+  gap: 8px;
 }
 .header-actions .el-button {
   color: #1f5bd8;
+}
+.header-actions .reset-button {
+  color: #d03050;
 }
 .run-card,
 .table-card,

@@ -42,7 +42,7 @@
         @current-change="page = $event"
       />
     </div>
-    <el-empty v-else description="无费用争议待核对项" :image-size="60" />
+    <el-empty v-if="!rows.length" description="无费用争议待核对项" :image-size="60" />
   </div>
 </template>
 

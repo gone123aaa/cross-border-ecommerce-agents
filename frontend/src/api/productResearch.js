@@ -1,6 +1,6 @@
 /**
  * 选品调研接口封装（对应后端 /api/v1/product-research）。
- * 5 个接口：发起调研、分页查询运行记录、查询运行详情、清理缓存与查询缓存统计；
+ * 6 个接口：发起调研、分页查询运行记录、查询运行详情、删除运行记录、清理缓存与查询缓存统计；
  * 路径与请求体字段遵循冻结契约。
  */
 import request from './request'
@@ -52,6 +52,18 @@ export function fetchResearchRuns(params = {}, config = {}) {
  */
 export function fetchResearchRunDetail(runId, config = {}) {
   return request.get(`${BASE}/runs/${encodePath(runId)}`, config)
+}
+
+/**
+ * 删除指定选品调研运行记录及其步骤快照（仅 planner）。
+ *
+ * @param {string} runId 运行 ID
+ * @param {Record<string, unknown>} [config] 请求配置（如 `{ silent: true }`）
+ * @returns {Promise<{ runId: string, deleted: boolean }>} 删除结果
+ * @throws {Error} 请求失败时 reject
+ */
+export function deleteResearchRun(runId, config = {}) {
+  return request.delete(`${BASE}/runs/${encodePath(runId)}`, config)
 }
 
 /**

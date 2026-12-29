@@ -331,6 +331,15 @@ class RunRepository(Protocol):
 
 
 @runtime_checkable
+class DemoDataResetRepository(Protocol):
+    """演示数据重置仓储端口：清空供应链运行链路数据（单事务）。"""
+
+    def clear_run_pipeline_data(self) -> dict[str, int]:
+        """清空运行/检查点/草稿/审批/采购单/动作账本/幂等键并返回各表删除数。"""
+        ...
+
+
+@runtime_checkable
 class LLMExplanationPort(Protocol):
     """可选 LLM 解释端口：只改写确定性解释文本，不修改任何数字与结论。"""
 

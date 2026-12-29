@@ -104,6 +104,7 @@ class ProductResearchOrchestrator:
         overseas_sources: Sequence[str] = (),
         additional_params: Mapping[str, Any] | None = None,
         step_listener: Callable[[PipelineStep, StepOutput], None] | None = None,
+        intent_listener: Callable[[IntentResult, ExecutionPath], None] | None = None,
     ) -> ResearchResult:
         """执行一次选品调研请求。
 
@@ -114,6 +115,7 @@ class ProductResearchOrchestrator:
             max_llm_calls: 本次请求的 LLM 调用上限；未提供时使用构造时的默认值。
             additional_params: 可选显式工具参数，覆盖 LLM 推断的同名参数。
             step_listener: 可选步骤回调（完成/失败/跳过/提前终止时触发）。
+            intent_listener: 可选意图识别完成回调（识别后立即通知，供异步运行先落库意图）。
 
         Returns:
             ResearchResult，包含实际执行路径、状态、输出、报告或回答与说明。
@@ -154,6 +156,8 @@ class ProductResearchOrchestrator:
         used_calls = recognition.llm_calls
         messages = [recognition.message] if recognition.message else []
         path = execution_path_for(intent_result.intent)
+        if intent_listener is not None:
+            intent_listener(intent_result, path)
 
         if path is ExecutionPath.PIPELINE:
             return self._run_pipeline(

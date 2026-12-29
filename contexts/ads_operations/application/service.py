@@ -117,6 +117,14 @@ def _group_payload(group: MetricGroup) -> dict[str, Any]:
         "rowCount": group.row_count,
         "factCount": group.fact_count,
         "metrics": _metrics_payload(group.metrics),
+        "factIds": list(group.fact_ids),
+        "businessDates": [
+            item.isoformat() for item in group.business_dates
+        ],
+        "storeIds": list(group.store_ids),
+        "storeNames": list(group.store_names),
+        "skus": list(group.skus),
+        "listingIds": list(group.listing_ids),
     }
     return payload
 
@@ -319,10 +327,17 @@ class AdsOperationsService:
             "parentId": parent_id,
             "query": _query_payload(query),
             "observationCutoff": _observation_cutoff_payload(query),
-            "fieldLimits": [
-                "ERP ad-traffic 不返回 fact_id/business_date/store_id/store_name/"
-                "sku/listing_id，相关字段不伪造"
-            ],
+            "fieldLimits": (
+                [
+                    "演示模拟数据：包含 fact_id/business_date/store_id/store_name/"
+                    "sku/listing_id 演示字段（非真实 ERP）"
+                ]
+                if self._demo_simulation
+                else [
+                    "ERP ad-traffic 不返回 fact_id/business_date/store_id/store_name/"
+                    "sku/listing_id，相关字段不伪造"
+                ]
+            ),
             "groups": [_group_payload(group) for group in groups],
             "weightedAggregates": [_weighted_payload(item) for item in weighted_list],
             "blockedRecords": [
@@ -768,7 +783,7 @@ class AdsOperationsService:
         return self._analyses.save_run(run)
 
     def explain_analysis(self, analysis_id: str, *, role: AdsRole) -> ExplanationResult:
-        """生成并保存分析/决策快照的解释：默认确定性模板；启用 LLM 时仅润色不改数字。"""
+        """生成并保存分析/决策快照的解释：优先 LLM；未启用、失败或校验不通过时降级确定性模板。"""
         check_permission(role, AdsPermission.RUN)
         run = self._analyses.get_run(analysis_id)
         if run is None:

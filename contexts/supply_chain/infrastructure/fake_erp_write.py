@@ -82,6 +82,15 @@ class FakeErpWriteAdapter:
         self._submitted: set[str] = set()
         self._placed: set[str] = set()
 
+    def reset_state(self) -> None:
+        """复位本地内存状态：采购单序号、已用单号、幂等缓存与提交/下单记录全部清空。"""
+        self._used_po_nos.clear()
+        self._sequence = 0
+        self._orders.clear()
+        self._idempotency.clear()
+        self._submitted.clear()
+        self._placed.clear()
+
     def _rejected(self, message: str) -> ERPReceipt:
         """构造拒绝回执（无采购单号）。"""
         return ERPReceipt(po_no=None, status="rejected", message=message)

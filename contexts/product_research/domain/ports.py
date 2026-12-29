@@ -290,6 +290,10 @@ class ResearchRunRepository(Protocol):
         """按创建时间倒序分页返回摘要列表与总数。"""
         ...
 
+    def delete(self, run_id: str) -> bool:
+        """删除运行记录及其步骤快照；不存在返回 False。"""
+        ...
+
 
 @runtime_checkable
 class OverseasPort(Protocol):

@@ -34,15 +34,15 @@ function resolveRoute(name) {
   return ROUTE_RECORDS[name] || null
 }
 
-test('NAV_MODULES 固定六个一级模块并保持需求顺序', () => {
+test('NAV_MODULES 固定五个一级模块并保持需求顺序（客服模块菜单已注释）', () => {
   assert.ok(Object.isFrozen(NAV_MODULES))
   assert.deepEqual(
     NAV_MODULES.map((mod) => mod.key),
-    ['general', 'product-research', 'supply-chain', 'profit', 'advertising', 'service']
+    ['general', 'product-research', 'supply-chain', 'profit', 'advertising']
   )
   assert.deepEqual(
     NAV_MODULES.map((mod) => mod.title),
-    ['平台通用', '选品调研', '供应链计划', '利润与对账', '广告与经营', '客服退货与合规知识']
+    ['平台通用', '选品调研', '供应链计划', '利润与对账', '广告与经营']
   )
   for (const mod of NAV_MODULES) {
     assert.ok(Object.isFrozen(mod))
@@ -60,10 +60,7 @@ test('NAV_MODULES 固定六个一级模块并保持需求顺序', () => {
     NAV_MODULES.slice(0, 5).map((mod) => Boolean(mod.planning)),
     [false, false, false, false, false]
   )
-  assert.deepEqual(
-    NAV_MODULES.slice(5).map((mod) => Boolean(mod.planning)),
-    [true]
-  )
+  assert.deepEqual(NAV_MODULES.slice(5), [])
   for (const mod of NAV_MODULES.slice(5)) {
     assert.equal(mod.items.length, 0, '规划中模块不得配置可点击入口')
   }
@@ -114,7 +111,7 @@ test('buildMenuModules 按角色与路由权限构建启用模块：控制台仅
     const menu = buildMenuModules(NAV_MODULES, role, resolveRoute)
     assert.deepEqual(
       menu.map((mod) => mod.key),
-      ['general', 'product-research', 'supply-chain', 'profit', 'advertising', 'service']
+      ['general', 'product-research', 'supply-chain', 'profit', 'advertising']
     )
     assert.deepEqual(
       menu.slice(0, 4).map((mod) => mod.items.length),
@@ -157,7 +154,7 @@ test('finance 角色显示利润与对账菜单，不显示选品调研与供应
   const menu = buildMenuModules(NAV_MODULES, 'finance', resolveRoute)
   assert.deepEqual(
     menu.map((mod) => mod.key),
-    ['general', 'profit', 'service']
+    ['general', 'profit']
   )
   assert.deepEqual(menu[0].items.map((item) => item.index), ['/home'])
   assert.equal(menu[1].planning, false)
@@ -224,7 +221,7 @@ test('buildMenuModules 对无权限约束的首页保留给任意角色，规划
   // 利润模块已启用且有 PROFIT_ROLES 白名单，未知角色无法访问
   assert.deepEqual(
     menu.map((mod) => mod.key),
-    ['general', 'service']
+    ['general']
   )
   assert.deepEqual(
     menu[0].items.map((item) => item.index),

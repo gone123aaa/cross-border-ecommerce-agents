@@ -119,6 +119,12 @@ class ProfitReconDemoAdapter:
             received_minor=received,
             actual_refund_minor=actual_refund,
             sku=sku,
+            fee_rate_version="DEMO-RATE-v1",
+            fee_region="美国站",
+            fee_product_spec="标准件",
+            fee_calculated_difference=Decimal("0.00"),
+            fee_attachments="演示附件 DEMO-PDF-001",
+            fee_owner="演示运营",
         )
 
     def fetch_sales_orders(
@@ -208,6 +214,11 @@ class ProfitReconDemoAdapter:
                     balance=Decimal("0.00"),
                     evidence_status="matched",
                     voucher_ids=("DEMO-V-ORPHAN",),
+                    fee_rate_version="DEMO-RATE-v1",
+                    fee_region="美国站",
+                    fee_product_spec="标准件",
+                    fee_attachments="演示附件 DEMO-AR-PDF-001",
+                    fee_owner="演示运营",
                 ),
             ]
         if index == 1:
@@ -426,6 +437,9 @@ class ProfitReconDemoAdapter:
                     authorized="20.00",
                     actual="20.00",
                     evidence_status="matched",
+                    inspection_record="已检验：商品完好，可再次销售（演示模拟）",
+                    inventory_disposal="已入可售库存（演示模拟）",
+                    cost_reversal="已确认回转（演示模拟）",
                 )
             )
         return returns

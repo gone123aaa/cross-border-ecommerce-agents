@@ -104,6 +104,7 @@ def test_required_approvers_by_decision(autonomy, risk, approvers):
         (Role.VIEWER, Permission.APPROVE, False),
         (Role.VIEWER, Permission.REJECT, False),
         (Role.VIEWER, Permission.ROLLBACK_POLICY, False),
+        (Role.VIEWER, Permission.RESET_DEMO_DATA, False),
         # buyer：只读 + run
         (Role.BUYER, Permission.READ, True),
         (Role.BUYER, Permission.RUN, True),
@@ -111,6 +112,7 @@ def test_required_approvers_by_decision(autonomy, risk, approvers):
         (Role.BUYER, Permission.APPROVE, False),
         (Role.BUYER, Permission.REJECT, False),
         (Role.BUYER, Permission.ROLLBACK_POLICY, False),
+        (Role.BUYER, Permission.RESET_DEMO_DATA, False),
         # planner：全部
         (Role.PLANNER, Permission.READ, True),
         (Role.PLANNER, Permission.RUN, True),
@@ -118,6 +120,7 @@ def test_required_approvers_by_decision(autonomy, risk, approvers):
         (Role.PLANNER, Permission.APPROVE, True),
         (Role.PLANNER, Permission.REJECT, True),
         (Role.PLANNER, Permission.ROLLBACK_POLICY, True),
+        (Role.PLANNER, Permission.RESET_DEMO_DATA, True),
         # finance：利润与对账专属角色，供应链模块无任何权限
         (Role.FINANCE, Permission.READ, False),
         (Role.FINANCE, Permission.RUN, False),
@@ -125,6 +128,7 @@ def test_required_approvers_by_decision(autonomy, risk, approvers):
         (Role.FINANCE, Permission.APPROVE, False),
         (Role.FINANCE, Permission.REJECT, False),
         (Role.FINANCE, Permission.ROLLBACK_POLICY, False),
+        (Role.FINANCE, Permission.RESET_DEMO_DATA, False),
     ],
 )
 def test_rbac_permission_matrix(role, permission, allowed):
@@ -147,6 +151,15 @@ def test_acc017_buyer_cannot_resume_or_approve():
         with pytest.raises(PermissionDenied) as exc_info:
             check_permission(Role.BUYER, permission)
         assert exc_info.value.permission is permission
+
+
+def test_reset_demo_data_permission_only_planner():
+    """供应链演示数据重置仅 planner 可执行，其他角色均抛 PermissionDenied。"""
+    check_permission(Role.PLANNER, Permission.RESET_DEMO_DATA)
+    for role in (Role.BUYER, Role.VIEWER, Role.FINANCE):
+        with pytest.raises(PermissionDenied) as exc_info:
+            check_permission(role, Permission.RESET_DEMO_DATA)
+        assert exc_info.value.permission is Permission.RESET_DEMO_DATA
 
 
 def test_classify_risk_boundaries():

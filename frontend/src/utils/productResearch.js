@@ -740,12 +740,16 @@ export function buildResearchRunSummary(item) {
   const status = typeof source.status === 'string' ? source.status : ''
   const stopReason = typeof source.stopReason === 'string' ? source.stopReason : ''
   const cached = source.cached === true
+  // 运行中且意图仍为占位 qna 时显示「识别中…」，避免误报为通用问答
+  const pendingIntent = status === 'running' && source.intent === 'qna'
   return {
     runId: formatText(source.runId),
     query: formatText(source.query),
     keyword: formatText(source.keyword),
     intent: typeof source.intent === 'string' ? source.intent : '',
-    intentLabel: labelOf(RESEARCH_INTENT_LABELS, source.intent, EMPTY_TEXT),
+    intentLabel: pendingIntent
+      ? '识别中…'
+      : labelOf(RESEARCH_INTENT_LABELS, source.intent, EMPTY_TEXT),
     marketplace: typeof source.marketplace === 'string' ? source.marketplace : '',
     marketplaceLabel: labelOf(MARKETPLACE_LABELS, source.marketplace, EMPTY_TEXT),
     status,
@@ -755,7 +759,9 @@ export function buildResearchRunSummary(item) {
     stopReasonLabel: labelOf(RESEARCH_STOP_REASON_LABELS, stopReason, EMPTY_TEXT),
     stopReasonTagType: tagTypeOf(RESEARCH_STOP_REASON_TAG_TYPES, stopReason),
     path: typeof source.path === 'string' ? source.path : '',
-    pathLabel: labelOf(RESEARCH_PATH_LABELS, source.path, EMPTY_TEXT),
+    pathLabel: pendingIntent
+      ? '识别中…'
+      : labelOf(RESEARCH_PATH_LABELS, source.path, EMPTY_TEXT),
     createdBy: formatText(source.createdBy),
     createdAt: formatDateTime(source.createdAt),
     updatedAt: formatDateTime(source.updatedAt),
@@ -802,13 +808,16 @@ export function buildResearchRunRows(items) {
  */
 export function buildResearchRunMetaItems(run) {
   const source = run && typeof run === 'object' ? run : {}
+  const pendingIntent = source.status === 'running' && source.intent === 'qna'
   return [
     { key: 'runId', label: '运行 ID', value: formatText(source.runId) },
     { key: 'keyword', label: '关键词', value: formatText(source.keyword) },
     {
       key: 'intent',
       label: '识别意图',
-      value: labelOf(RESEARCH_INTENT_LABELS, source.intent, EMPTY_TEXT)
+      value: pendingIntent
+        ? '识别中…'
+        : labelOf(RESEARCH_INTENT_LABELS, source.intent, EMPTY_TEXT)
     },
     {
       key: 'marketplace',
@@ -818,7 +827,9 @@ export function buildResearchRunMetaItems(run) {
     {
       key: 'path',
       label: '执行路径',
-      value: labelOf(RESEARCH_PATH_LABELS, source.path, EMPTY_TEXT)
+      value: pendingIntent
+        ? '识别中…'
+        : labelOf(RESEARCH_PATH_LABELS, source.path, EMPTY_TEXT)
     },
     { key: 'createdBy', label: '发起人', value: formatText(source.createdBy) },
     { key: 'createdAt', label: '创建时间', value: formatDateTime(source.createdAt) },
@@ -1996,4 +2007,176 @@ function formatParamValue(value) {
 function normalizeMultiline(value) {
   if (typeof value !== 'string') return ''
   return value.replace(/\r\n?/g, '\n').trim()
+}
+
+/**
+ * 转义 HTML 特殊字符，避免 Markdown 原文中的标签被浏览器执行。
+ *
+ * @param {unknown} value 原始文本。
+ * @returns {string} 转义后的文本。
+ */
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+/**
+ * 渲染单行 Markdown 内联格式（行内代码与加粗），输入原文时内部先做 HTML 转义。
+ *
+ * @param {string} text 已转义的文本片段。
+ * @returns {string} 可安全插入的 HTML 片段。
+ */
+function renderInlineHtml(text) {
+  const codes = []
+  const withPlaceholders = String(text ?? '').replace(/`([^`]+)`/g, (_, code) => {
+    codes.push(code)
+    return `\uE000${codes.length - 1}\uE001`
+  })
+  const withBold = withPlaceholders.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+  return withBold.replace(/\uE000(\d+)\uE001/g, (_, index) => `<code>${codes[Number(index)]}</code>`)
+}
+
+/**
+ * 拆分 Markdown 表格行单元格（去除首尾竖线并按竖线分割）。
+ *
+ * @param {string} line 表格行文本。
+ * @returns {string[]} 单元格文本列表。
+ */
+function splitTableCells(line) {
+  const trimmed = String(line ?? '').trim().replace(/^\|/, '').replace(/\|$/, '')
+  return trimmed.split('|').map((cell) => cell.trim())
+}
+
+/**
+ * 判断是否为 Markdown 表格行。
+ *
+ * @param {string} line 行文本。
+ * @returns {boolean} 是表格行返回 true。
+ */
+function isTableRow(line) {
+  const text = String(line ?? '').trim()
+  return text.startsWith('|') && text.endsWith('|') && text.length > 2
+}
+
+/**
+ * 判断是否为 Markdown 表格分隔行（如 | --- | --- |）。
+ *
+ * @param {string} line 行文本。
+ * @returns {boolean} 是分隔行返回 true。
+ */
+function isTableSeparator(line) {
+  const cells = splitTableCells(line)
+  return cells.length > 0 && cells.every((cell) => /^:?-{2,}:?$/.test(cell))
+}
+
+/**
+ * 判断某行是否开启一个块级 Markdown 元素（用于段落收集时终止）。
+ *
+ * @param {string} line 行文本。
+ * @returns {boolean} 是块级起始返回 true。
+ */
+function isBlockStart(line) {
+  const trimmed = String(line ?? '').trim()
+  if (!trimmed) return true
+  if (isTableRow(line)) return true
+  if (/^(#{1,6})\s+/.test(trimmed)) return true
+  if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) return true
+  if (/^>\s?/.test(trimmed)) return true
+  if (/^[-*]\s+/.test(trimmed)) return true
+  if (/^\d+\.\s+/.test(trimmed)) return true
+  return false
+}
+
+/**
+ * 把 Markdown 报告渲染为安全的 HTML（支持标题、段落、列表、引用、表格、加粗与行内代码）。
+ *
+ * @param {unknown} markdown Markdown 文本。
+ * @returns {string} 可直接用于 v-html 的安全 HTML。
+ */
+export function renderMarkdownToHtml(markdown) {
+  const lines = normalizeMultiline(markdown).split('\n')
+  const html = []
+  let index = 0
+  const inline = (text) => renderInlineHtml(escapeHtml(text))
+  while (index < lines.length) {
+    const line = lines[index]
+    const trimmed = line.trim()
+    if (!trimmed) {
+      index += 1
+      continue
+    }
+    if (isTableRow(line)) {
+      const tableLines = []
+      while (index < lines.length && isTableRow(lines[index])) {
+        tableLines.push(lines[index])
+        index += 1
+      }
+      if (tableLines.length >= 2 && isTableSeparator(tableLines[1])) {
+        const headers = splitTableCells(tableLines[0])
+        const bodyRows = tableLines.slice(2).map(splitTableCells)
+        const headHtml = headers.map((cell) => `<th>${inline(cell)}</th>`).join('')
+        const bodyHtml = bodyRows
+          .map((cells) => `<tr>${cells.map((cell) => `<td>${inline(cell)}</td>`).join('')}</tr>`)
+          .join('')
+        html.push(
+          `<div class="md-table-wrap"><table><thead><tr>${headHtml}</tr></thead>` +
+            `<tbody>${bodyHtml}</tbody></table></div>`
+        )
+      } else {
+        html.push(`<p>${tableLines.map((item) => inline(item.trim())).join('<br>')}</p>`)
+      }
+      continue
+    }
+    const heading = trimmed.match(/^(#{1,6})\s+(.*)$/)
+    if (heading) {
+      const level = Math.min(heading[1].length, 4)
+      html.push(`<h${level}>${inline(heading[2])}</h${level}>`)
+      index += 1
+      continue
+    }
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      html.push('<hr>')
+      index += 1
+      continue
+    }
+    if (/^>\s?/.test(trimmed)) {
+      const parts = []
+      while (index < lines.length && /^\s*>\s?/.test(lines[index])) {
+        parts.push(inline(lines[index].replace(/^\s*>\s?/, '')))
+        index += 1
+      }
+      html.push(`<blockquote>${parts.join('<br>')}</blockquote>`)
+      continue
+    }
+    if (/^\s*[-*]\s+/.test(line)) {
+      const items = []
+      while (index < lines.length && /^\s*[-*]\s+/.test(lines[index])) {
+        items.push(inline(lines[index].replace(/^\s*[-*]\s+/, '')))
+        index += 1
+      }
+      html.push(`<ul>${items.map((item) => `<li>${item}</li>`).join('')}</ul>`)
+      continue
+    }
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items = []
+      while (index < lines.length && /^\s*\d+\.\s+/.test(lines[index])) {
+        items.push(inline(lines[index].replace(/^\s*\d+\.\s+/, '')))
+        index += 1
+      }
+      html.push(`<ol>${items.map((item) => `<li>${item}</li>`).join('')}</ol>`)
+      continue
+    }
+    const paragraph = [trimmed]
+    index += 1
+    while (index < lines.length && !isBlockStart(lines[index])) {
+      paragraph.push(lines[index].trim())
+      index += 1
+    }
+    html.push(`<p>${paragraph.map((item) => inline(item)).join('<br>')}</p>`)
+  }
+  return html.join('\n')
 }

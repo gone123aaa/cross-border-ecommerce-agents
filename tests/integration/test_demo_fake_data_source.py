@@ -146,8 +146,19 @@ def test_profit_service_marks_demo_and_fills_missing_evidence(
         assert result["fxSettings"]["available"] is True
         assert result["reportPenetration"]["available"] is True
         assert result["feeDisputeEvidence"]["items"]
-        assert result["refundCostEvidence"]["status"] == "needs_evidence"
-        assert result["refundCostEvidence"]["items"][0]["actual"] == "20.00"
+        first_fee_row = result["feeDisputeEvidence"]["items"][0]
+        assert first_fee_row["region"] == "美国站"
+        assert first_fee_row["productSpec"] == "标准件"
+        assert first_fee_row["feeRateVersion"] == "DEMO-RATE-v1"
+        assert first_fee_row["attachments"] == "演示附件 DEMO-PDF-001"
+        assert first_fee_row["owner"] == "演示运营"
+        assert first_fee_row["calculatedDifference"] == "0.00"
+        assert result["refundCostEvidence"]["status"] == "evidence_complete"
+        refund_row = result["refundCostEvidence"]["items"][0]
+        assert refund_row["actual"] == "20.00"
+        assert refund_row["inspectionRecord"].startswith("已检验")
+        assert refund_row["inventoryDisposal"].startswith("已入可售库存")
+        assert refund_row["costReversal"].startswith("已确认回转")
         invoice_rows = result["invoiceEvidence"]["rows"]
         assert invoice_rows[0]["status"] == "invoiced"
         assert invoice_rows[0]["invoiceAmountTotal"] == [
@@ -171,6 +182,12 @@ def test_profit_service_marks_demo_and_fills_missing_evidence(
         assert summary["rowExpansion"] >= 1
         assert summary["refund"] >= 1
         assert summary["incomplete"] >= 1
+        recon_fee_rows = recon_result["feeDisputeEvidence"]["items"]
+        assert recon_fee_rows
+        assert recon_fee_rows[0]["region"] == "美国站"
+        assert recon_fee_rows[0]["feeRateVersion"] == "DEMO-RATE-v1"
+        assert recon_fee_rows[0]["attachments"].startswith("演示附件")
+        assert recon_fee_rows[0]["owner"] == "演示运营"
 
 
 def json_dumps(value: object) -> str:
@@ -251,6 +268,12 @@ def test_ads_service_marks_demo_and_saves_complete_snapshot(
         assert payload["blockedRecords"]
         assert payload["refusals"]
         assert payload["report"]["sourceCount"] == 3
+        first_group = payload["groups"][0]
+        assert first_group["storeNames"] == ["演示店铺 A"]
+        assert first_group["skus"]
+        assert first_group["businessDates"] == ["2025-11-01"]
+        assert first_group["factIds"]
+        assert "演示模拟数据" in payload["fieldLimits"][0]
         assert payload["spendPeriodComparison"]["available"] is True
         comparison_rows = payload["spendPeriodComparison"]["rows"]
         assert any(row["spendChangePct"] == 38.0 for row in comparison_rows)

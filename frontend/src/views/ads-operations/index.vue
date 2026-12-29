@@ -255,9 +255,12 @@
                   </div>
                 </div>
               </template>
-              <el-table v-if="groupRows.length" :data="groupRows" size="small" stripe>
+              <el-table v-if="groupRows.length" :data="pagedGroupRows" size="small" stripe>
                 <el-table-column prop="dimensionLabel" label="维度" min-width="80" />
                 <el-table-column prop="groupLabel" label="分组" min-width="240" show-overflow-tooltip />
+                <el-table-column prop="storeNames" label="店铺" min-width="110" show-overflow-tooltip />
+                <el-table-column prop="skus" label="SKU" min-width="110" show-overflow-tooltip />
+                <el-table-column prop="businessDates" label="业务日期" min-width="110" show-overflow-tooltip />
                 <el-table-column prop="currency" label="币种" min-width="70" />
                 <el-table-column prop="window" label="归因窗口" min-width="90" />
                 <el-table-column prop="impressions" label="曝光" min-width="90" align="right" />
@@ -270,7 +273,19 @@
                 <el-table-column prop="roas" label="ROAS" min-width="80" align="right" />
                 <el-table-column prop="nullFlags" label="零分母项" min-width="130" />
               </el-table>
-              <el-empty v-else description="当前结果没有可展示的分组" :image-size="60" />
+              <div v-if="groupRows.length > groupPageSize" class="group-pagination">
+                <span class="pagination-hint">
+                  共 {{ groupRows.length }} 组，每页 {{ groupPageSize }} 组
+                </span>
+                <el-pagination
+                  :current-page="groupPage"
+                  :page-size="groupPageSize"
+                  :total="groupRows.length"
+                  layout="prev, pager, next"
+                  @current-change="groupPage = $event"
+                />
+              </div>
+              <el-empty v-if="!groupRows.length" description="当前结果没有可展示的分组" :image-size="60" />
             </el-card>
 
             <el-card v-if="reportView" shadow="never">
@@ -280,7 +295,7 @@
                   <span class="meta-text">来源条数：{{ reportView.sourceCount }}</span>
                 </div>
               </template>
-              <el-table v-if="reportView.rows.length" :data="reportView.rows" size="small" stripe>
+              <el-table v-if="reportView.rows.length" :data="pagedReportRows" size="small" stripe>
                 <el-table-column
                   v-for="(header, index) in reportView.headers"
                   :key="`${index}-${header}`"
@@ -291,7 +306,19 @@
                   <template #default="{ row }">{{ row[index] }}</template>
                 </el-table-column>
               </el-table>
-              <p v-else class="hint">汇总报表暂无行数据。</p>
+              <div v-if="reportView.rows.length > reportPageSize" class="group-pagination">
+                <span class="pagination-hint">
+                  共 {{ reportView.rows.length }} 行，每页 {{ reportPageSize }} 行
+                </span>
+                <el-pagination
+                  :current-page="reportPage"
+                  :page-size="reportPageSize"
+                  :total="reportView.rows.length"
+                  layout="prev, pager, next"
+                  @current-change="reportPage = $event"
+                />
+              </div>
+              <p v-if="!reportView.rows.length" class="hint">汇总报表暂无行数据。</p>
             </el-card>
           </template>
 
@@ -349,27 +376,18 @@
                   <span class="meta-text">来源分析：{{ decisionSourceId }}</span>
                 </div>
               </template>
-              <div v-if="canRun" class="decision-actions">
-                <template v-if="canGenerateDecision">
-                  <el-select
-                    v-model="decisionForm.operatingMode"
-                    placeholder="经营模式（可选）"
-                    clearable
-                    class="decision-select"
-                  >
-                    <el-option
-                      v-for="option in ADS_OPERATING_MODE_OPTIONS"
-                      :key="option.value"
-                      :label="option.label"
-                      :value="option.value"
-                    />
-                  </el-select>
-                  <el-button type="primary" :loading="deciding" @click="handleDecision">
-                    生成诊断与决策
-                  </el-button>
-                </template>
-                <el-button :loading="explaining" @click="handleExplain">生成解释</el-button>
-                <span class="hint">解释默认使用确定性模板；仅在配置开启 LLM 时调用模型润色，不改数字。</span>
+              <div v-if="canGenerateDecision" class="demo-cases">
+                <span class="demo-label">演示案例（点击填入并带入利润桥贡献率）：</span>
+                <el-button
+                  v-for="item in ADS_DECISION_DEMO_CASES"
+                  :key="item.key"
+                  size="small"
+                  plain
+                  :title="item.note"
+                  @click="applyDecisionDemo(item)"
+                >
+                  {{ item.label }}
+                </el-button>
               </div>
               <!-- 第 197 轮 G8：前端组合——从供应链只读试算带入库存/销量/覆盖天数/补货 ETA -->
               <div v-if="canGenerateDecision" class="prefill-toolbar">
@@ -449,6 +467,27 @@
                   <el-input v-model="decisionForm.productFitNotes" placeholder="可选，仅作人工复核参考" clearable />
                 </el-form-item>
               </el-form>
+              <div v-if="canRun" class="decision-actions">
+                <template v-if="canGenerateDecision">
+                  <el-select
+                    v-model="decisionForm.operatingMode"
+                    placeholder="经营模式（可选）"
+                    clearable
+                    class="decision-select"
+                  >
+                    <el-option
+                      v-for="option in ADS_OPERATING_MODE_OPTIONS"
+                      :key="option.value"
+                      :label="option.label"
+                      :value="option.value"
+                    />
+                  </el-select>
+                  <el-button type="primary" :loading="deciding" @click="handleDecision">
+                    生成诊断与决策
+                  </el-button>
+                </template>
+                <el-button :loading="explaining" @click="handleExplain">生成解释</el-button>
+              </div>
               <el-alert
                 v-if="explanationView"
                 :title="`${explanationView.modeLabel}${explanationView.guardedLabel ? `（${explanationView.guardedLabel}）` : ''}`"
@@ -599,6 +638,9 @@
                 description="点击「生成诊断与决策」查看诊断方向与经营模式决策"
                 :image-size="56"
               />
+              <p class="hint decision-explain-hint">
+                解释优先调用 LLM 生成；未启用、调用失败、空结果或数字校验不通过时降级为确定性模板兜底，不改数字。
+              </p>
             </el-card>
           </template>
         </div>
@@ -612,6 +654,18 @@
             </template>
             <div v-if="experimentError" class="inline-error" role="alert">
               <span>提交实验单失败：{{ experimentError }}</span>
+            </div>
+            <div class="demo-cases">
+              <span class="demo-label">演示案例（点击填入）：</span>
+              <el-button
+                v-for="item in ADS_EXPERIMENT_DEMO_CASES"
+                :key="item.key"
+                size="small"
+                plain
+                @click="applyExperimentDemo(item)"
+              >
+                {{ item.label }}
+              </el-button>
             </div>
             <el-form
               :model="experimentForm"
@@ -856,6 +910,8 @@ import {
   ADS_CHANGE_FACTOR_OPTIONS,
   ADS_DIMENSION_OPTIONS,
   ADS_DEMO_CASES,
+  ADS_DECISION_DEMO_CASES,
+  ADS_EXPERIMENT_DEMO_CASES,
   ADS_OBJECT_TYPE_OPTIONS,
   ADS_OPERATING_MODE_OPTIONS,
   ADS_WINDOW_OPTIONS,
@@ -1004,6 +1060,15 @@ const kindLabel = computed(() => {
 })
 const weightedRows = computed(() => buildWeightedRows(result.value))
 const groupRows = computed(() => buildGroupRows(result.value))
+const groupPage = ref(1)
+const groupPageSize = 10
+const pagedGroupRows = computed(() => {
+  const start = (groupPage.value - 1) * groupPageSize
+  return groupRows.value.slice(start, start + groupPageSize)
+})
+watch(groupRows, () => {
+  groupPage.value = 1
+})
 const qualityItems = computed(() => buildQualityItems(result.value))
 const refusalItems = computed(() => buildRefusalItems(result.value))
 const blockedRows = computed(() => buildBlockedRows(result.value))
@@ -1017,6 +1082,16 @@ const reportView = computed(() => {
     headers: Array.isArray(report.headers) ? report.headers : [],
     rows
   }
+})
+const reportPage = ref(1)
+const reportPageSize = 10
+const pagedReportRows = computed(() => {
+  const rows = reportView.value?.rows || []
+  const start = (reportPage.value - 1) * reportPageSize
+  return rows.slice(start, start + reportPageSize)
+})
+watch(reportView, () => {
+  reportPage.value = 1
 })
 const diagnosisRows = computed(() => buildDiagnosisRows(decisionResult.value))
 const observationCutoffView = computed(() => buildObservationCutoffView(result.value))
@@ -1256,6 +1331,36 @@ async function handlePrefillFromSupplyChain() {
 }
 
 /**
+ * 点击诊断决策演示案例：填入决策表单，并自动从最新利润桥快照带入广告前贡献率。
+ *
+ * @param {Record<string, unknown>} item 演示案例配置。
+ * @returns {Promise<void>} 无返回值。
+ */
+async function applyDecisionDemo(item) {
+  Object.assign(decisionForm, {
+    operatingMode: item.operatingMode || '',
+    preAdContributionRate: '',
+    availableDays: item.availableDays || '',
+    availableStock: item.availableStock || '',
+    dailySales: item.dailySales || '',
+    replenishEta: item.replenishEta || '',
+    brandTerms: item.brandTerms || '',
+    searchTerms: item.searchTerms || '',
+    competitorTerms: item.competitorTerms || '',
+    restrictedTerms: item.restrictedTerms || '',
+    productFitNotes: item.productFitNotes || ''
+  })
+  prefillError.value = ''
+  prefillNote.value = ''
+  prefillWarnings.value = []
+  profitPrefillError.value = ''
+  profitPrefillNote.value = ''
+  if (item.useProfitPrefill) {
+    await handlePrefillContributionFromProfit()
+  }
+}
+
+/**
  * 第 199 轮 4②：两步读取最新利润桥快照（本地接口，零 ERP 调用）并带入广告前贡献率；
  * 只覆盖 preAdContributionRate 单字段且可手工编辑，失败/无快照仅内联提示不改已填值。
  * @returns {Promise<void>} 无返回值。
@@ -1317,7 +1422,7 @@ async function handleDecision() {
 }
 
 /**
- * 生成并保存当前分析/决策快照的解释（默认确定性模板）。
+ * 生成并保存当前分析/决策快照的解释（LLM 优先，失败/未启用时降级确定性模板）。
  * @returns {Promise<void>} 无返回值。
  */
 async function handleExplain() {
@@ -1333,6 +1438,35 @@ async function handleExplain() {
   } finally {
     explaining.value = false
   }
+}
+
+/**
+ * 点击实验单演示案例：填入实验单表单并清空错误提示。
+ *
+ * @param {Record<string, unknown>} item 演示案例配置。
+ * @returns {void}
+ */
+function applyExperimentDemo(item) {
+  Object.assign(experimentForm, {
+    objectType: item.objectType || 'keyword',
+    objectKey: item.objectKey || '',
+    campaignId: item.campaignId || '',
+    currentState: item.currentState || '',
+    changeFactor: item.changeFactor || 'bid',
+    primaryChange: item.primaryChange || '',
+    primaryMetric: item.primaryMetric || '',
+    guardrailMetrics: item.guardrailMetrics || '',
+    budgetCapCents: item.budgetCapCents ?? 0,
+    stopLine: item.stopLine || '',
+    owner: item.owner || '广告运营',
+    rollbackAction: item.rollbackAction || '',
+    reason: item.reason || '',
+    observationWindow: item.observationWindow || '',
+    interferenceNotes: item.interferenceNotes || '',
+    observationLimits: item.observationLimits || ''
+  })
+  experimentErrors.value = {}
+  experimentError.value = ''
 }
 
 /**
@@ -1636,6 +1770,17 @@ onMounted(() => {
   display: flex;
   justify-content: flex-end;
   margin-top: 12px;
+}
+.group-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+}
+.pagination-hint {
+  color: #7c879b;
+  font-size: 12px;
 }
 @media (max-width: 1100px) {
   .filter-form,

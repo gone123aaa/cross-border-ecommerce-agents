@@ -22,6 +22,7 @@
             placeholder="全部状态"
             class="status-select"
             aria-label="草稿状态过滤"
+            @change="handleSearch"
           >
             <el-option
               v-for="option in DRAFT_STATUS_OPTIONS"

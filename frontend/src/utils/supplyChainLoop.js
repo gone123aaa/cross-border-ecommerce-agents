@@ -280,7 +280,7 @@ export function resolvePendingApprovalId(detail) {
 /**
  * 根据运行详情与角色生成闭环下一步操作。
  *
- * 待审批运行：planner 且存在审批单时提供「审批通过并续跑（写 ERP/到货）」一步执行；
+ * 待审批运行：planner 且存在审批单时提供「审批通过并续跑（写 ERP/到货跟踪）」一步执行；
  * 其他可续跑状态提供「续跑运行」；buyer/viewer 提供去审批中心；完成且需要采购时提供查看订单。
  *
  * @param {Record<string, unknown>|null|undefined} detail 运行详情。
@@ -296,13 +296,13 @@ export function buildLoopNextActions(detail, role) {
   if (status === 'pending_approval' && canApprove && approvalId) {
     actions.push({
       key: 'approve_and_resume',
-      label: '审批通过并续跑（写 ERP/到货）',
+      label: '审批通过并续跑（写 ERP/到货跟踪）',
       type: 'primary'
     })
   } else if (canResumeRun(role, detail)) {
     actions.push({
       key: 'resume',
-      label: '续跑运行（写 ERP/到货）',
+      label: '续跑运行（写 ERP/到货跟踪）',
       type: 'primary'
     })
   }
@@ -360,6 +360,41 @@ export function canGenerateRunExplanation(detail, role) {
   if (detail.llmExplanationEnabled !== true) return false
   if (!isLoopRunTerminal(detail)) return false
   return BUSINESS_ROLES.includes(role) && hasPermission(role, PERMISSIONS.RUN)
+}
+
+/**
+ * 判断角色是否可一键重置供应链演示数据。
+ *
+ * @param {string} role 当前角色。
+ * @returns {boolean} 具备 reset_demo_data 权限返回 true（仅 planner）。
+ */
+export function canResetDemoData(role) {
+  return hasPermission(role, PERMISSIONS.RESET_DEMO_DATA)
+}
+
+/**
+ * 整理演示数据重置结果的成功提示文案。
+ *
+ * @param {Record<string, unknown>|null|undefined} result 重置接口返回数据。
+ * @returns {string} 成功提示文案。
+ */
+export function buildDemoResetSummary(result) {
+  const source = result && typeof result === 'object' ? result : {}
+  const cleared = source.cleared && typeof source.cleared === 'object' ? source.cleared : {}
+  const labels = [
+    ['runs', '运行'],
+    ['runCheckpoints', '检查点'],
+    ['drafts', '草稿'],
+    ['approvals', '审批单'],
+    ['purchaseOrders', '采购单'],
+    ['actionLedger', '动作账本'],
+    ['idempotencyKeys', '幂等键']
+  ]
+  const parts = labels
+    .filter(([key]) => Number(cleared[key]) > 0)
+    .map(([key, label]) => `${label} ${Number(cleared[key])}`)
+  const base = parts.length ? `已清空 ${parts.join('、')}` : '演示数据已恢复初始状态'
+  return source.erpSequenceReset ? `${base}；Fake ERP 序号已复位` : base
 }
 
 /**

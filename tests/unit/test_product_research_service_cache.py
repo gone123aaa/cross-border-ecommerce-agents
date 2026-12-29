@@ -130,6 +130,7 @@ class _Orchestrator:
         language: Any = None,
         additional_params: Any = None,
         step_listener: Any = None,
+        intent_listener: Any = None,
     ) -> ResearchResult:
         self.calls.append((query, marketplace, language))
         self.additional_calls.append(additional_params)
@@ -189,6 +190,7 @@ class _QnaOrchestrator(_Orchestrator):
         language: Any = None,
         additional_params: Any = None,
         step_listener: Any = None,
+        intent_listener: Any = None,
     ) -> ResearchResult:
         self.calls.append((query, marketplace, language))
         if self.raise_error is not None:

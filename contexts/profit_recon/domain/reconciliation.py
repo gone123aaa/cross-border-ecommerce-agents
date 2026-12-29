@@ -298,6 +298,16 @@ def reconcile_receivables(
             continue
         factor = _currency_factor(key.currency, usd_fx_rates)
         row = _row_for_group(key, group_orders, group_ars, factor)
+        fee_rate_version = next(
+            (
+                source.fee_rate_version
+                for source in (*group_orders, *group_ars)
+                if source.fee_rate_version
+            ),
+            None,
+        )
+        if row.fee_rate_version is None and fee_rate_version:
+            row = replace(row, fee_rate_version=fee_rate_version)
         if group_ars:
             # G5：透传应收证据状态；mismatch 的 MATCHED 行附加「待核实」语义（不改变匹配/差额）
             ar_evidence_status = next(

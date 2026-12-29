@@ -100,7 +100,7 @@
         </el-table-column>
         <el-table-column prop="createdBy" label="发起人" min-width="90" />
         <el-table-column prop="createdAt" label="创建时间" min-width="150" />
-        <el-table-column label="操作" min-width="100" fixed="right">
+        <el-table-column label="操作" min-width="150" fixed="right">
           <template #default="{ row }">
             <el-button
               v-if="row.runId !== '—'"
@@ -111,7 +111,18 @@
             >
               查看结果
             </el-button>
-            <span v-else class="muted">—</span>
+            <el-button
+              v-if="canManage && row.runId !== '—'"
+              link
+              type="danger"
+              size="small"
+              :loading="deletingId === row.runId"
+              :disabled="row.status === 'running'"
+              @click="handleDeleteRun(row)"
+            >
+              删除
+            </el-button>
+            <span v-if="row.runId === '—'" class="muted">—</span>
           </template>
         </el-table-column>
       </el-table>
@@ -142,6 +153,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   clearResearchCache,
+  deleteResearchRun,
   fetchResearchCacheStats,
   fetchResearchRuns
 } from '@/api/productResearch'
@@ -173,6 +185,7 @@ const stats = ref(null)
 const statsItems = computed(() => buildCacheStatsItems(stats.value))
 const statsError = ref('')
 const clearing = ref(false)
+const deletingId = ref('')
 
 /**
  * 加载当前页历史记录；失败时清空旧数据并记录内联错误。
@@ -277,6 +290,37 @@ async function handleClearCache() {
     ElMessage.error(err?.message || '清除缓存失败')
   } finally {
     clearing.value = false
+  }
+}
+
+/**
+ * 删除指定调研运行记录（仅 planner）：二次确认后调用删除接口并刷新列表。
+ *
+ * @param {{ runId: string, status?: string }} row 历史记录行。
+ * @returns {Promise<void>} 无返回值。
+ */
+async function handleDeleteRun(row) {
+  const runId = row?.runId
+  if (!runId || runId === '—' || !canManage.value || deletingId.value) return
+  try {
+    await ElMessageBox.confirm(
+      `确认删除调研运行记录 ${runId}？对应的步骤快照会一并删除，且不可恢复。`,
+      '删除调研记录',
+      { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  deletingId.value = runId
+  try {
+    await deleteResearchRun(runId, { silent: true })
+    ElMessage.success('调研记录已删除')
+    if (rows.value.length === 1 && pagination.page > 1) pagination.page -= 1
+    await loadList()
+  } catch (err) {
+    ElMessage.error(err?.message || '删除失败')
+  } finally {
+    deletingId.value = ''
   }
 }
 

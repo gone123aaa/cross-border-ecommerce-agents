@@ -62,6 +62,9 @@ class SalesReturn:
     authorized: str | None = None
     actual: str | None = None
     evidence_status: str | None = None
+    inspection_record: str | None = None
+    inventory_disposal: str | None = None
+    cost_reversal: str | None = None
 
 
 @dataclass(frozen=True)
@@ -148,6 +151,13 @@ def build_refund_cost_items(returns: Sequence[SalesReturn]) -> tuple[RefundCostI
                 authorized=_text_or_missing(row.authorized),
                 actual=_text_or_missing(row.actual),
                 evidence_status=_text_or_missing(row.evidence_status),
+                inspection_record=_text_or_missing(row.inspection_record),
+                inventory_disposal=_text_or_missing(row.inventory_disposal),
+                cost_reversal=(
+                    str(row.cost_reversal).strip()
+                    if row.cost_reversal and str(row.cost_reversal).strip()
+                    else "待补证据"
+                ),
             )
         )
     return tuple(items)

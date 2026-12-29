@@ -11,7 +11,7 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -399,6 +399,18 @@ class SqlResearchRunRepository:
         ).all()
         items = [self._summary_from_row(row) for row in rows]
         return items, total
+
+    def delete(self, run_id: str) -> bool:
+        """删除运行记录及其全部步骤快照；记录不存在返回 False。"""
+        run_row = self._session.get(ResearchRunModel, run_id)
+        if run_row is None:
+            return False
+        self._session.execute(
+            delete(ResearchResultModel).where(ResearchResultModel.run_id == run_id)
+        )
+        self._session.delete(run_row)
+        _commit(self._session)
+        return True
 
     def _summary_from_row(self, row: ResearchRunModel) -> ResearchRunSummaryRecord:
         """把运行行转换为列表摘要记录。"""

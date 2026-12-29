@@ -246,10 +246,20 @@ class ProductResearchService:
             """步骤完成后立即增量写库，供 GET 详情实时读取。"""
             self._repository.append_step(run_id, _record_from_output(output))
 
+        def _on_intent(intent_result: Any, path: Any) -> None:
+            """意图识别完成后立即写回运行记录，避免运行中展示占位意图。"""
+            current = self._repository.get(run_id)
+            if current is None:
+                return
+            self._repository.update_run(
+                replace(current, intent_result=intent_result, path=path)
+            )
+
         run_kwargs: dict[str, object] = {
             "marketplace": plan.marketplace,
             "language": plan.language,
             "step_listener": _on_step,
+            "intent_listener": _on_intent,
         }
         if plan.selected_steps is not None:
             run_kwargs["selected_steps"] = plan.selected_steps
@@ -354,6 +364,25 @@ class ProductResearchService:
             完整记录；不存在返回 None。
         """
         return self._repository.get(run_id)
+
+    def delete_run(self, run_id: str) -> bool:
+        """删除指定运行记录及其步骤快照；不存在返回 False，运行中拒绝删除。
+
+        Args:
+            run_id: 运行 ID。
+
+        Returns:
+            删除成功返回 True；记录不存在返回 False。
+
+        Raises:
+            DomainError: 运行仍在执行中。
+        """
+        record = self._repository.get(run_id)
+        if record is None:
+            return False
+        if record.status is RunStatus.RUNNING:
+            raise DomainError("运行中的调研记录不可删除，请等待完成")
+        return self._repository.delete(run_id)
 
 
 def mark_run_failed(

@@ -6,6 +6,9 @@ import {
   ADS_DIMENSION_LABELS,
   ADS_DIMENSION_OPTIONS,
   ADS_DEMO_CASES,
+  ADS_DECISION_DEMO_CASES,
+  ADS_EXPERIMENT_DEMO_CASES,
+  ADS_OPERATING_MODE_OPTIONS,
   ADS_WINDOW_OPTIONS,
   buildAdsAnalysisListQuery,
   buildAnalysisListRows,
@@ -56,6 +59,45 @@ test('ADS_DEMO_CASES 提供广告分析演示案例且字段合法', () => {
   assert.equal(ADS_DEMO_CASES[2].currency, 'USD')
   assert.equal(ADS_DEMO_CASES[2].attributionWindowDays, 7)
   assert.ok(Object.isFrozen(ADS_DEMO_CASES[0]))
+})
+
+test('ADS_DECISION_DEMO_CASES 提供诊断决策演示案例并启用利润桥带入', () => {
+  assert.equal(ADS_DECISION_DEMO_CASES.length, 2)
+  assert.deepEqual(
+    ADS_DECISION_DEMO_CASES.map((item) => item.key),
+    ['stockout_boutique', 'scale_brand']
+  )
+  for (const item of ADS_DECISION_DEMO_CASES) {
+    assert.ok(ADS_OPERATING_MODE_OPTIONS.some((option) => option.value === item.operatingMode))
+    assert.equal(item.useProfitPrefill, true)
+    assert.ok(item.availableDays)
+    assert.ok(item.availableStock)
+    assert.ok(item.dailySales)
+    assert.match(item.replenishEta, /^\d{4}-\d{2}-\d{2}$/)
+    assert.ok(item.label.trim())
+  }
+  assert.ok(Object.isFrozen(ADS_DECISION_DEMO_CASES[0]))
+})
+
+test('ADS_EXPERIMENT_DEMO_CASES 提供实验单演示案例且字段合法', () => {
+  assert.equal(ADS_EXPERIMENT_DEMO_CASES.length, 2)
+  for (const item of ADS_EXPERIMENT_DEMO_CASES) {
+    assert.ok(
+      ['campaign', 'keyword', 'search_term', 'placement'].includes(item.objectType)
+    )
+    assert.ok(['bid', 'budget', 'negative_keyword', 'creative', 'listing_price'].includes(item.changeFactor))
+    assert.ok(item.objectKey.trim())
+    assert.ok(item.currentState.trim())
+    assert.ok(item.primaryChange.trim())
+    assert.ok(item.primaryMetric.trim())
+    assert.ok(item.guardrailMetrics.trim())
+    assert.ok(item.stopLine.trim())
+    assert.ok(item.rollbackAction.trim())
+    assert.ok(item.reason.trim())
+    assert.ok(item.observationWindow.trim())
+    assert.ok(Number.isInteger(item.budgetCapCents) && item.budgetCapCents >= 0)
+  }
+  assert.ok(Object.isFrozen(ADS_EXPERIMENT_DEMO_CASES[0]))
 })
 
 test('维度、归因窗口枚举与权限可见性', () => {

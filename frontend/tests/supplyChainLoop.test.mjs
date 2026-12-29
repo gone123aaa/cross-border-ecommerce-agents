@@ -7,15 +7,52 @@ import {
   LOOP_TERMINAL_STATUSES,
   RUN_EXPLANATION_DEGRADED_HINT,
   RUN_EXPLANATION_MODE_LABELS,
+  buildDemoResetSummary,
   buildLoopFormOptions,
   buildLoopNextActions,
   buildLoopTimeline,
   buildRunExplanationError,
   buildRunExplanationView,
   canGenerateRunExplanation,
+  canResetDemoData,
   isLoopRunTerminal,
   resolvePendingApprovalId
 } from '../src/utils/supplyChainLoop.js'
+
+test('canResetDemoData 仅 planner 可重置演示数据', () => {
+  assert.equal(canResetDemoData('planner'), true)
+  assert.equal(canResetDemoData('buyer'), false)
+  assert.equal(canResetDemoData('viewer'), false)
+  assert.equal(canResetDemoData('finance'), false)
+  assert.equal(canResetDemoData(''), false)
+  assert.equal(canResetDemoData(null), false)
+})
+
+test('buildDemoResetSummary 生成重置成功提示文案', () => {
+  assert.equal(
+    buildDemoResetSummary({
+      cleared: {
+        runs: 2,
+        runCheckpoints: 6,
+        drafts: 2,
+        approvals: 2,
+        purchaseOrders: 2,
+        actionLedger: 12,
+        idempotencyKeys: 2
+      },
+      erpSequenceReset: true
+    }),
+    '已清空 运行 2、检查点 6、草稿 2、审批单 2、采购单 2、动作账本 12、幂等键 2；Fake ERP 序号已复位'
+  )
+  assert.equal(
+    buildDemoResetSummary({
+      cleared: { runs: 0, drafts: 0 },
+      erpSequenceReset: true
+    }),
+    '演示数据已恢复初始状态；Fake ERP 序号已复位'
+  )
+  assert.equal(buildDemoResetSummary(null), '演示数据已恢复初始状态')
+})
 
 test('闭环步骤状态标签冻结且覆盖全部状态', () => {
   for (const [status, label] of Object.entries(LOOP_STEP_STATUS_LABELS)) {
@@ -241,7 +278,7 @@ test('buildLoopNextActions 按角色与状态生成下一步', () => {
   assert.deepEqual(buildLoopNextActions(pendingDetail, 'planner'), [
     {
       key: 'approve_and_resume',
-      label: '审批通过并续跑（写 ERP/到货）',
+      label: '审批通过并续跑（写 ERP/到货跟踪）',
       type: 'primary'
     }
   ])

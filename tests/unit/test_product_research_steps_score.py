@@ -135,6 +135,44 @@ def test_score_competition_tiers() -> None:
     ]["competition"] == 0.0
 
 
+def test_score_competition_falls_back_to_competitor_brands() -> None:
+    """市场概览缺品牌集中度时，用竞品步骤的品牌列表计算 CR3 兜底。"""
+    competitors = _output(
+        PipelineStep.COMPETITOR,
+        {
+            "available": True,
+            "competitors": [
+                {"asin": f"B{i}", "brand": f"Brand{i}"} for i in range(10)
+            ],
+        },
+    )
+    out = _score(
+        {
+            PipelineStep.MARKET_OVERVIEW: _market(cr3=None, brand_count=0),
+            PipelineStep.COMPETITOR: competitors,
+            PipelineStep.SUPPLIER: _supplier(5),
+        }
+    )
+    assert out.data["score_breakdown"]["competition"] == 85.0
+    assert "competition" not in out.data["missing_dimensions"]
+    assert out.message == ""
+    assert out.confidence is Confidence.HIGH
+
+    no_brand = _output(
+        PipelineStep.COMPETITOR,
+        {"available": True, "competitors": [{"asin": "B1", "brand": ""}]},
+    )
+    missing = _score(
+        {
+            PipelineStep.MARKET_OVERVIEW: _market(cr3=None, brand_count=0),
+            PipelineStep.COMPETITOR: no_brand,
+            PipelineStep.SUPPLIER: _supplier(5),
+        }
+    )
+    assert missing.data["score_breakdown"]["competition"] == 0.0
+    assert "competition" in missing.data["missing_dimensions"]
+
+
 def test_score_profit_and_supply_chain_tiers() -> None:
     """盈利按利润率分档：>=0.35→95、>=0.25→80、>=0.15→50、其余 20；无供应商数据供应链为 0。"""
     assert _score({PipelineStep.PROFIT: _profit(0.35)}).data["score_breakdown"][

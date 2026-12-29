@@ -507,7 +507,13 @@
       <template #header>
         <strong>{{ resultText.label }}</strong>
       </template>
-      <pre v-if="resultText.hasContent" class="result-text">{{ resultText.content }}</pre>
+      <!-- eslint-disable vue/no-v-html -->
+      <div
+        v-if="resultText.hasContent"
+        class="markdown-report"
+        v-html="reportHtml"
+      ></div>
+      <!-- eslint-enable vue/no-v-html -->
       <el-empty v-else :description="resultText.emptyText" :image-size="64" />
     </el-card>
   </div>
@@ -546,7 +552,8 @@ import {
   buildTrendChartOption,
   buildTrendEvidence,
   buildTrendPeakRows,
-  findStepData
+  findStepData,
+  renderMarkdownToHtml
 } from '@/utils/productResearch'
 
 const props = defineProps({
@@ -653,6 +660,9 @@ const marketOverviewData = computed(() => findStepData(props.run?.steps, 'market
 const overseasBlocks = computed(() => buildOverseasBlocks(marketOverviewData.value))
 
 const resultText = computed(() => buildResearchResultText(props.run))
+const reportHtml = computed(() =>
+  resultText.value.hasContent ? renderMarkdownToHtml(resultText.value.content) : ''
+)
 </script>
 
 <style scoped>
@@ -966,6 +976,80 @@ const resultText = computed(() => buildResearchResultText(props.run))
   line-height: 1.85;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.markdown-report {
+  color: #24292f;
+  font-size: 14px;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+.markdown-report :deep(h1),
+.markdown-report :deep(h2),
+.markdown-report :deep(h3),
+.markdown-report :deep(h4) {
+  margin: 18px 0 8px;
+  color: #1f2430;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.markdown-report :deep(h1) {
+  font-size: 20px;
+}
+.markdown-report :deep(h2) {
+  font-size: 17px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid #ebeef5;
+}
+.markdown-report :deep(h3) {
+  font-size: 15px;
+}
+.markdown-report :deep(p) {
+  margin: 8px 0;
+}
+.markdown-report :deep(ul),
+.markdown-report :deep(ol) {
+  margin: 8px 0;
+  padding-left: 22px;
+}
+.markdown-report :deep(blockquote) {
+  margin: 10px 0;
+  padding: 8px 12px;
+  border-left: 3px solid #409eff;
+  background: #ecf5ff;
+  color: #4b5563;
+}
+.markdown-report :deep(code) {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: #f2f3f5;
+  font-size: 12px;
+}
+.markdown-report :deep(.md-table-wrap) {
+  width: 100%;
+  overflow-x: auto;
+  margin: 10px 0;
+}
+.markdown-report :deep(table) {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.markdown-report :deep(th),
+.markdown-report :deep(td) {
+  border: 1px solid #e5e7eb;
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+.markdown-report :deep(th) {
+  background: #f5f7fa;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.markdown-report :deep(hr) {
+  border: none;
+  border-top: 1px solid #e5e7eb;
+  margin: 14px 0;
 }
 @media (max-width: 1100px) {
   .score-layout {

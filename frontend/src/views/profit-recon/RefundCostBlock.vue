@@ -29,7 +29,9 @@
       <el-table-column prop="inventoryDisposal" label="库存处置" min-width="90" />
       <el-table-column prop="costReversal" label="成本回转" min-width="100">
         <template #default="{ row }">
-          <el-tag type="warning" size="small">{{ row.costReversal }}</el-tag>
+          <el-tag :type="tagTypeOfCostReversal(row.costReversal)" size="small">
+            {{ row.costReversal }}
+          </el-tag>
         </template>
       </el-table-column>
     </el-table>
@@ -50,6 +52,7 @@ const rows = computed(() => buildRefundCostRows(props.block || {}))
 const statusLabel = computed(() => {
   const status = props.block?.status
   if (status === 'needs_evidence') return '待补证据'
+  if (status === 'evidence_complete') return '证据齐全'
   if (status === 'no_returns') return '无退款单'
   if (status === 'unavailable') return '不可用'
   return status || '—'
@@ -58,9 +61,20 @@ const statusLabel = computed(() => {
 const statusTag = computed(() => {
   const status = props.block?.status
   if (status === 'needs_evidence') return 'warning'
+  if (status === 'evidence_complete') return 'success'
   if (status === 'unavailable') return 'danger'
   return 'info'
 })
+
+/**
+ * 成本回转证据标签色：待补为 warning，其余为 success。
+ *
+ * @param {unknown} value 成本回转文本。
+ * @returns {'warning'|'success'} 标签色类型。
+ */
+function tagTypeOfCostReversal(value) {
+  return String(value ?? '').includes('待补') ? 'warning' : 'success'
+}
 </script>
 
 <style scoped>

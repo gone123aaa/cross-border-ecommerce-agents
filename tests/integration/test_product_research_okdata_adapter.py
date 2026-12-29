@@ -21,9 +21,11 @@ from contexts.product_research.domain.ports import (
     KeywordPort,
     ReviewPort,
     SupplierPort,
+    TrendPort,
 )
 from contexts.product_research.infrastructure.fallback_adapters import (
     FallbackAmazonAdapter,
+    FallbackTrendAdapter,
 )
 from contexts.product_research.infrastructure.okdata_adapter import (
     OkDataBudgetError,
@@ -411,3 +413,108 @@ def test_okdata_and_fallback_adapters_satisfy_ports():
         assert isinstance(adapter, port), port.__name__
     wrapper = FallbackAmazonAdapter(adapter, adapter)
     assert isinstance(wrapper, AmazonProductPort)
+
+
+def test_trend_mapping_and_fallback():
+    """google.history.search_interest 映射趋势点、传 country/window 与空结果降级。"""
+    from contexts.product_research.domain.models import TrendSeries
+
+    rows = [
+        {
+            "keyword": "宠物饮水机",
+            "points": [
+                {"date": "2025-12-21T00:00:00Z", "search_index": 23},
+                {"date": "2025-12-28T00:00:00Z", "search_index": 41},
+            ],
+        }
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/google/history/search_interest"
+        assert request.url.params["keywords"] == "宠物饮水机"
+        assert request.url.params["window"] == "12m"
+        assert request.url.params["country"] == "US"
+        return httpx.Response(200, json=_page(rows, cost="0.022"))
+
+    adapter, _ = _make_adapter(handler)
+    series = adapter.fetch_trend("宠物饮水机", Marketplace.US, "12m")
+    assert isinstance(series, TrendSeries)
+    assert series.available is True
+    assert series.source is DataSource.LIVE
+    assert series.source_name == "OKData · Google Trends（US）"
+    assert [(p.date, p.value) for p in series.points] == [
+        ("2025-12-21", Decimal("23")),
+        ("2025-12-28", Decimal("41")),
+    ]
+    assert series.confidence is Confidence.LOW
+
+    empty_adapter, _ = _make_adapter(lambda _r: httpx.Response(200, json=_page([], cost="0.022")))
+    empty = empty_adapter.fetch_trend("宠物饮水机", Marketplace.UK, "12m")
+    assert empty.available is False
+    assert empty.source is DataSource.FALLBACK
+    assert "未返回有效趋势数据" in empty.message
+
+    unsupported_adapter, requests = _make_adapter(
+        lambda _r: httpx.Response(200, json=_page([]))
+    )
+    unsupported = unsupported_adapter.fetch_trend("x", Marketplace.US, "custom-range")
+    assert unsupported.available is False
+    assert requests == []
+
+
+def test_fallback_trend_adapter_primary_then_okdata():
+    """Google Trends 主源可用时返回主源；失败/空序列时回退 OKData 备源。"""
+    from contexts.product_research.domain.models import TrendPoint, TrendSeries
+
+    def _series(source_name: str, available: bool, offset: Decimal) -> TrendSeries:
+        return TrendSeries(
+            keyword="宠物饮水机",
+            marketplace=Marketplace.US,
+            timeframe="12m",
+            points=(
+                (TrendPoint(date="2025-12-21", value=offset),) if available else ()
+            ),
+            source=DataSource.LIVE if available else DataSource.FALLBACK,
+            source_name=source_name,
+            fetched_at=datetime.now(UTC),
+            confidence=Confidence.HIGH if available else Confidence.LOW,
+            available=available,
+            message="" if available else "google down",
+        )
+
+    class Primary:
+        def __init__(self, available: bool) -> None:
+            self.available = available
+            self.calls = 0
+
+        def fetch_trend(self, keyword, marketplace=Marketplace.US, timeframe="12m"):
+            self.calls += 1
+            return _series("Google Trends", self.available, Decimal("10"))
+
+    class Secondary:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def fetch_trend(self, keyword, marketplace=Marketplace.US, timeframe="12m"):
+            self.calls += 1
+            return _series("OKData · Google Trends", True, Decimal("20"))
+
+    primary = Primary(False)
+    secondary = Secondary()
+    result = FallbackTrendAdapter(primary, secondary).fetch_trend("宠物饮水机")
+    assert result.source_name == "OKData · Google Trends"
+    assert result.points[0].value == Decimal("20")
+    assert primary.calls == 1 and secondary.calls == 1
+
+    primary_ok = Primary(True)
+    secondary_ok = Secondary()
+    result_ok = FallbackTrendAdapter(primary_ok, secondary_ok).fetch_trend("宠物饮水机")
+    assert result_ok.source_name == "Google Trends"
+    assert primary_ok.calls == 1 and secondary_ok.calls == 0
+
+
+def test_okdata_and_fallback_adapters_satisfy_trend_port():
+    """OKData 适配器与趋势回退包装器满足 TrendPort 端口。"""
+    adapter, _ = _make_adapter(lambda _r: httpx.Response(200, json=_page([])))
+    assert isinstance(adapter, TrendPort)
+    assert isinstance(FallbackTrendAdapter(adapter, adapter), TrendPort)

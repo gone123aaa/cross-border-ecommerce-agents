@@ -184,6 +184,32 @@ def get_run(
     return ok(serialize_run_detail(record))
 
 
+@router.delete("/runs/{runId}")
+def delete_run(
+    runId: str = Path(min_length=1),
+    _role: Role = _MANAGE_CACHE,
+    service: ProductResearchService = Depends(get_service),
+) -> dict[str, Any]:
+    """删除指定选品调研运行记录及步骤快照（仅 planner）。
+
+    Args:
+        runId: 运行 ID。
+        _role: 通过 manage_cache 权限校验的角色（planner）。
+        service: 请求级选品调研应用服务。
+
+    Returns:
+        统一响应包装的删除结果 ``{"runId": ..., "deleted": true}``。
+
+    Raises:
+        NotFoundError: 运行记录不存在。
+    """
+    with translate_domain_errors():
+        deleted = service.delete_run(runId)
+        if not deleted:
+            raise NotFoundError("运行记录不存在")
+    return ok({"runId": runId, "deleted": True})
+
+
 @router.delete("/cache")
 def clear_cache(
     _role: Role = _MANAGE_CACHE,

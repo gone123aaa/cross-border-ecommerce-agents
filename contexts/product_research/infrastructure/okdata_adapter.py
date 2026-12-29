@@ -37,6 +37,8 @@ from contexts.product_research.domain.models import (
     SupplierItem,
     SupplierPlatform,
     SupplierSearchResult,
+    TrendPoint,
+    TrendSeries,
 )
 
 _MARKETPLACE_COUNTRY = {
@@ -54,6 +56,20 @@ _MARKETPLACE_CURRENCY = {
     Marketplace.CA: "CAD",
 }
 _OKDATA_SOURCE_PREFIX = "OKData"
+# OKData google.history.search_interest 支持的 window 值映射
+_TREND_WINDOW_BY_TIMEFRAME: dict[str, str] = {
+    "12m": "12m",
+    "6m": "12m",
+    "3m": "90d",
+    "30d": "30d",
+    "90d": "90d",
+    "5y": "5y",
+    "today 12-m": "12m",
+    "today 6-m": "12m",
+    "today 3-m": "90d",
+    "now 30-d": "30d",
+    "today 5-y": "5y",
+}
 
 
 class OkDataError(Exception):
@@ -230,6 +246,38 @@ def _fail_message(action: str, exc: Exception) -> str:
     return f"{action}不可用：{exc.__class__.__name__}，已降级"
 
 
+def _trend_points_from_items(
+    items: Sequence[Mapping[str, Any]], keyword: str
+) -> tuple[TrendPoint, ...]:
+    """把 google.history.search_interest 返回的 keyword_history 条目映射为趋势点。"""
+    target: Mapping[str, Any] | None = None
+    for item in items:
+        if str(item.get("keyword") or "").strip() == keyword:
+            target = item
+            break
+    if target is None and items:
+        target = items[0]
+    if target is None:
+        return ()
+    raw_points = target.get("points")
+    if not isinstance(raw_points, list):
+        return ()
+    points: list[TrendPoint] = []
+    for raw in raw_points:
+        if not isinstance(raw, Mapping):
+            continue
+        raw_date = raw.get("date")
+        if not isinstance(raw_date, str) or not raw_date.strip():
+            continue
+        value = _to_decimal(raw.get("search_index"))
+        if value is None:
+            value = _to_decimal(raw.get("value"))
+        if value is None:
+            continue
+        points.append(TrendPoint(date=raw_date.strip()[:10], value=value))
+    return tuple(points)
+
+
 def _product_from_row(
     row: Mapping[str, Any],
     marketplace: Marketplace,
@@ -293,6 +341,87 @@ class OkDataResearchAdapter:
     def close(self) -> None:
         """关闭底层客户端。"""
         self._client.close()
+
+    # ---------- 趋势（Google Trends via OKData） ----------
+
+    def fetch_trend(
+        self,
+        keyword: str,
+        marketplace: Marketplace = DEFAULT_MARKETPLACE,
+        timeframe: str = "12m",
+    ) -> TrendSeries:
+        """通过 google.history.search_interest 获取关键词趋势，失败/空结果按 fallback 降级。"""
+        keyword_clean = keyword.strip()
+        if not keyword_clean:
+            raise ValueError("搜索关键词不能为空")
+        timeframe_clean = timeframe.strip()
+        if not timeframe_clean:
+            raise ValueError("时间范围不能为空")
+        country = _MARKETPLACE_COUNTRY[marketplace]
+        source_name = f"OKData · Google Trends（{country}）"
+        window = _TREND_WINDOW_BY_TIMEFRAME.get(timeframe_clean)
+        if window is None:
+            return TrendSeries(
+                keyword=keyword_clean,
+                marketplace=marketplace,
+                timeframe=timeframe_clean,
+                points=(),
+                source=DataSource.FALLBACK,
+                source_name=source_name,
+                fetched_at=datetime.now(UTC),
+                confidence=Confidence.LOW,
+                available=False,
+                message=f"OKData Google Trends 不支持时间范围 {timeframe_clean}",
+            )
+        try:
+            page = self._client.call(
+                "google.history.search_interest",
+                {"keywords": [keyword_clean], "window": window, "country": country},
+            )
+        except Exception as exc:  # noqa: BLE001 - 数据源失败按 fallback 降级
+            return TrendSeries(
+                keyword=keyword_clean,
+                marketplace=marketplace,
+                timeframe=timeframe_clean,
+                points=(),
+                source=DataSource.FALLBACK,
+                source_name=source_name,
+                fetched_at=datetime.now(UTC),
+                confidence=Confidence.LOW,
+                available=False,
+                message=_fail_message("Google Trends", exc),
+            )
+        points = _trend_points_from_items(page.items, keyword_clean)
+        if not points:
+            return TrendSeries(
+                keyword=keyword_clean,
+                marketplace=marketplace,
+                timeframe=timeframe_clean,
+                points=(),
+                source=DataSource.FALLBACK,
+                source_name=source_name,
+                fetched_at=page.fetched_at,
+                confidence=Confidence.LOW,
+                available=False,
+                message="OKData Google Trends 未返回有效趋势数据",
+            )
+        if len(points) >= 8:
+            confidence = Confidence.HIGH
+        elif len(points) >= 4:
+            confidence = Confidence.MEDIUM
+        else:
+            confidence = Confidence.LOW
+        return TrendSeries(
+            keyword=keyword_clean,
+            marketplace=marketplace,
+            timeframe=timeframe_clean,
+            points=points,
+            source=DataSource.LIVE,
+            source_name=source_name,
+            fetched_at=page.fetched_at,
+            confidence=confidence,
+            available=True,
+        )
 
     # ---------- Amazon 商品搜索/详情 ----------
 

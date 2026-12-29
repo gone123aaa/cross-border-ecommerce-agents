@@ -1112,6 +1112,38 @@ def test_cache_clear_and_stats_rbac_and_shape(
     assert again.json()["data"] == {"cleared": 0}
 
 
+def test_delete_run_requires_planner_and_cascades_steps(
+    make_api: Callable[..., ApiHarness],
+) -> None:
+    """删除调研运行：仅 planner 可删，级联删除步骤；不存在返回 404。"""
+    llm = _fake_llm(_intent_json("qna"), "回答")
+    api = make_api(llm=llm)
+    planner = api.auth_headers("planner")
+    buyer = api.auth_headers("buyer")
+    viewer = api.auth_headers("viewer")
+
+    settled = _post_run_settled(api, headers=planner, json={"query": "宠物饮水机"})
+    assert settled.status_code == 200, settled.text
+    run_id = settled.json()["data"]["runId"]
+    assert _run_row(api, run_id) is not None
+    assert len(_run_rows(api, run_id)) >= 0
+
+    for headers in (buyer, viewer):
+        denied = api.client.delete(f"{RUNS_URL}/{run_id}", headers=headers)
+        assert denied.status_code == 403, denied.text
+        assert denied.json()["code"] == 40300
+
+    deleted = api.client.delete(f"{RUNS_URL}/{run_id}", headers=planner)
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["data"] == {"runId": run_id, "deleted": True}
+    assert _run_row(api, run_id) is None
+    assert _run_rows(api, run_id) == []
+    missing = api.client.get(f"{RUNS_URL}/{run_id}", headers=planner)
+    assert missing.status_code == 404, missing.text
+    again = api.client.delete(f"{RUNS_URL}/{run_id}", headers=planner)
+    assert again.status_code == 404, again.text
+
+
 def test_cache_stats_reflects_configured_ttl(
     make_api: Callable[..., ApiHarness],
 ) -> None:

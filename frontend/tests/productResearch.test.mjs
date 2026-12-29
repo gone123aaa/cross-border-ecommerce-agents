@@ -65,6 +65,7 @@ import {
   evaluateResearchPollTimeout,
   findStepData,
   isResearchRunTerminal,
+  renderMarkdownToHtml,
   validateResearchForm
 } from '../src/utils/productResearch.js'
 
@@ -1748,4 +1749,63 @@ test('evaluateResearchPollTimeout 判定轮询上限、超时文案与恢复重�
   assert.equal(evaluateResearchPollTimeout('bad').timedOut, false)
   assert.equal(evaluateResearchPollTimeout(-1).timedOut, false)
   assert.equal(evaluateResearchPollTimeout(1000, 0).timedOut, false)
+})
+
+test('renderMarkdownToHtml 渲染标题、表格、列表、引用并转义 HTML', () => {
+  const html = renderMarkdownToHtml(
+    '# 报告\n\n> 说明 **加粗** 与 `code`\n\n- 项一\n- 项二\n\n| 名称 | 值 |\n| --- | --- |\n| A | <script> |\n\n段落'
+  )
+  assert.ok(html.includes('<h1>报告</h1>'))
+  assert.ok(html.includes('<blockquote>说明 <strong>加粗</strong> 与 <code>code</code></blockquote>'))
+  assert.ok(html.includes('<ul><li>项一</li><li>项二</li></ul>'))
+  assert.ok(html.includes('<table>'))
+  assert.ok(html.includes('<th>名称</th>'))
+  assert.ok(html.includes('<td>A</td>'))
+  assert.ok(html.includes('&lt;script&gt;'))
+  assert.ok(!html.includes('<script>'))
+  assert.ok(html.includes('<p>段落</p>'))
+  assert.equal(renderMarkdownToHtml(''), '')
+})
+
+test('运行中占位 qna 显示识别中，完成后显示真实意图', () => {
+  const running = buildResearchRunSummary({
+    runId: 'run-1',
+    query: '竞品问题',
+    keyword: '宠物饮水机',
+    intent: 'qna',
+    status: 'running',
+    path: 'qna'
+  })
+  assert.equal(running.intentLabel, '识别中…')
+  assert.equal(running.pathLabel, '识别中…')
+
+  const done = buildResearchRunSummary({
+    runId: 'run-1',
+    query: '竞品问题',
+    keyword: '宠物饮水机',
+    intent: 'competitor',
+    status: 'completed',
+    path: 'single_step'
+  })
+  assert.notEqual(done.intentLabel, '识别中…')
+
+  const qnaDone = buildResearchRunSummary({
+    runId: 'run-2',
+    intent: 'qna',
+    status: 'completed',
+    path: 'qna'
+  })
+  assert.equal(qnaDone.intentLabel, '通用问答')
+
+  const meta = buildResearchRunMetaItems({
+    runId: 'run-1',
+    status: 'running',
+    intent: 'qna',
+    path: 'qna',
+    marketplace: 'US'
+  })
+  const intentItem = meta.find((item) => item.key === 'intent')
+  const pathItem = meta.find((item) => item.key === 'path')
+  assert.equal(intentItem.value, '识别中…')
+  assert.equal(pathItem.value, '识别中…')
 })
