@@ -442,7 +442,14 @@ def reject_ad_modification(experiment_status: str | None) -> RefusalRecord:
 
 
 _ROLE_PERMISSIONS: dict[AdsRole, frozenset[AdsPermission]] = {
-    AdsRole.PLANNER: frozenset({AdsPermission.READ, AdsPermission.RUN, AdsPermission.APPROVE}),
+    AdsRole.PLANNER: frozenset(
+        {
+            AdsPermission.READ,
+            AdsPermission.RUN,
+            AdsPermission.APPROVE,
+            AdsPermission.DELETE_ANALYSIS,
+        }
+    ),
     AdsRole.BUYER: frozenset({AdsPermission.READ, AdsPermission.RUN}),
     AdsRole.VIEWER: frozenset({AdsPermission.READ}),
     AdsRole.FINANCE: frozenset(),

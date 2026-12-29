@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   ADS_ANALYSIS_KIND_LABELS,
+  ADS_CURRENCY_OPTIONS,
   ADS_DIMENSION_LABELS,
   ADS_DIMENSION_OPTIONS,
   ADS_DEMO_CASES,
@@ -34,6 +35,7 @@ import {
   buildRefusalItems,
   buildWeightedRows,
   canApproveAdsExperiment,
+  canDeleteAdsAnalysis,
   canRunAdsAnalysis,
   formatMetricNumber,
   formatRatioPercent,
@@ -56,6 +58,9 @@ test('ADS_DEMO_CASES 提供广告分析演示案例且字段合法', () => {
     assert.ok(item.dateFrom <= item.dateTo)
     assert.ok(item.label.trim())
   }
+  assert.equal(ADS_DEMO_CASES[0].label, '关键词 · 全币种全窗口（2025-11）')
+  assert.equal(ADS_DEMO_CASES[1].label, '搜索词 · 全币种全窗口（2025-11）')
+  assert.equal(ADS_DEMO_CASES[2].label, '关键词 · USD / 7 天归因')
   assert.equal(ADS_DEMO_CASES[2].currency, 'USD')
   assert.equal(ADS_DEMO_CASES[2].attributionWindowDays, 7)
   assert.ok(Object.isFrozen(ADS_DEMO_CASES[0]))
@@ -74,6 +79,8 @@ test('ADS_DECISION_DEMO_CASES 提供诊断决策演示案例并启用利润桥�
     assert.ok(item.availableStock)
     assert.ok(item.dailySales)
     assert.match(item.replenishEta, /^\d{4}-\d{2}-\d{2}$/)
+    assert.equal(item.sku, 'TEE-RD-XL')
+    assert.ok(item.label.includes(item.sku))
     assert.ok(item.label.trim())
   }
   assert.ok(Object.isFrozen(ADS_DECISION_DEMO_CASES[0]))
@@ -110,11 +117,19 @@ test('维度、归因窗口枚举与权限可见性', () => {
     ADS_WINDOW_OPTIONS.map((item) => item.value),
     [7, 14]
   )
+  assert.deepEqual(
+    ADS_CURRENCY_OPTIONS.map((item) => item.value),
+    ['USD', 'CNY']
+  )
   assert.equal(ADS_ANALYSIS_KIND_LABELS.decision, '诊断与决策')
   assert.equal(canRunAdsAnalysis('planner'), true)
   assert.equal(canRunAdsAnalysis('buyer'), true)
   assert.equal(canRunAdsAnalysis('viewer'), false)
   assert.equal(canRunAdsAnalysis('finance'), false)
+  assert.equal(canDeleteAdsAnalysis('planner'), true)
+  assert.equal(canDeleteAdsAnalysis('buyer'), false)
+  assert.equal(canDeleteAdsAnalysis('viewer'), false)
+  assert.equal(canDeleteAdsAnalysis('finance'), false)
   assert.equal(canApproveAdsExperiment('planner'), true)
   assert.equal(canApproveAdsExperiment('buyer'), false)
 })

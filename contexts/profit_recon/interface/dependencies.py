@@ -42,6 +42,7 @@ _PERMISSIONS = {
     "run": _RUN,
     "confirm": _FINANCE,
     "manage_versions": _FINANCE,
+    "delete_analysis": {"planner"},
 }
 
 

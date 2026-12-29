@@ -502,6 +502,22 @@ class AdsOperationsService:
         check_permission(role, AdsPermission.READ)
         return self._analyses.get_run(analysis_id)
 
+    def delete_analysis(self, analysis_id: str, *, role: AdsRole) -> list[str] | None:
+        """删除一条分析历史及其下钻/决策子记录（仅 planner）。
+
+        Args:
+            analysis_id: 待删除的分析/下钻/决策快照 ID。
+            role: 当前角色，需具备 delete_analysis 权限。
+
+        Returns:
+            被删除的记录 ID 列表；记录不存在返回 None。
+
+        Raises:
+            AdsPermissionDenied: 角色无 delete_analysis 权限。
+        """
+        check_permission(role, AdsPermission.DELETE_ANALYSIS)
+        return self._analyses.delete_run_tree(analysis_id)
+
     def list_analyses(
         self,
         *,

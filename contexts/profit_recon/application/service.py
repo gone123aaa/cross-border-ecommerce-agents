@@ -1315,6 +1315,23 @@ class ProfitReconService:
             raise ProfitReconNotFoundError("分析记录不存在")
         return record
 
+    def delete_analysis(self, analysis_id: str) -> list[str]:
+        """删除一条分析历史及其整条回刷版本链（仅 planner）。
+
+        Args:
+            analysis_id: 待删除的快照 ID（链上任一版本）。
+        Returns:
+            被删除的快照 ID 列表。
+        Raises:
+            ProfitReconNotFoundError: 记录不存在。
+        """
+        if self._repository.get(analysis_id) is None:
+            raise ProfitReconNotFoundError("分析记录不存在")
+        deleted = self._repository.delete_chain(analysis_id)
+        if deleted is None:
+            raise ProfitReconNotFoundError("分析记录不存在")
+        return deleted
+
     def refresh_analysis(self, analysis_id: str, *, actor: str) -> AnalysisRecord:
         """月末回刷：按原参数重新拉数，生成新版本快照，不覆盖旧记录。"""
         original = self.get_analysis(analysis_id)

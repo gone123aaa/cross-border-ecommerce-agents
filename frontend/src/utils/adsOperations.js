@@ -52,11 +52,17 @@ export const ADS_WINDOW_OPTIONS = Object.freeze([
   { value: 14, label: '14 天' }
 ])
 
+/** 币种下拉选项（暂时仅支持 USD / CNY，可清空表示全部）。 */
+export const ADS_CURRENCY_OPTIONS = Object.freeze([
+  { value: 'USD', label: 'USD' },
+  { value: 'CNY', label: 'CNY' }
+])
+
 /** 广告分析演示案例：真实只读已验证的时间窗口，便于演示时点击填入。 */
 export const ADS_DEMO_CASES = Object.freeze([
   Object.freeze({
     key: 'keywords_nov',
-    label: '关键词分析 · 2025-11',
+    label: '关键词 · 全币种全窗口（2025-11）',
     dimension: 'keywords',
     dateFrom: '2025-11-01',
     dateTo: '2025-11-30',
@@ -66,7 +72,7 @@ export const ADS_DEMO_CASES = Object.freeze([
   }),
   Object.freeze({
     key: 'search_terms_nov',
-    label: '搜索词分析 · 2025-11',
+    label: '搜索词 · 全币种全窗口（2025-11）',
     dimension: 'search-terms',
     dateFrom: '2025-11-01',
     dateTo: '2025-11-30',
@@ -76,7 +82,7 @@ export const ADS_DEMO_CASES = Object.freeze([
   }),
   Object.freeze({
     key: 'keywords_nov_usd_7d',
-    label: '关键词分析 · USD / 7 天归因',
+    label: '关键词 · USD / 7 天归因',
     dimension: 'keywords',
     dateFrom: '2025-11-01',
     dateTo: '2025-11-30',
@@ -94,6 +100,16 @@ export const ADS_DEMO_CASES = Object.freeze([
  */
 export function canRunAdsAnalysis(role) {
   return role === 'planner' || role === 'buyer'
+}
+
+/**
+ * 判断角色是否可删除广告分析历史（仅 planner）。
+ *
+ * @param {string} role 当前角色。
+ * @returns {boolean} 可删除返回 true。
+ */
+export function canDeleteAdsAnalysis(role) {
+  return role === 'planner'
 }
 
 /**
@@ -472,7 +488,8 @@ export const ADS_OPERATING_MODE_LABELS = Object.freeze({
 export const ADS_DECISION_DEMO_CASES = Object.freeze([
   Object.freeze({
     key: 'stockout_boutique',
-    label: '断货风险 · 精品模式',
+    label: '断货风险 · 精品模式（TEE-RD-XL）',
+    sku: 'TEE-RD-XL',
     operatingMode: 'boutique',
     useProfitPrefill: true,
     availableDays: '5',
@@ -488,7 +505,8 @@ export const ADS_DECISION_DEMO_CASES = Object.freeze([
   }),
   Object.freeze({
     key: 'scale_brand',
-    label: '正常扩量 · 品牌模式',
+    label: '正常扩量 · 品牌模式（TEE-RD-XL）',
+    sku: 'TEE-RD-XL',
     operatingMode: 'brand',
     useProfitPrefill: true,
     availableDays: '30',

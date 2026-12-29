@@ -65,7 +65,19 @@
                 <el-input v-model="filters.sku" placeholder="可选" clearable />
               </el-form-item>
               <el-form-item label="币种">
-                <el-input v-model="filters.currency" placeholder="可选，如 USD / CNY" clearable />
+                <el-select
+                  v-model="filters.currency"
+                  placeholder="全部"
+                  clearable
+                  class="full-width"
+                >
+                  <el-option
+                    v-for="option in ADS_CURRENCY_OPTIONS"
+                    :key="option.value"
+                    :label="option.label"
+                    :value="option.value"
+                  />
+                </el-select>
               </el-form-item>
               <el-form-item label="归因窗口" :error="errors.attributionWindowDays">
                 <el-select v-model="filters.attributionWindowDays" placeholder="全部" clearable class="full-width">
@@ -341,9 +353,18 @@
                 <el-table-column prop="warningCount" label="警示数" min-width="80" align="right" />
                 <el-table-column prop="createdBy" label="创建人" min-width="90" />
                 <el-table-column prop="createdAt" label="创建时间" min-width="170" />
-                <el-table-column label="操作" min-width="90" fixed="right">
+                <el-table-column label="操作" min-width="120" fixed="right">
                   <template #default="{ row }">
                     <el-button link type="primary" @click="openAnalysis(row.analysisId)">查看</el-button>
+                    <el-button
+                      v-if="canDelete"
+                      link
+                      type="danger"
+                      :loading="deletingId === row.analysisId"
+                      @click="handleDeleteAnalysis(row)"
+                    >
+                      删除
+                    </el-button>
                   </template>
                 </el-table-column>
               </el-table>
@@ -887,12 +908,13 @@
  * 只读分析 + 本地审批状态，不执行任何真实广告修改。
  */
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   approveAdExperiment,
   createAdAnalysis,
   createAdDecision,
   createAdExperiment,
+  deleteAdAnalysis,
   drilldownAdAnalysis,
   executeAdExperiment,
   explainAdAnalysis,
@@ -908,6 +930,7 @@ import { useUserStore } from '@/stores/user'
 import { formatDateTime } from '@/utils/format'
 import {
   ADS_CHANGE_FACTOR_OPTIONS,
+  ADS_CURRENCY_OPTIONS,
   ADS_DIMENSION_OPTIONS,
   ADS_DEMO_CASES,
   ADS_DECISION_DEMO_CASES,
@@ -938,6 +961,7 @@ import {
   buildSpendPeriodComparisonView,
   buildWeightedRows,
   canApproveAdsExperiment,
+  canDeleteAdsAnalysis,
   canRunAdsAnalysis,
   resolveExplainTargetId,
   resolveLoadedSnapshotState,
@@ -1049,6 +1073,8 @@ const actingId = ref('')
 
 const canRun = computed(() => canRunAdsAnalysis(store.role))
 const canApprove = computed(() => canApproveAdsExperiment(store.role))
+const canDelete = computed(() => canDeleteAdsAnalysis(store.role))
+const deletingId = ref('')
 const canGenerateDecision = computed(
   () => canRun.value && result.value?.kind !== 'decision'
 )
@@ -1241,6 +1267,46 @@ async function openAnalysis(analysisId) {
 }
 
 /**
+ * 删除一条广告分析历史及其下钻/决策子记录（仅 planner，二次确认）；
+ * 若当前查看结果被删则清空，并刷新历史列表。
+ *
+ * @param {{ analysisId: string }} row 历史列表行。
+ * @returns {Promise<void>} 无返回值。
+ */
+async function handleDeleteAnalysis(row) {
+  if (!canDelete.value || deletingId.value) return
+  const analysisId = String(row?.analysisId || '')
+  if (!analysisId) return
+  try {
+    await ElMessageBox.confirm(
+      `确认删除分析记录 ${analysisId}？会一并删除由它产生的下钻/决策子记录，实验单不受影响。`,
+      '删除分析历史',
+      { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  deletingId.value = analysisId
+  try {
+    const res = await deleteAdAnalysis(analysisId, { silent: true })
+    const deletedIds = Array.isArray(res?.deletedIds) ? res.deletedIds : [analysisId]
+    const affected = [result.value?.analysisId, decisionResult.value?.analysisId].filter(Boolean)
+    if (affected.some((id) => deletedIds.includes(id))) {
+      result.value = null
+      decisionResult.value = null
+      explanation.value = null
+    }
+    if (page.value > 1 && historyRows.value.length === 1) page.value -= 1
+    await loadList()
+    ElMessage.success(`已删除分析记录（共 ${res?.deletedCount ?? deletedIds.length} 条）`)
+  } catch (err) {
+    ElMessage.error(err?.message || '删除分析记录失败')
+  } finally {
+    deletingId.value = ''
+  }
+}
+
+/**
  * 历史列表翻页。
  * @param {number} nextPage 目标页码。
  * @returns {Promise<void>} 无返回值。
@@ -1337,6 +1403,7 @@ async function handlePrefillFromSupplyChain() {
  * @returns {Promise<void>} 无返回值。
  */
 async function applyDecisionDemo(item) {
+  if (item?.sku) inventorySku.value = String(item.sku)
   Object.assign(decisionForm, {
     operatingMode: item.operatingMode || '',
     preAdContributionRate: '',

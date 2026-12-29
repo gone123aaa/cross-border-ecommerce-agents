@@ -33,6 +33,7 @@ router = APIRouter(prefix="/api/v1/ads-operations", tags=["ads-operations"])
 _READ = Depends(require_permission(AdsPermission.READ))
 _RUN = Depends(require_permission(AdsPermission.RUN))
 _APPROVE = Depends(require_permission(AdsPermission.APPROVE))
+_DELETE = Depends(require_permission(AdsPermission.DELETE_ANALYSIS))
 
 
 @router.post("/analyses")
@@ -77,6 +78,27 @@ def get_analysis(
     if run is None:
         raise NotFoundError("分析记录不存在")
     return ok(serialize_analysis_run(run))
+
+
+@router.delete("/analyses/{analysisId}")
+def delete_analysis(
+    analysisId: str,
+    role: AdsRole = _DELETE,
+    service: AdsOperationsService = Depends(get_service),
+) -> dict[str, Any]:
+    """删除广告分析历史记录及其下钻/决策子记录（仅 planner）。"""
+    with translate_domain_errors():
+        deleted_ids = service.delete_analysis(analysisId, role=role)
+    if deleted_ids is None:
+        raise NotFoundError("分析记录不存在")
+    return ok(
+        {
+            "analysisId": analysisId,
+            "deleted": True,
+            "deletedIds": deleted_ids,
+            "deletedCount": len(deleted_ids),
+        }
+    )
 
 
 @router.post("/analyses/{analysisId}/drilldown")

@@ -143,3 +143,21 @@ class SqlProfitAnalysisRepository:
         row.result_json = _dump_object(result)
         self._session.commit()
         return self.get(analysis_id)
+
+    def delete_chain(self, analysis_id: str) -> list[str] | None:
+        """级联删除指定记录所属的整条回刷版本链，返回被删除的 ID 列表；不存在返回 None。"""
+        chain = self.list_chain(analysis_id)
+        if not chain:
+            return None
+        ordered = [item.id for item in chain]
+        try:
+            # 优先从高版本/子记录开始删除，再由根向叶清理，避免自引用外键残留
+            for record in sorted(chain, key=lambda item: item.version_no, reverse=True):
+                row = self._session.get(ProfitAnalysisModel, record.id)
+                if row is not None:
+                    self._session.delete(row)
+            self._session.commit()
+        except Exception:
+            self._session.rollback()
+            raise
+        return ordered

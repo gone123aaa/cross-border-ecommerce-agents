@@ -24,9 +24,18 @@
       </el-table-column>
       <el-table-column prop="createdBy" label="创建人" min-width="80" />
       <el-table-column prop="createdAt" label="创建时间" min-width="150" />
-      <el-table-column label="操作" min-width="100" fixed="right">
+      <el-table-column label="操作" min-width="120" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" size="small" @click="$emit('select', row.id)">查看</el-button>
+          <el-button
+            v-if="canDelete"
+            link
+            type="danger"
+            size="small"
+            @click="$emit('delete', row)"
+          >
+            删除
+          </el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -53,10 +62,11 @@ defineProps({
   total: { type: Number, default: 0 },
   page: { type: Number, default: 1 },
   pageSize: { type: Number, default: 20 },
-  loading: { type: Boolean, default: false }
+  loading: { type: Boolean, default: false },
+  canDelete: { type: Boolean, default: false }
 })
 
-defineEmits(['change-page', 'select'])
+defineEmits(['change-page', 'select', 'delete'])
 
 function tagType(analysisType) {
   return ANALYSIS_KIND_TAG_TYPES[analysisType] || 'info'

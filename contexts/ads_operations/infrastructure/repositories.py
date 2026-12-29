@@ -104,6 +104,36 @@ class SqlAdsAnalysisRepository:
         self._session.refresh(row)
         return _analysis_to_domain(row)
 
+    def delete_run_tree(self, analysis_id: str) -> list[str] | None:
+        """级联删除指定分析记录及其全部下钻/决策子记录，返回删除的 ID 列表；不存在返回 None。"""
+        rows = self._session.scalars(select(AdsAnalysisRunModel)).all()
+        by_id = {row.id: row for row in rows}
+        root = by_id.get(analysis_id)
+        if root is None:
+            return None
+        children: dict[str | None, list[str]] = {}
+        for row in rows:
+            children.setdefault(row.parent_id, []).append(row.id)
+        ordered: list[str] = []
+        queue = [analysis_id]
+        seen: set[str] = set()
+        while queue:
+            current = queue.pop(0)
+            if current in seen:
+                continue
+            seen.add(current)
+            ordered.append(current)
+            queue.extend(children.get(current, []))
+        try:
+            # 先删子记录再删根记录，避免自引用父子残留
+            for target_id in reversed(ordered):
+                self._session.delete(by_id[target_id])
+            self._session.commit()
+        except Exception:
+            self._session.rollback()
+            raise
+        return ordered
+
 
 def _experiment_payload(experiment: ExperimentOrder) -> dict[str, Any]:
     """把实验单中随 payload_json 保存的字段序列化。"""

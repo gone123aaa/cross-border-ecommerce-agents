@@ -46,6 +46,10 @@ class AdsAnalysisRepository(Protocol):
         """更新指定快照的可选解释 JSON，不存在返回 None。"""
         ...
 
+    def delete_run_tree(self, analysis_id: str) -> list[str] | None:
+        """级联删除指定分析记录及其全部下钻/决策子记录，返回删除的 ID 列表；不存在返回 None。"""
+        ...
+
 
 @runtime_checkable
 class AdsExperimentRepository(Protocol):

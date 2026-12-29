@@ -25,6 +25,7 @@ router = APIRouter(prefix="/api/v1/profit-recon/analyses", tags=["利润与对�
 Container = Annotated[ProfitReconContainer, Depends(get_container)]
 Runner = Annotated[CurrentUser, Depends(require_permission("run"))]
 Reader = Annotated[CurrentUser, Depends(require_permission("read"))]
+Deleter = Annotated[CurrentUser, Depends(require_permission("delete_analysis"))]
 
 
 def _snapshot(record: AnalysisRecord) -> dict:
@@ -165,6 +166,35 @@ def confirm_analysis(
                 confirmed_hypothesis_keys=body.confirmed_hypothesis_keys if body else None,
             )
         )
+
+
+@router.delete("/{analysisId}")
+def delete_analysis(
+    analysisId: str,
+    user: Deleter,
+    container: Container,
+) -> dict:
+    """删除一条分析历史及其整条回刷版本链（仅 planner）。
+
+    Args:
+        analysisId: 快照 ID。
+        user: 有 delete_analysis 权限的账号（仅 planner）。
+        container: 请求服务容器。
+    Returns:
+        删除结果（analysisId、deleted、deletedIds、deletedCount）。
+    Raises:
+        NotFoundError: 快照不存在。
+    """
+    with container.service() as service:
+        deleted_ids = service.delete_analysis(analysisId)
+    return ok(
+        {
+            "analysisId": analysisId,
+            "deleted": True,
+            "deletedIds": deleted_ids,
+            "deletedCount": len(deleted_ids),
+        }
+    )
 
 
 @router.post("/{analysisId}/refresh")

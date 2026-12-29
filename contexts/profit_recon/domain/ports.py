@@ -88,6 +88,10 @@ class ProfitAnalysisRepositoryPort(Protocol):
         """更新快照结果 JSON（用于确认标记与解释记录）。"""
         ...
 
+    def delete_chain(self, analysis_id: str) -> list[str] | None:
+        """级联删除指定记录所属的整条回刷版本链，返回被删除的 ID 列表；不存在返回 None。"""
+        ...
+
 
 @runtime_checkable
 class ExplanationLLMPort(Protocol):

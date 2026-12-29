@@ -338,10 +338,14 @@ def test_role_permission_matrix() -> None:
     check_permission(AdsRole.PLANNER, AdsPermission.APPROVE)
     check_permission(AdsRole.BUYER, AdsPermission.RUN)
     check_permission(AdsRole.VIEWER, AdsPermission.READ)
+    check_permission(AdsRole.PLANNER, AdsPermission.DELETE_ANALYSIS)
     for role, permission in (
         (AdsRole.BUYER, AdsPermission.APPROVE),
         (AdsRole.VIEWER, AdsPermission.RUN),
         (AdsRole.FINANCE, AdsPermission.READ),
+        (AdsRole.BUYER, AdsPermission.DELETE_ANALYSIS),
+        (AdsRole.VIEWER, AdsPermission.DELETE_ANALYSIS),
+        (AdsRole.FINANCE, AdsPermission.DELETE_ANALYSIS),
     ):
         with pytest.raises(AdsPermissionDenied):
             check_permission(role, permission)

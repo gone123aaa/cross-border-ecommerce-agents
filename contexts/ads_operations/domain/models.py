@@ -30,11 +30,12 @@ class AdsRole(StrEnum):
 
 
 class AdsPermission(StrEnum):
-    """模块四权限：只读、发起分析/实验、审批实验单。"""
+    """模块四权限：只读、发起分析/实验、审批实验单、删除分析历史。"""
 
     READ = "read"
     RUN = "run"
     APPROVE = "approve"
+    DELETE_ANALYSIS = "delete_analysis"
 
 
 class AnalysisKind(StrEnum):

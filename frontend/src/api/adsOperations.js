@@ -55,6 +55,18 @@ export function fetchAdAnalysis(analysisId, config = {}) {
   return request.get(`${BASE}/analyses/${encodePath(analysisId)}`, config)
 }
 
+/**
+ * 删除广告分析历史记录及其下钻/决策子记录（仅 planner）。
+ *
+ * @param {string} analysisId 分析/下钻/决策快照 ID。
+ * @param {Record<string, unknown>} [config] 请求配置。
+ * @returns {Promise<{ analysisId: string, deleted: boolean, deletedIds: string[], deletedCount: number }>} 删除结果。
+ * @throws {Error} 请求失败时 reject。
+ */
+export function deleteAdAnalysis(analysisId, config = {}) {
+  return request.delete(`${BASE}/analyses/${encodePath(analysisId)}`, config)
+}
+
 
 /**
  * 保持筛选下钻到目标维度并保存新的下钻快照。

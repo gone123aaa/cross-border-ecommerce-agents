@@ -225,8 +225,11 @@
         :total="historyTotal"
         :page="historyQuery.page"
         :page-size="historyQuery.pageSize"
+        :loading="historyLoading"
+        :can-delete="canDelete"
         @change-page="onHistoryPage"
         @select="onHistorySelect"
+        @delete="onHistoryDelete"
       />
       <AnalysisDetail
         v-if="selectedId"
@@ -239,11 +242,12 @@
 </template>
 
 <script setup>
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   createAnalysis,
+  deleteAnalysis,
   fetchAnalyses
 } from '@/api/profitRecon'
 import ProfitBridgeResult from './ProfitBridgeResult.vue'
@@ -251,12 +255,19 @@ import ReconciliationResult from './ReconciliationResult.vue'
 import SensitivityResult from './SensitivityResult.vue'
 import HistoryList from './HistoryList.vue'
 import AnalysisDetail from './AnalysisDetail.vue'
-import { PROFIT_DEMO_CASES, buildAnalysisRows } from '@/utils/profitRecon'
+import { useUserStore } from '@/stores/user'
+import {
+  PROFIT_DEMO_CASES,
+  buildAnalysisRows,
+  canDeleteAnalysis
+} from '@/utils/profitRecon'
 
 const route = useRoute()
+const store = useUserStore()
 const activeTab = ref('bridge')
 const selectedId = ref(null)
 const demoMode = ref(false)
+const canDelete = computed(() => canDeleteAnalysis(store.role))
 
 /** 切换利润与对账数据源（真实 ERP / 本地演示模拟数据），并清空当前页面旧结果。 */
 function toggleDemoMode() {
@@ -392,6 +403,41 @@ function resetHistory() {
 
 function onHistorySelect(id) {
   selectedId.value = id
+}
+
+/**
+ * 删除一条利润分析历史及其整条回刷版本链（仅 planner，二次确认）。
+ *
+ * @param {{ id: string }} row 历史列表行。
+ * @returns {Promise<void>}
+ */
+async function onHistoryDelete(row) {
+  if (!canDelete.value) return
+  const id = String(row?.id || '')
+  if (!id) return
+  try {
+    await ElMessageBox.confirm(
+      `确认删除分析记录 ${id}？会一并删除同一回刷版本链上的全部版本。`,
+      '删除分析历史',
+      { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  try {
+    const res = await deleteAnalysis(id, { silent: true })
+    const deletedIds = Array.isArray(res?.deletedIds) ? res.deletedIds : [id]
+    if (selectedId.value && deletedIds.includes(selectedId.value)) {
+      selectedId.value = null
+    }
+    if (historyQuery.value.page > 1 && historyItems.value.length === 1) {
+      historyQuery.value.page -= 1
+    }
+    loadHistory()
+    ElMessage.success(`已删除分析记录（共 ${res?.deletedCount ?? deletedIds.length} 条）`)
+  } catch (err) {
+    ElMessage.error(err?.message || '删除分析记录失败')
+  }
 }
 
 function onAnalysisUpdated(updated) {

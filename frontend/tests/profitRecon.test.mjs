@@ -10,6 +10,7 @@ import {
   PROFIT_DEMO_CASES,
   CALIBER_VERSION_LABELS,
   buildAnalysisRows,
+  canDeleteAnalysis,
   buildFeeDisputeRows,
   buildRefundCostRows,
   buildReportPenetrationItems,
@@ -32,6 +33,14 @@ test('利润与对账演示案例提供已验证窗口与对账全类型案例',
     assert.ok(item.sku.trim())
   }
   assert.ok(Object.isFrozen(PROFIT_DEMO_CASES[0]))
+})
+
+test('canDeleteAnalysis 仅 planner 可删除利润分析历史', () => {
+  assert.equal(canDeleteAnalysis('planner'), true)
+  assert.equal(canDeleteAnalysis('buyer'), false)
+  assert.equal(canDeleteAnalysis('viewer'), false)
+  assert.equal(canDeleteAnalysis('finance'), false)
+  assert.equal(canDeleteAnalysis(null), false)
 })
 
 test('buildAnalysisRows 输出类型标签、口径说明与格式化创建时间', () => {

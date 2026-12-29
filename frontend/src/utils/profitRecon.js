@@ -235,6 +235,11 @@ export function canRefreshAnalysis(role) {
   return hasPermission(role, PERMISSIONS.MANAGE_VERSIONS)
 }
 
+/** 判断当前角色能否删除分析历史（仅 planner）。 */
+export function canDeleteAnalysis(role) {
+  return hasPermission(role, PERMISSIONS.DELETE_ANALYSIS)
+}
+
 /** FR-046 多 SKU 分行展示（缺项保留不完整标记与问题代码）。 */
 export function buildSkuRows(perSku = []) {
   if (!Array.isArray(perSku)) return []

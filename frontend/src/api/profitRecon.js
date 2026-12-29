@@ -84,3 +84,14 @@ export function confirmAnalysis(id, payload = {}, config = {}) {
 export function refreshAnalysis(id, config = {}) {
   return request.post(`${BASE}/${encodePath(id)}/refresh`, {}, config)
 }
+
+/**
+ * 删除分析历史记录及其整条回刷版本链（仅 planner）。
+ *
+ * @param {string} id 快照 ID
+ * @param {Record<string, unknown>} [config] 请求配置
+ * @returns {Promise<{ analysisId: string, deleted: boolean, deletedIds: string[], deletedCount: number }>}
+ */
+export function deleteAnalysis(id, config = {}) {
+  return request.delete(`${BASE}/${encodePath(id)}`, config)
+}
