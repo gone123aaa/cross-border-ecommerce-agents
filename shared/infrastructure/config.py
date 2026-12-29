@@ -53,6 +53,9 @@ class Settings(BaseSettings):
     ads_llm_explanation_enabled: bool = False
     ads_llm_max_calls_per_run: int = Field(default=1, ge=1, le=5)
     ads_traffic_max_pages: int = Field(default=20, ge=1, le=50)
+    # 本地演示模拟数据源开关：默认关闭；开启后利润与对账、广告与经营改读本地确定性模拟数据，
+    # 不调用真实 ERP 读取，结果中标记 demoSimulation（仅用于演示，不改变关闭态行为）。
+    demo_fake_data_enabled: bool = False
 
     # 选品调研 LLM 配置：OpenAI 兼容协议；凭据默认空，仅由本地环境注入。
     llm_base_url: str = "https://api.openai.com/v1"

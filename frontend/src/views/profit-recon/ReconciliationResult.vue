@@ -9,6 +9,15 @@
       </span>
     </div>
 
+    <el-alert
+      v-if="demoSimulation"
+      type="warning"
+      :closable="false"
+      show-icon
+      class="demo-banner"
+      :title="demoSimulationNote"
+    />
+
     <!-- 汇总指标卡 -->
     <div class="metrics">
       <div v-for="m in metrics" :key="m.key" class="metric-card" :class="'tag-' + m.tagType">
@@ -20,7 +29,7 @@
     <!-- 对账差异表 -->
     <h4>差异与匹配明细</h4>
     <!-- 不设默认排序：渲染顺序必须等于服务端 FR-050 多键排序结果（差额列保留手动 sortable） -->
-    <el-table :data="rows" border size="small">
+    <el-table :data="pagedRows" border size="small" @sort-change="onSortChange">
       <el-table-column prop="statusLabel" label="类型" min-width="110">
         <template #default="{ row }">
           <el-tag :type="row.statusTag" size="small">{{ row.statusLabel }}</el-tag>
@@ -32,7 +41,7 @@
       <el-table-column prop="period" label="账期" min-width="140" />
       <el-table-column prop="expected" label="预期" min-width="100" align="right" />
       <el-table-column prop="actual" label="实际" min-width="100" align="right" />
-      <el-table-column prop="difference" label="差额" min-width="100" align="right" sortable />
+      <el-table-column prop="difference" label="差额" min-width="100" align="right" sortable="custom" />
       <el-table-column prop="unit" label="单位" min-width="70" />
       <el-table-column prop="feeRateVersion" label="费率版本" min-width="100" />
       <el-table-column prop="evidenceStatus" label="证据状态" min-width="100" />
@@ -43,6 +52,16 @@
       <el-table-column prop="receivableIds" label="应收记录" min-width="110" show-overflow-tooltip />
       <el-table-column prop="resolutionDueOn" label="解决期限" min-width="110" />
     </el-table>
+    <div v-if="rows.length > pageSize" class="pagination">
+      <span class="pagination-hint">共 {{ rows.length }} 条，每页 {{ pageSize }} 条</span>
+      <el-pagination
+        :current-page="page"
+        :page-size="pageSize"
+        :total="rows.length"
+        layout="prev, pager, next"
+        @current-change="page = $event"
+      />
+    </div>
 
     <!-- 覆盖范围说明 -->
     <p v-if="record.result?.coverageNote" class="coverage-note">
@@ -81,7 +100,7 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { InfoFilled } from '@element-plus/icons-vue'
 import {
   ANALYSIS_KIND_LABELS,
@@ -110,12 +129,69 @@ const period = computed(() => {
 
 const metrics = computed(() => buildReconMetrics(props.record.result?.summary || {}))
 const rows = computed(() => buildReconRows(props.record.result?.rows || []))
+const pageSize = 10
+const page = ref(1)
+const sortProp = ref('')
+const sortOrder = ref('')
+
+/**
+ * 解析差额用于排序；非数值（—）返回 null 并排在末尾。
+ *
+ * @param {unknown} value 差额展示值。
+ * @returns {number|null} 数值或 null。
+ */
+function parseDifference(value) {
+  const num = Number(String(value ?? '').replace(/,/g, ''))
+  return Number.isFinite(num) ? num : null
+}
+
+// 差额排序作用于完整结果集，再按页切片（避免只排当前页）
+const sortedRows = computed(() => {
+  if (!sortProp.value || !sortOrder.value) return rows.value
+  const direction = sortOrder.value === 'ascending' ? 1 : -1
+  return rows.value
+    .map((row, index) => ({ row, index }))
+    .sort((a, b) => {
+      const av = parseDifference(a.row[sortProp.value])
+      const bv = parseDifference(b.row[sortProp.value])
+      if (av === null && bv === null) return a.index - b.index
+      if (av === null) return 1
+      if (bv === null) return -1
+      return av === bv ? a.index - b.index : (av - bv) * direction
+    })
+    .map((item) => item.row)
+})
+const pagedRows = computed(() => {
+  const start = (page.value - 1) * pageSize
+  return sortedRows.value.slice(start, start + pageSize)
+})
+
+/**
+ * 处理差额列排序变化；回到第 1 页。
+ *
+ * @param {{ prop?: string, order?: string|null }} payload 排序事件载荷。
+ * @returns {void}
+ */
+function onSortChange(payload) {
+  sortProp.value = payload?.prop || ''
+  sortOrder.value = payload?.order || ''
+  page.value = 1
+}
+
+watch(rows, () => {
+  page.value = 1
+})
+
 const feeDispute = computed(() => props.record.result?.feeDisputeEvidence || null)
 const invoiceEvidenceView = computed(() => buildInvoiceEvidenceView(props.record.result || {}))
 const refundCost = computed(() => props.record.result?.refundCostEvidence || null)
 const explanation = computed(() => props.record.result?.explanation || null)
 const assumptions = computed(() => props.record.result?.assumptions || [])
 const boundary = computed(() => props.record.result?.modelBoundary || null)
+const demoSimulation = computed(() => props.record.result?.demoSimulation === true)
+const demoSimulationNote = computed(
+  () => props.record.result?.demoSimulationNote || '演示模拟数据（非真实 ERP，仅用于演示）'
+)
 </script>
 
 <style scoped>
@@ -217,4 +293,18 @@ h4 {
   white-space: pre-wrap;
 }
 .invoice-hint { font-size: 12px; color: #8b95a8; margin: 6px 0 0; }
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+}
+.pagination-hint {
+  color: #7c879b;
+  font-size: 12px;
+}
+.demo-banner {
+  margin-bottom: 16px;
+}
 </style>

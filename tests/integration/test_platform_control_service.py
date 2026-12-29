@@ -104,44 +104,48 @@ def test_route_action_simulated_autonomy_does_not_change_policy(session_factory)
         assert again.decision is PolicyDecision.AUTO
 
 
-def test_route_action_read_auto_payment_deny_and_validation_errors(session_factory):
+def test_route_action_payment_deny_and_validation_errors(session_factory):
     with session_factory() as session:
         service = _service(session)
-        read = service.route_action(
-            module="supply_chain", action="read", amount=Decimal("9999999")
-        )
-        assert read.decision is PolicyDecision.AUTO
         payment = service.route_action(
             module="supply_chain", action="payment", amount=Decimal("1")
         )
         assert payment.decision is PolicyDecision.DENY
         assert payment.approval_required is False
+        with pytest.raises(UnknownActionError):
+            service.route_action(
+                module="supply_chain", action="read", amount=Decimal("0")
+            )
         with pytest.raises(UnknownModuleError):
-            service.route_action(module="unknown", action="read", amount=Decimal("0"))
+            service.route_action(
+                module="unknown", action="create_purchase_order", amount=Decimal("0")
+            )
         with pytest.raises(UnknownActionError):
             service.route_action(
                 module="supply_chain", action="no_such_action", amount=Decimal("0")
             )
         for module_key in ("advertising", "product_research", "profit_recon"):
             with pytest.raises(UnknownModuleError):
-                service.route_action(module=module_key, action="read", amount=Decimal("0"))
+                service.route_action(
+                    module=module_key, action="create_purchase_order", amount=Decimal("0")
+                )
         with pytest.raises(UnknownActionError):
             service.route_action(module="supply_chain", action="run_research", amount=Decimal("0"))
         with pytest.raises(ValueError):
             service.route_action(
-                module="supply_chain", action="read", amount=Decimal("-1")
+                module="supply_chain", action="create_purchase_order", amount=Decimal("-1")
             )
         with pytest.raises(ValueError):
             service.route_action(
                 module="supply_chain",
-                action="read",
+                action="create_purchase_order",
                 amount=Decimal("1"),
                 agent="x" * 65,
             )
         with pytest.raises(ValueError):
             service.route_action(
                 module="supply_chain",
-                action="read",
+                action="create_purchase_order",
                 amount=Decimal("1"),
                 target="x" * 129,
             )
@@ -156,7 +160,7 @@ def test_route_action_requires_active_policy(session_factory):
         session.commit()
         with pytest.raises(PolicyUnavailableError):
             _service(session).route_action(
-                module="supply_chain", action="read", amount=Decimal("0")
+                module="supply_chain", action="create_purchase_order", amount=Decimal("0")
             )
 
 
@@ -239,14 +243,14 @@ def test_overview_lists_modules_policies_stats_and_system_flags(session_factory)
     with session_factory() as session:
         service = _service(session, erp_write_enabled=False, llm_configured=True)
         service.route_action(
-            module="supply_chain", action="read", amount=Decimal("0")
+            module="supply_chain", action="create_purchase_order", amount=Decimal("0")
         )
         overview = service.overview()
         modules = overview["modules"]
         assert [m["key"] for m in modules] == ["supply_chain"]
         assert modules[0]["name"] == "供应链计划"
         assert modules[0]["status"] == "online"
-        assert modules[0]["actions"][0]["key"] == "read"
+        assert modules[0]["actions"][0]["key"] == "create_purchase_order"
         assert modules[0]["policy"]["version"] == "v1"
         assert modules[0]["policy"]["auto_limit"] == "10000"
         assert modules[0]["policy"]["approval_limit"] == "500000"
@@ -255,7 +259,7 @@ def test_overview_lists_modules_policies_stats_and_system_flags(session_factory)
         assert stats["total"] == 1
         assert stats["platform"] == 1
         assert stats["legacy"] == 0
-        assert [e.action_key for e in overview["recent_ledger"]] == ["read"]
+        assert [e.action_key for e in overview["recent_ledger"]] == ["create_purchase_order"]
         assert overview["system_flags"] == {
             "erp_write_enabled": False,
             "llm_configured": True,

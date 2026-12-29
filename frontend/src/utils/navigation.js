@@ -285,7 +285,7 @@ export function resolveActiveMenu(menuModules, route) {
       return item.index
     }
   }
-  // 2. 带查询约束的入口：如 /product-research?lookup=1
+  // 2. 带查询约束的菜单入口（当前菜单未使用，保留通用匹配能力）
   for (const item of items) {
     const parsed = parseMenuIndex(item?.index)
     if (

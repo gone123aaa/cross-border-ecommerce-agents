@@ -199,6 +199,7 @@ class AdsOperationsService:
         explainer: ExplanationModelPort | None = None,
         llm_enabled: bool = False,
         llm_max_calls_per_run: int = 1,
+        demo_simulation: bool = False,
     ) -> None:
         self._traffic = traffic
         self._analyses = analyses
@@ -206,6 +207,14 @@ class AdsOperationsService:
         self._explainer = explainer
         self._llm_enabled = llm_enabled
         self._llm_max_calls_per_run = max(0, int(llm_max_calls_per_run))
+        self._demo_simulation = bool(demo_simulation)
+
+    def _mark_demo(self, result: dict[str, Any]) -> dict[str, Any]:
+        """在演示模拟模式下为结果添加统一标记，供前端显著提示非真实数据。"""
+        if self._demo_simulation:
+            result["demoSimulation"] = True
+            result["demoSimulationNote"] = "演示模拟数据（非真实 ERP，仅用于演示）"
+        return result
 
     def analyze(
         self,
@@ -340,6 +349,7 @@ class AdsOperationsService:
         }
         if spend_comparison is not None:
             result["spendPeriodComparison"] = spend_comparison
+        result = self._mark_demo(result)
         run = AnalysisRun(
             analysis_id=analysis_id,
             kind=kind,
@@ -732,6 +742,12 @@ class AdsOperationsService:
             "createdBy": role.value,
             "createdAt": created_at.isoformat(),
         }
+        if source.get("demoSimulation") is True:
+            result["demoSimulation"] = True
+            result["demoSimulationNote"] = source.get(
+                "demoSimulationNote", "演示模拟数据（非真实 ERP，仅用于演示）"
+            )
+        result = self._mark_demo(result)
         run = AnalysisRun(
             analysis_id=decision_id,
             kind=AnalysisKind.DECISION,

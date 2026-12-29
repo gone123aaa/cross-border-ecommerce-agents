@@ -86,7 +86,6 @@
             <template #header>
               <div class="card-header">
                 <strong>路由判定</strong>
-                <span class="muted">已注册模块动作 → PlatformControl.route</span>
               </div>
             </template>
             <el-form
@@ -98,6 +97,7 @@
               <div class="form-row">
                 <el-form-item label="模块" :error="errors.module">
                   <el-select
+                    v-if="moduleOptions.length > 1"
                     v-model="form.module"
                     aria-label="模块"
                     style="width: 100%"
@@ -111,6 +111,9 @@
                       :disabled="item.disabled"
                     />
                   </el-select>
+                  <span v-else class="static-value">
+                    {{ moduleOptions[0]?.label || '暂无已注册模块' }}
+                  </span>
                 </el-form-item>
                 <el-form-item label="动作类型" :error="errors.action">
                   <el-select
@@ -132,22 +135,13 @@
               <el-form-item label="金额（CNY）" :error="errors.amount">
                 <el-input v-model="form.amount" placeholder="例如 4800" aria-label="金额" />
               </el-form-item>
-              <div class="form-row">
-                <el-form-item label="Agent" :error="errors.agent">
-                  <el-input
-                    v-model="form.agent"
-                    placeholder="platform_console"
-                    aria-label="Agent"
-                  />
-                </el-form-item>
-                <el-form-item label="动作对象（可选）" :error="errors.target">
-                  <el-input
-                    v-model="form.target"
-                    placeholder="例如 账期 2026-01"
-                    aria-label="动作对象"
-                  />
-                </el-form-item>
-              </div>
+              <el-form-item label="动作对象（可选）" :error="errors.target">
+                <el-input
+                  v-model="form.target"
+                  placeholder="例如 SKU、单据号或账期"
+                  aria-label="动作对象"
+                />
+              </el-form-item>
               <el-form-item
                 label="模拟自治档（仅本次判定，不修改全局策略）"
                 :error="errors.autonomyLevel"
@@ -384,7 +378,7 @@
             <template #header>
               <div class="card-header">
                 <strong>三级自治 × 风险矩阵</strong>
-                <span class="muted">只读动作始终自动通过；付款动作始终拒绝</span>
+                <span class="muted">付款动作始终拒绝；写操作按自治档与风险判定</span>
               </div>
             </template>
             <el-table :data="matrixRows" size="small" stripe>
@@ -1026,6 +1020,14 @@ onMounted(async () => {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+}
+.static-value {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  color: #111827;
+  font-size: 14px;
+  line-height: 1.5;
 }
 .policy-grid {
   display: grid;

@@ -9,6 +9,26 @@
       </span>
     </div>
 
+    <el-alert
+      v-if="demoSimulation"
+      type="warning"
+      :closable="false"
+      show-icon
+      class="demo-banner"
+      :title="demoSimulationNote"
+    />
+
+    <!-- 无订单数据提示：不输出利润数字，也不按 0 处理 -->
+    <el-alert
+      v-if="noOrders"
+      type="info"
+      :closable="false"
+      show-icon
+      class="no-orders-alert"
+      title="所选 SKU 与日期区间没有订单数据，未生成利润数字"
+      description="请调整 SKU 或日期区间后重新运行；缺失数据不会按 0 处理，本次快照仅记录空结果与问题说明。"
+    />
+
     <!-- 指标卡 -->
     <div class="metrics">
       <div v-for="m in metrics" :key="m.key" class="metric-card" :class="'tag-' + m.tagType">
@@ -101,12 +121,22 @@
 
     <!-- 汇率证据 -->
     <h4 v-if="fxEvidence.length">汇率证据</h4>
-    <el-table v-if="fxEvidence.length" :data="fxEvidence" border size="small">
+    <el-table v-if="fxEvidence.length" :data="pagedFxRows" border size="small">
       <el-table-column prop="recordId" label="订单 ID" min-width="100" />
       <el-table-column prop="rate" label="汇率 (1 USD = CNY)" min-width="140" />
       <el-table-column prop="fxDate" label="汇率日期" min-width="110" />
       <el-table-column prop="source" label="来源" min-width="140" />
     </el-table>
+    <div v-if="fxEvidence.length > fxPageSize" class="pagination">
+      <span class="pagination-hint">共 {{ fxEvidence.length }} 条，每页 {{ fxPageSize }} 条</span>
+      <el-pagination
+        :current-page="fxPage"
+        :page-size="fxPageSize"
+        :total="fxEvidence.length"
+        layout="prev, pager, next"
+        @current-change="fxPage = $event"
+      />
+    </div>
 
     <!-- 第 198 轮 G9 用途 1：未来生效汇率配置（参考，不参与历史订单核算） -->
     <template v-if="fxSettingsView && fxSettingsView.available">
@@ -140,7 +170,7 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   ANALYSIS_KIND_LABELS,
   ANALYSIS_KIND_TAG_TYPES,
@@ -192,9 +222,23 @@ const fxEvidence = computed(() => {
 })
 
 const fxSettingsView = computed(() => buildFxSettingsView(props.record.result || {}))
+const fxPageSize = 10
+const fxPage = ref(1)
+const pagedFxRows = computed(() => {
+  const start = (fxPage.value - 1) * fxPageSize
+  return fxEvidence.value.slice(start, start + fxPageSize)
+})
+watch(fxEvidence, () => {
+  fxPage.value = 1
+})
 const invoiceEvidenceView = computed(() => buildInvoiceEvidenceView(props.record.result || {}))
 
 const issues = computed(() => props.record.result?.issues || [])
+const demoSimulation = computed(() => props.record.result?.demoSimulation === true)
+const demoSimulationNote = computed(
+  () => props.record.result?.demoSimulationNote || '演示模拟数据（非真实 ERP，仅用于演示）'
+)
+const noOrders = computed(() => issues.value.some((issue) => issue?.code === 'no_orders'))
 
 const explanation = computed(() => props.record.result?.explanation || null)
 const assumptions = computed(() => props.record.result?.assumptions || [])
@@ -211,6 +255,23 @@ const boundary = computed(() => props.record.result?.modelBoundary || null)
   gap: 12px;
   flex-wrap: wrap;
   margin-bottom: 16px;
+}
+.no-orders-alert {
+  margin-bottom: 16px;
+}
+.demo-banner {
+  margin-bottom: 16px;
+}
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+}
+.pagination-hint {
+  color: #7c879b;
+  font-size: 12px;
 }
 .result-head h3 {
   margin: 0;

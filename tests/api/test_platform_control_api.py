@@ -31,11 +31,17 @@ def test_overview_requires_planner_and_returns_modules_and_flags(api: ApiHarness
     data = resp.json()["data"]
     assert [m["key"] for m in data["modules"]] == ["supply_chain"]
     assert data["modules"][0]["policy"]["version"] == "v1"
+    assert [a["key"] for a in data["modules"][0]["actions"]] == [
+        "create_purchase_order",
+        "submit_purchase_order",
+        "place_purchase_order",
+        "payment",
+    ]
     assert data["modules"][0]["actions"][0] == {
-        "key": "read",
-        "label": "只读查询",
-        "description": "查看库存、决策与看板（只读始终自动放行）",
-        "kind": "read",
+        "key": "create_purchase_order",
+        "label": "创建采购单",
+        "description": "生成采购草稿或采购单",
+        "kind": "write",
     }
     assert data["ledgerStats"] == {"total": 0, "platform": 0, "legacy": 0}
     assert data["recentLedger"] == []
@@ -71,7 +77,7 @@ def test_non_planner_roles_are_forbidden_on_all_platform_routes(api: ApiHarness,
         (
             "post",
             "/api/v1/platform/control-plane/route",
-            {"module": "supply_chain", "action": "read", "amount": 0},
+            {"module": "supply_chain", "action": "create_purchase_order", "amount": 0},
         ),
         ("get", "/api/v1/platform/control-plane/ledger", None),
         ("get", "/api/v1/platform/control-plane/policy-versions", None),
@@ -155,16 +161,32 @@ def test_route_action_simulation_and_validation_errors(api: ApiHarness):
     assert data["agent"] == "platform_console"
 
     invalid_cases = [
-        {"module": "unknown", "action": "read", "amount": 0},
+        {"module": "unknown", "action": "create_purchase_order", "amount": 0},
         {"module": "supply_chain", "action": "unknown", "amount": 0},
-        {"module": "advertising", "action": "read", "amount": 0},
+        {"module": "supply_chain", "action": "read", "amount": 0},
+        {"module": "advertising", "action": "create_purchase_order", "amount": 0},
         {"module": "profit_recon", "action": "confirm_analysis", "amount": 0},
         {"module": "product_research", "action": "run_research", "amount": 0},
-        {"module": "supply_chain", "action": "read", "amount": -1},
-        {"module": "supply_chain", "action": "read", "amount": 0, "autonomyLevel": "bad"},
-        {"module": "supply_chain", "action": "read", "amount": 0, "extra": 1},
-        {"module": "supply_chain", "action": "read", "amount": 0, "agent": "x" * 65},
-        {"module": "supply_chain", "action": "read", "amount": 0, "target": "x" * 129},
+        {"module": "supply_chain", "action": "create_purchase_order", "amount": -1},
+        {
+            "module": "supply_chain",
+            "action": "create_purchase_order",
+            "amount": 0,
+            "autonomyLevel": "bad",
+        },
+        {"module": "supply_chain", "action": "create_purchase_order", "amount": 0, "extra": 1},
+        {
+            "module": "supply_chain",
+            "action": "create_purchase_order",
+            "amount": 0,
+            "agent": "x" * 65,
+        },
+        {
+            "module": "supply_chain",
+            "action": "create_purchase_order",
+            "amount": 0,
+            "target": "x" * 129,
+        },
     ]
     for payload in invalid_cases:
         bad = api.client.post(

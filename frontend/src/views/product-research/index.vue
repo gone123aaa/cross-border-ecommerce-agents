@@ -44,6 +44,21 @@
           />
         </el-form-item>
 
+        <el-form-item label="模拟问题（点击填入，共 11 个）">
+          <div class="demo-questions">
+            <el-button
+              v-for="item in RESEARCH_DEMO_QUESTIONS"
+              :key="item.key"
+              size="small"
+              plain
+              :title="item.question"
+              @click="applyDemoQuestion(item)"
+            >
+              {{ item.index }}. {{ item.label }}
+            </el-button>
+          </div>
+        </el-form-item>
+
         <div class="form-row">
           <el-form-item label="目标站点（亚马逊）" :error="errors.marketplace" class="form-col">
             <el-select
@@ -313,36 +328,6 @@
       </div>
     </el-card>
 
-    <!-- 按运行 ID 查看结果详情 -->
-    <section ref="lookupCardRef" class="lookup-section">
-      <el-card shadow="never" class="lookup-card">
-        <template #header>
-          <div class="card-header">
-            <strong>按运行 ID 查看结果</strong>
-            <span class="muted">
-              历史记录列表可在
-              <router-link to="/product-research/history" class="history-link">
-                历史记录页
-              </router-link>
-              查看；输入运行 ID 可直接打开结果详情页
-            </span>
-          </div>
-        </template>
-        <div class="lookup-row">
-          <el-input
-            ref="lookupInputRef"
-            v-model="lookupRunId"
-            clearable
-            placeholder="请输入运行 ID（发起成功后可在结果顶部查看）"
-            class="lookup-input"
-            @keyup.enter="handleLookup"
-          />
-          <el-button type="primary" plain @click="handleLookup">查看结果</el-button>
-        </div>
-        <p v-if="lookupError" class="lookup-error" role="alert">{{ lookupError }}</p>
-      </el-card>
-    </section>
-
     <!-- 首次提交占位（尚未拿到运行记录或结果时） -->
     <div
       v-if="submitting && !runResult"
@@ -386,8 +371,7 @@
  * 到达终态后展示完整结果；轮询期间禁用重复提交，卸载时清理定时器。
  * 只读角色禁用提交并由后端 403 兜底。
  */
-import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { createResearchRun, fetchResearchRunDetail } from '@/api/productResearch'
 import ResearchRunResult from '@/components/ResearchRunResult.vue'
@@ -396,6 +380,7 @@ import {
   MARKETPLACE_OPTIONS,
   OVERSEAS_SOURCE_OPTIONS,
   RESEARCH_DATA_SOURCE_OPTIONS,
+  RESEARCH_DEMO_QUESTIONS,
   RESEARCH_POLL_INTERVAL_MS,
   RESEARCH_QUERY_MAX_LENGTH,
   RESEARCH_STEP_OPTIONS,
@@ -442,8 +427,6 @@ function createAdditionalParams() {
   }
 }
 
-const route = useRoute()
-const router = useRouter()
 const store = useUserStore()
 
 // 表单状态：marketplace 留空表示不传，由后端默认处理；forceRefresh 仅计划员可选
@@ -470,43 +453,25 @@ let pollResolver = null
 let pollSeq = 0
 let unmounted = false
 
-// 按运行 ID 查询结果的状态：跳转到独立结果详情页
-const lookupRunId = ref('')
-const lookupError = ref('')
-const lookupInputRef = ref(null)
-const lookupCardRef = ref(null)
-
 const canRun = computed(() => canRunResearch(store.role))
 const canManageCacheFlag = computed(() => canManageCache(store.role))
 const detailPath = computed(() => buildRunDetailPath(runResult.value?.runId))
 const isRunTerminal = computed(() => isResearchRunTerminal(runResult.value?.status))
 const pollHint = computed(() => buildResearchPollHint(runResult.value))
 
-// 通过 ?lookup=1 进入（如首页「选品调研结果」快捷入口）时聚焦运行 ID 输入框并滚动到查询卡片
-watch(
-  () => route.query.lookup,
-  async (value) => {
-    if (!value) return
-    await nextTick()
-    lookupInputRef.value?.focus?.()
-    lookupCardRef.value?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
-  },
-  { immediate: true }
-)
-
 /**
- * 校验运行 ID 并跳转到选品调研结果详情页；空值仅内联提示，不发起跳转。
+ * 点击模拟问题后填入调研问题输入框，并清除该字段的校验错误。
  *
+ * @param {{ question: string }} item 模拟问题项。
  * @returns {void}
  */
-function handleLookup() {
-  const path = buildRunDetailPath(lookupRunId.value)
-  if (!path) {
-    lookupError.value = '请输入运行 ID'
-    return
+function applyDemoQuestion(item) {
+  form.query = item.question
+  if (errors.value?.query) {
+    const next = { ...errors.value }
+    delete next.query
+    errors.value = next
   }
-  lookupError.value = ''
-  router.push(path)
 }
 
 /**
@@ -749,6 +714,14 @@ onUnmounted(() => {
 .research-form {
   max-width: 880px;
 }
+.demo-questions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.demo-questions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
 .form-row {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -813,27 +786,6 @@ onUnmounted(() => {
   background: #fef0f0;
   color: #c45656;
   font-size: 13px;
-}
-.lookup-card {
-  border-radius: 12px;
-  border-color: #e6e8eb;
-}
-.lookup-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-}
-.lookup-input {
-  max-width: 420px;
-  flex: 1;
-  min-width: 220px;
-}
-.lookup-error {
-  margin: 8px 0 0;
-  color: #c45656;
-  font-size: 12px;
-  line-height: 1.6;
 }
 .running-placeholder {
   min-height: 200px;

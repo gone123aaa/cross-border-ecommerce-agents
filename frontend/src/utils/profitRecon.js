@@ -2,7 +2,7 @@
  * 利润与对账纯函数：枚举标签、金额展示、扣费状态与结果摘要格式化。
  * 不依赖 Vue / Element Plus / ECharts，便于用 Node 内置测试运行器直接测试。
  */
-import { EMPTY_TEXT, formatDecimal, formatText } from './format.js'
+import { EMPTY_TEXT, formatDateTime, formatDecimal, formatText } from './format.js'
 import { PERMISSIONS, hasPermission } from './permission.js'
 import { labelOf, tagTypeOf } from './supplyChain.js'
 
@@ -19,6 +19,75 @@ export const ANALYSIS_KIND_TAG_TYPES = Object.freeze({
   reconciliation: 'success',
   sensitivity: 'warning'
 })
+
+/** 口径版本中文说明（口径 = 本次分析使用的规则/口径标识，由代码常量定义）。 */
+export const CALIBER_VERSION_LABELS = Object.freeze({
+  'real-v1': '真实数据口径 v1',
+  'recon-v1': '对账口径 v1',
+  'classroom-v1': '课堂算例口径 v1',
+  'sensitivity-v1': '敏感性口径 v1'
+})
+
+/**
+ * 利润与对账演示案例：真实只读已验证的时间窗口，便于演示时点击填入。
+ * SKU 与案例来自 docs/03_profit_recon_erp_mapping.md 及历史真实只读验证记录。
+ */
+export const PROFIT_DEMO_CASES = Object.freeze([
+  Object.freeze({
+    key: 'bridge_30d',
+    tab: 'bridge',
+    label: '30 天利润桥（TEE-RD-XL）',
+    sku: 'TEE-RD-XL',
+    start: '2025-12-02',
+    end: '2025-12-31',
+    note: '已验证 136 单'
+  }),
+  Object.freeze({
+    key: 'bridge_7d',
+    tab: 'bridge',
+    label: '7 天利润桥（TEE-RD-XL）',
+    sku: 'TEE-RD-XL',
+    start: '2025-12-02',
+    end: '2025-12-08',
+    note: '已验证 36 单'
+  }),
+  Object.freeze({
+    key: 'invoice_bridge',
+    tab: 'bridge',
+    label: '发票佐证（TEE-BK-M）',
+    sku: 'TEE-BK-M',
+    start: '2026-05-01',
+    end: '2026-05-02',
+    note: '5 单，发票 936 元对照订单成本 273 元'
+  }),
+  Object.freeze({
+    key: 'recon_h1',
+    tab: 'reconciliation',
+    label: '对账·上半月（TEE-RD-XL）',
+    sku: 'TEE-RD-XL',
+    start: '2026-01-01',
+    end: '2026-01-15',
+    note: '已验证 68 单'
+  }),
+  Object.freeze({
+    key: 'recon_h2',
+    tab: 'reconciliation',
+    label: '对账·下半月（TEE-RD-XL）',
+    sku: 'TEE-RD-XL',
+    start: '2026-01-16',
+    end: '2026-01-31',
+    note: '已验证 56 单'
+  }),
+  Object.freeze({
+    key: 'recon_all',
+    tab: 'reconciliation',
+    label: '对账全类型（演示模拟）',
+    sku: 'DEMO-RECON-ALL',
+    start: '2026-01-01',
+    end: '2026-01-31',
+    note: '演示模拟数据源专用：覆盖已对平/差异/未匹配/一单多结算/退款/不完整'
+  })
+])
 
 /** 敏感性变动方向中文名。 */
 export const SENSITIVITY_DIRECTION_LABELS = Object.freeze({
@@ -137,11 +206,16 @@ export function buildAnalysisRows(items = []) {
     analysisType: item.analysisType,
     analysisTypeLabel: labelOf(ANALYSIS_KIND_LABELS, item.analysisType, item.analysisType || EMPTY_TEXT),
     caliberVersion: formatText(item.caliberVersion),
+    caliberLabel: labelOf(
+      CALIBER_VERSION_LABELS,
+      item.caliberVersion,
+      formatText(item.caliberVersion, EMPTY_TEXT)
+    ),
     businessDate: item.businessDate ?? EMPTY_TEXT,
     asOfDate: item.asOfDate ?? EMPTY_TEXT,
     versionNo: item.versionNo ?? 1,
     createdBy: formatText(item.createdBy),
-    createdAt: item.createdAt ?? EMPTY_TEXT,
+    createdAt: formatDateTime(item.createdAt),
     parentId: item.parentId ?? null
   }))
 }

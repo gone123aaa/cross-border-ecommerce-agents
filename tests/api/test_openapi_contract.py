@@ -189,6 +189,7 @@ def test_write_request_schemas_use_camel_case_fields(api: ApiHarness) -> None:
         "sku",
         "currency",
         "attributionWindowDays",
+        "demoData",
     }
     assert "required" not in ads_schema or not ads_schema["required"]
     experiment_schema = schemas["ExperimentCreateRequest"]

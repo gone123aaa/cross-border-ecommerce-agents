@@ -63,6 +63,7 @@ class AnalysisRequest(BaseModel):
     start: date | None = None
     end: date | None = None
     adjustments: list[AdjustmentRequest] | None = None
+    demo_data: bool | None = Field(default=None, alias="demoData")
 
     @model_validator(mode="after")
     def validate_period(self) -> Self:

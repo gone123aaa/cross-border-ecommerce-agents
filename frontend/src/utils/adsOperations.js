@@ -52,6 +52,40 @@ export const ADS_WINDOW_OPTIONS = Object.freeze([
   { value: 14, label: '14 天' }
 ])
 
+/** 广告分析演示案例：真实只读已验证的时间窗口，便于演示时点击填入。 */
+export const ADS_DEMO_CASES = Object.freeze([
+  Object.freeze({
+    key: 'keywords_nov',
+    label: '关键词分析 · 2025-11',
+    dimension: 'keywords',
+    dateFrom: '2025-11-01',
+    dateTo: '2025-11-30',
+    currency: '',
+    attributionWindowDays: null,
+    note: '已验证 720 组，含花费环比 +38% 演示（真实分析约 32–35 次只读 GET）'
+  }),
+  Object.freeze({
+    key: 'search_terms_nov',
+    label: '搜索词分析 · 2025-11',
+    dimension: 'search-terms',
+    dateFrom: '2025-11-01',
+    dateTo: '2025-11-30',
+    currency: '',
+    attributionWindowDays: null,
+    note: '已验证 720 组（同一窗口下钻/分析）'
+  }),
+  Object.freeze({
+    key: 'keywords_nov_usd_7d',
+    label: '关键词分析 · USD / 7 天归因',
+    dimension: 'keywords',
+    dateFrom: '2025-11-01',
+    dateTo: '2025-11-30',
+    currency: 'USD',
+    attributionWindowDays: 7,
+    note: '同一窗口，本地筛选币种 USD 与 7 天归因窗口'
+  })
+])
+
 /**
  * 判断角色能否发起广告分析/实验（planner、buyer）。
  *

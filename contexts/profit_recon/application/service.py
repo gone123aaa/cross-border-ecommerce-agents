@@ -228,6 +228,7 @@ class ProfitReconService:
         llm: ExplanationLLMPort | None = None,
         id_factory: Callable[[], str] | None = None,
         clock: Callable[[], datetime] | None = None,
+        demo_simulation: bool = False,
     ) -> None:
         self._settings = settings
         self._erp = erp
@@ -235,6 +236,16 @@ class ProfitReconService:
         self._llm = llm
         self._id_factory: Callable[[], str] = id_factory or (lambda: uuid4().hex)
         self._clock: Callable[[], datetime] = clock or _utc_now
+        self._demo_simulation = bool(demo_simulation)
+
+    def _mark_demo(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """在演示模拟模式下为结果添加统一标记，供前端显著提示非真实数据。"""
+        if self._demo_simulation:
+            payload["demoSimulation"] = True
+            payload["demoSimulationNote"] = (
+                "演示模拟数据（非真实 ERP，仅用于演示）"
+            )
+        return payload
 
     def run_profit_bridge(
         self, *, skus: Sequence[str], start: date, end: date, actor: str
@@ -364,7 +375,7 @@ class ProfitReconService:
                 for sku, sku_orders in orders_by_sku
             },
         )
-        return payload, result.caliber_version
+        return self._mark_demo(payload), result.caliber_version
 
     def _build_invoice_evidence(
         self,
@@ -1030,7 +1041,7 @@ class ProfitReconService:
                 for sku, grouped_orders in recon_orders_by_sku.items()
             },
         )
-        return payload, CALIBER_RECON
+        return self._mark_demo(payload), CALIBER_RECON
 
     @staticmethod
     def _build_usd_fx_rates() -> dict[str, HistoricalFx] | None:
@@ -1219,7 +1230,7 @@ class ProfitReconService:
             "assumptions": self._serialize_assumptions(build_bridge_assumptions(issues)),
             "modelBoundary": dict(MODEL_BOUNDARY),
         }
-        return payload, CALIBER_SENSITIVITY
+        return self._mark_demo(payload), CALIBER_SENSITIVITY
 
     def _validate_skus(self, skus: Sequence[str]) -> list[str]:
         if isinstance(skus, (str, bytes)) or not isinstance(skus, Sequence):

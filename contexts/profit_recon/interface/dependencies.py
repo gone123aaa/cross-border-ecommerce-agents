@@ -15,6 +15,9 @@ from contexts.profit_recon.application.errors import (
 from contexts.profit_recon.application.service import ProfitReconService
 from contexts.profit_recon.domain.models import ProfitDomainError
 from contexts.profit_recon.domain.ports import ExplanationLLMPort, ProfitErpReadPort
+from contexts.profit_recon.infrastructure.demo_fake_adapter import (
+    ProfitReconDemoAdapter,
+)
 from contexts.profit_recon.infrastructure.erp_adapter import (
     ProfitErpError,
     ProfitErpLimitError,
@@ -80,11 +83,14 @@ class ProfitReconContainer:
     today: Callable[[], date] = date.today
 
     @contextmanager
-    def service(self, *, explain: bool = False) -> Iterator[ProfitReconService]:
+    def service(
+        self, *, explain: bool = False, demo_simulation: bool | None = None
+    ) -> Iterator[ProfitReconService]:
         """按请求装配服务，只关闭本次创建的资源。
 
         Args:
             explain: 仅解释操作允许装配模型。
+            demo_simulation: 演示模拟数据源开关；None 取全局配置，True/False 为单次请求覆盖。
         Yields:
             绑定独立会话与快照仓储的应用服务。
         Raises:
@@ -93,20 +99,30 @@ class ProfitReconContainer:
             InternalError: ERP 不可用，不向外传递异常正文。
         """
         cfg = self.settings
+        effective_demo = (
+            cfg.demo_fake_data_enabled
+            if demo_simulation is None
+            else bool(demo_simulation)
+        )
         try:
             with ExitStack() as stack:
                 session = stack.enter_context(self.session_factory())
                 erp = self.erp
+                demo_mode = False
                 if erp is None:
-                    erp = ProfitReconErpAdapter(
-                        cfg.erp_base_url,
-                        cfg.erp_app_id,
-                        cfg.erp_app_secret,
-                        tls_verify=cfg.erp_tls_verify,
-                        timeout_seconds=cfg.profit_query_timeout_seconds,
-                        page_size=cfg.profit_page_size,
-                        max_pages=cfg.profit_max_pages,
-                    )
+                    if effective_demo:
+                        erp = ProfitReconDemoAdapter()
+                        demo_mode = True
+                    else:
+                        erp = ProfitReconErpAdapter(
+                            cfg.erp_base_url,
+                            cfg.erp_app_id,
+                            cfg.erp_app_secret,
+                            tls_verify=cfg.erp_tls_verify,
+                            timeout_seconds=cfg.profit_query_timeout_seconds,
+                            page_size=cfg.profit_page_size,
+                            max_pages=cfg.profit_max_pages,
+                        )
                     stack.callback(erp.close)
                 llm = None
                 if explain and cfg.llm_max_calls_per_run > 0:
@@ -126,7 +142,11 @@ class ProfitReconContainer:
                         )
                         stack.callback(llm.close)
                 yield ProfitReconService(
-                    settings=cfg, erp=erp, repository=SqlProfitAnalysisRepository(session), llm=llm
+                    settings=cfg,
+                    erp=erp,
+                    repository=SqlProfitAnalysisRepository(session),
+                    llm=llm,
+                    demo_simulation=demo_mode,
                 )
         except ProfitReconNotFoundError as exc:
             raise NotFoundError("分析记录不存在") from exc

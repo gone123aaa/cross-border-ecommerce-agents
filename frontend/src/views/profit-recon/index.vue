@@ -3,6 +3,17 @@
     <!-- 顶部标题栏 -->
     <header class="page-head">
       <h1>利润与对账分析</h1>
+      <el-button
+        :type="demoMode ? 'warning' : 'default'"
+        plain
+        @click="toggleDemoMode"
+      >
+        {{
+          demoMode
+            ? '当前：演示模拟数据（点击切回真实 ERP）'
+            : '当前：真实 ERP（点击切换演示模拟数据）'
+        }}
+      </el-button>
     </header>
 
     <!-- 三页签入口 -->
@@ -47,6 +58,21 @@
           />
         </el-form-item>
       </el-form>
+      <div class="demo-cases">
+        <div class="demo-row">
+          <span class="demo-label">演示案例（点击填入）：</span>
+          <el-button
+            v-for="item in bridgeDemoCases"
+            :key="item.key"
+            size="small"
+            plain
+            :title="item.note"
+            @click="applyBridgeDemo(item)"
+          >
+            {{ item.label }}
+          </el-button>
+        </div>
+      </div>
       <div v-if="bridgeError" class="error-block" role="alert">
         {{ bridgeError }}
       </div>
@@ -134,6 +160,21 @@
           />
         </el-form-item>
       </el-form>
+      <div class="demo-cases">
+        <div class="demo-row">
+          <span class="demo-label">演示案例（点击填入）：</span>
+          <el-button
+            v-for="item in reconDemoCases"
+            :key="item.key"
+            size="small"
+            plain
+            :title="item.note"
+            @click="applyReconDemo(item)"
+          >
+            {{ item.label }}
+          </el-button>
+        </div>
+      </div>
       <div v-if="reconError" class="error-block" role="alert">
         {{ reconError }}
       </div>
@@ -210,10 +251,23 @@ import ReconciliationResult from './ReconciliationResult.vue'
 import SensitivityResult from './SensitivityResult.vue'
 import HistoryList from './HistoryList.vue'
 import AnalysisDetail from './AnalysisDetail.vue'
+import { PROFIT_DEMO_CASES, buildAnalysisRows } from '@/utils/profitRecon'
 
 const route = useRoute()
 const activeTab = ref('bridge')
 const selectedId = ref(null)
+const demoMode = ref(false)
+
+/** 切换利润与对账数据源（真实 ERP / 本地演示模拟数据），并清空当前页面旧结果。 */
+function toggleDemoMode() {
+  demoMode.value = !demoMode.value
+  bridgeResult.value = null
+  bridgeError.value = ''
+  reconResult.value = null
+  reconError.value = ''
+  sensitivityResult.value = null
+  sensitivityError.value = ''
+}
 
 // 支持通过查询参数或路径参数打开详情
 watch(
@@ -227,6 +281,19 @@ const bridgeForm = ref({ skusInput: '', start: null, end: null })
 const bridgeResult = ref(null)
 const bridgeLoading = ref(false)
 const bridgeError = ref('')
+const bridgeDemoCases = PROFIT_DEMO_CASES.filter((item) => item.tab === 'bridge')
+
+/**
+ * 填入利润桥演示案例（SKU 与日期区间），清空当前错误和旧结果。
+ *
+ * @param {{ sku: string, start: string, end: string }} item 演示案例。
+ * @returns {void}
+ */
+function applyBridgeDemo(item) {
+  bridgeForm.value = { skusInput: item.sku, start: item.start, end: item.end }
+  bridgeError.value = ''
+  bridgeResult.value = null
+}
 
 function runBridge() {
   const skus = splitSkus(bridgeForm.value.skusInput)
@@ -240,7 +307,8 @@ function runBridge() {
     analysisType: 'profit_bridge',
     skus,
     start: bridgeForm.value.start,
-    end: bridgeForm.value.end
+    end: bridgeForm.value.end,
+    demoData: demoMode.value
   }
   createAnalysis(payload)
     .then((data) => { bridgeResult.value = data; ElMessage.success('利润桥已生成') })
@@ -253,6 +321,19 @@ const reconForm = ref({ skusInput: '', start: null, end: null })
 const reconResult = ref(null)
 const reconLoading = ref(false)
 const reconError = ref('')
+const reconDemoCases = PROFIT_DEMO_CASES.filter((item) => item.tab === 'reconciliation')
+
+/**
+ * 填入对账演示案例（SKU 与日期区间），清空当前错误和旧结果。
+ *
+ * @param {{ sku: string, start: string, end: string }} item 演示案例。
+ * @returns {void}
+ */
+function applyReconDemo(item) {
+  reconForm.value = { skusInput: item.sku, start: item.start, end: item.end }
+  reconError.value = ''
+  reconResult.value = null
+}
 
 function runReconciliation() {
   const skus = splitSkus(reconForm.value.skusInput)
@@ -266,7 +347,8 @@ function runReconciliation() {
     analysisType: 'reconciliation',
     skus,
     start: reconForm.value.start,
-    end: reconForm.value.end
+    end: reconForm.value.end,
+    demoData: demoMode.value
   }
   createAnalysis(payload)
     .then((data) => { reconResult.value = data; ElMessage.success('对账已生成') })
@@ -291,7 +373,7 @@ function loadHistory() {
   if (historyQuery.value.analysisType) params.analysisType = historyQuery.value.analysisType
   fetchAnalyses(params)
     .then((page) => {
-      historyItems.value = page.items || []
+      historyItems.value = buildAnalysisRows(page.items || [])
       historyTotal.value = page.total ?? 0
     })
     .catch((err) => { historyError.value = err?.message || '加载历史失败' })
@@ -313,9 +395,9 @@ function onHistorySelect(id) {
 }
 
 function onAnalysisUpdated(updated) {
-  // 历史列表同步刷新
+  // 历史列表同步刷新（保持列表行已格式化）
   const idx = historyItems.value.findIndex((i) => i.id === updated.id)
-  if (idx >= 0) historyItems.value.splice(idx, 1, updated)
+  if (idx >= 0) historyItems.value.splice(idx, 1, buildAnalysisRows([updated])[0])
 }
 
 function onTabChange(tab) {
@@ -360,7 +442,8 @@ function runSensitivity() {
     skus,
     start: bridgeForm.value.start,
     end: bridgeForm.value.end,
-    adjustments
+    adjustments,
+    demoData: demoMode.value
   }
   createAnalysis(payload)
     .then((data) => {
@@ -385,6 +468,10 @@ onMounted(() => {})
   background: #f5f7fa;
 }
 .page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
   margin-bottom: 16px;
 }
 .page-head h1 {
@@ -405,6 +492,25 @@ onMounted(() => {})
   border-radius: 8px;
   padding: 20px;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+}
+.demo-cases {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px 0 14px;
+}
+.demo-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.demo-label {
+  color: #7c879b;
+  font-size: 12px;
+}
+.demo-row :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 .section-head {
   display: flex;

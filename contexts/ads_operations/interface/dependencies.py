@@ -21,6 +21,9 @@ from contexts.ads_operations.domain.models import (
 )
 from contexts.ads_operations.domain.ports import AdTrafficRepository, ExplanationModelPort
 from contexts.ads_operations.domain.rules import check_permission
+from contexts.ads_operations.infrastructure.demo_fake_adapter import (
+    DemoFakeAdTrafficRepository,
+)
 from contexts.ads_operations.infrastructure.erp_ad_adapter import ErpAdTrafficAdapter
 from contexts.ads_operations.infrastructure.llm_explainer import OpenAICompatibleExplainer
 from contexts.ads_operations.infrastructure.repositories import (
@@ -55,6 +58,7 @@ class AdsOperationsContainer:
         self._traffic_override = traffic
         self._explainer_override = explainer
         self._traffic: AdTrafficRepository | None = None
+        self._demo_traffic: AdTrafficRepository | None = None
         self._explainer: ExplanationModelPort | None = explainer
 
     @property
@@ -67,19 +71,29 @@ class AdsOperationsContainer:
         """返回控制面数据库会话工厂。"""
         return self._session_factory
 
-    def _resolve_traffic(self) -> AdTrafficRepository:
-        """懒加载广告数据适配器（注入覆盖优先，否则使用 ERP 只读适配器）。"""
+    def _resolve_traffic(
+        self, demo_simulation: bool | None = None
+    ) -> AdTrafficRepository:
+        """懒加载广告数据适配器（注入覆盖优先，否则按开关选模拟或 ERP 只读适配器）。"""
+        if self._traffic_override is not None:
+            return self._traffic_override
+        effective_demo = (
+            self._settings.demo_fake_data_enabled
+            if demo_simulation is None
+            else bool(demo_simulation)
+        )
+        if effective_demo:
+            if self._demo_traffic is None:
+                self._demo_traffic = DemoFakeAdTrafficRepository()
+            return self._demo_traffic
         if self._traffic is None:
-            if self._traffic_override is not None:
-                self._traffic = self._traffic_override
-            else:
-                self._traffic = ErpAdTrafficAdapter(
-                    self._settings.erp_base_url,
-                    self._settings.erp_app_id,
-                    self._settings.erp_app_secret,
-                    max_pages=self._settings.ads_traffic_max_pages,
-                    tls_verify=self._settings.erp_tls_verify,
-                )
+            self._traffic = ErpAdTrafficAdapter(
+                self._settings.erp_base_url,
+                self._settings.erp_app_id,
+                self._settings.erp_app_secret,
+                max_pages=self._settings.ads_traffic_max_pages,
+                tls_verify=self._settings.erp_tls_verify,
+            )
         return self._traffic
 
     def _resolve_explainer(self) -> ExplanationModelPort | None:
@@ -102,15 +116,24 @@ class AdsOperationsContainer:
             )
         return self._explainer
 
-    def service(self, session: Session) -> AdsOperationsService:
+    def service(
+        self, session: Session, *, demo_simulation: bool | None = None
+    ) -> AdsOperationsService:
         """构造绑定给定数据库会话的广告与经营应用服务。"""
+        effective_demo = (
+            self._settings.demo_fake_data_enabled
+            if demo_simulation is None
+            else bool(demo_simulation)
+        )
+        demo_mode = self._traffic_override is None and effective_demo
         return AdsOperationsService(
-            traffic=self._resolve_traffic(),
+            traffic=self._resolve_traffic(demo_simulation),
             analyses=SqlAdsAnalysisRepository(session),
             experiments=SqlAdsExperimentRepository(session),
             explainer=self._resolve_explainer(),
             llm_enabled=self._settings.ads_llm_explanation_enabled,
             llm_max_calls_per_run=self._settings.ads_llm_max_calls_per_run,
+            demo_simulation=demo_mode,
         )
 
 

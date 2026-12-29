@@ -7,7 +7,13 @@
           <el-tag :type="tagType(row.analysisType)" size="small">{{ row.analysisTypeLabel }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="caliberVersion" label="口径" min-width="90" />
+      <el-table-column prop="caliberVersion" label="口径（规则版本）" min-width="150">
+        <template #default="{ row }">
+          <el-tooltip :content="`规则标识：${row.caliberVersion || '—'}`" placement="top">
+            <span>{{ row.caliberLabel || row.caliberVersion || '—' }}</span>
+          </el-tooltip>
+        </template>
+      </el-table-column>
       <el-table-column prop="businessDate" label="业务日" min-width="110" />
       <el-table-column prop="asOfDate" label="观察日" min-width="110" />
       <el-table-column prop="versionNo" label="版本" min-width="60" align="center">

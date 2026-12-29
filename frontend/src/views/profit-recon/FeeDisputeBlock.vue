@@ -13,7 +13,7 @@
       :closable="false"
       show-icon
     />
-    <el-table v-if="rows.length" :data="rows" border size="small" class="p1-table">
+    <el-table v-if="rows.length" :data="pagedRows" border size="small" class="p1-table">
       <el-table-column prop="transactionId" label="交易 ID" min-width="110" show-overflow-tooltip />
       <el-table-column prop="orderSn" label="订单号" min-width="130" show-overflow-tooltip />
       <el-table-column prop="feeType" label="费用类型" min-width="180" show-overflow-tooltip />
@@ -32,20 +32,41 @@
       </el-table-column>
       <el-table-column prop="note" label="说明" min-width="200" show-overflow-tooltip />
     </el-table>
+    <div v-if="rows.length > pageSize" class="pagination">
+      <span class="pagination-hint">共 {{ rows.length }} 条，每页 {{ pageSize }} 条</span>
+      <el-pagination
+        :current-page="page"
+        :page-size="pageSize"
+        :total="rows.length"
+        layout="prev, pager, next"
+        @current-change="page = $event"
+      />
+    </div>
     <el-empty v-else description="无费用争议待核对项" :image-size="60" />
   </div>
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { buildFeeDisputeRows } from '@/utils/profitRecon'
 
 const props = defineProps({
   block: { type: Object, default: null }
 })
 
+const pageSize = 10
+const page = ref(1)
 const rows = computed(() => buildFeeDisputeRows(props.block || {}))
 const hasItems = computed(() => rows.value.length > 0)
+const pagedRows = computed(() => {
+  const start = (page.value - 1) * pageSize
+  return rows.value.slice(start, start + pageSize)
+})
+
+// 数据块变化或行数减少时回到第 1 页，避免停留在空页
+watch(rows, () => {
+  page.value = 1
+})
 </script>
 
 <style scoped>
@@ -54,6 +75,17 @@ const hasItems = computed(() => rows.value.length > 0)
 }
 .p1-table {
   margin-top: 8px;
+}
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+}
+.pagination-hint {
+  color: #7c879b;
+  font-size: 12px;
 }
 h4 {
   font-size: 14px;

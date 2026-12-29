@@ -5,6 +5,17 @@
         <h2>广告与经营</h2>
         <p>广告分析、诊断方向与单变量实验单；只产出建议与审批记录，不执行任何真实广告修改。</p>
       </div>
+      <el-button
+        :type="demoMode ? 'warning' : 'default'"
+        plain
+        @click="toggleDemoMode"
+      >
+        {{
+          demoMode
+            ? '当前：演示模拟数据（点击切回真实 ERP）'
+            : '当前：真实 ERP（点击切换演示模拟数据）'
+        }}
+      </el-button>
     </header>
 
     <el-tabs v-model="activeTab" class="module-tabs">
@@ -73,6 +84,19 @@
                 <el-button :disabled="loading" @click="handleReset">重置</el-button>
               </el-form-item>
             </el-form>
+            <div class="demo-cases">
+              <span class="demo-label">演示案例（点击填入）：</span>
+              <el-button
+                v-for="item in ADS_DEMO_CASES"
+                :key="item.key"
+                size="small"
+                plain
+                :title="item.note"
+                @click="applyDemoCase(item)"
+              >
+                {{ item.label }}
+              </el-button>
+            </div>
             <p class="hint">
               ERP 广告接口当前仅支持按维度、日期范围、店铺、活动、SKU 筛选；币种与归因窗口在拉取后本地分组，不跨币种或跨窗口合并。
             </p>
@@ -84,6 +108,14 @@
           </div>
 
           <template v-if="result">
+            <el-alert
+              v-if="result.demoSimulation === true"
+              type="warning"
+              :closable="false"
+              show-icon
+              class="demo-banner"
+              :title="result.demoSimulationNote || '演示模拟数据（非真实 ERP，仅用于演示）'"
+            />
             <el-card shadow="never">
               <template #header>
                 <div class="card-header">
@@ -428,6 +460,14 @@
               <p v-if="explanationView?.message" class="hint">{{ explanationView.message }}</p>
 
               <template v-if="decisionResult">
+                <el-alert
+                  v-if="decisionResult.demoSimulation === true"
+                  type="warning"
+                  :closable="false"
+                  show-icon
+                  class="demo-banner"
+                  :title="decisionResult.demoSimulationNote || '演示模拟数据（非真实 ERP，仅用于演示）'"
+                />
                 <el-alert
                   v-if="decisionCutoffView.available"
                   :title="`观察截点：截至 ${decisionCutoffView.dateTo}（归因窗口 ${decisionCutoffView.windowLabel}）`"
@@ -815,6 +855,7 @@ import { formatDateTime } from '@/utils/format'
 import {
   ADS_CHANGE_FACTOR_OPTIONS,
   ADS_DIMENSION_OPTIONS,
+  ADS_DEMO_CASES,
   ADS_OBJECT_TYPE_OPTIONS,
   ADS_OPERATING_MODE_OPTIONS,
   ADS_WINDOW_OPTIONS,
@@ -850,6 +891,15 @@ import {
 
 const store = useUserStore()
 const activeTab = ref('analysis')
+const demoMode = ref(false)
+
+/** 切换广告分析数据源（真实 ERP / 本地演示模拟数据），并清空当前结果。 */
+function toggleDemoMode() {
+  demoMode.value = !demoMode.value
+  result.value = null
+  decisionResult.value = null
+  errorMessage.value = ''
+}
 
 const filters = reactive({
   dimension: 'keywords',
@@ -1017,7 +1067,7 @@ async function handleAnalyze() {
   const checked = validateAdsAnalysisForm(filters)
   errors.value = checked.errors
   if (!checked.valid) return
-  lastPayload = { ...checked.payload }
+  lastPayload = { ...checked.payload, demoData: demoMode.value }
   await runAnalyze(lastPayload)
 }
 
@@ -1028,6 +1078,28 @@ async function handleAnalyze() {
 async function retryAnalyze() {
   if (!Object.keys(lastPayload).length) return handleAnalyze()
   await runAnalyze(lastPayload)
+}
+
+/**
+ * 点击演示案例后填入分析筛选条件，并清空旧结果和错误。
+ *
+ * @param {{ dimension: string, dateFrom: string, dateTo: string, currency?: string, attributionWindowDays?: number|null }} item 演示案例。
+ * @returns {void}
+ */
+function applyDemoCase(item) {
+  Object.assign(filters, {
+    dimension: item.dimension,
+    dateFrom: item.dateFrom,
+    dateTo: item.dateTo,
+    storeId: '',
+    campaignId: '',
+    sku: '',
+    currency: item.currency || '',
+    attributionWindowDays: item.attributionWindowDays ?? null
+  })
+  errors.value = {}
+  errorMessage.value = ''
+  result.value = null
 }
 
 /**
@@ -1380,11 +1452,18 @@ onMounted(() => {
   gap: 18px;
 }
 .page-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
   padding: 20px 24px;
   border-radius: 14px;
   background: linear-gradient(120deg, #0f2a5c 0%, #1f5bd8 60%, #3a8dff 100%);
   color: #ffffff;
   box-shadow: 0 10px 24px rgb(15 42 92 / 16%);
+}
+.page-header > .el-button {
+  flex: none;
 }
 .page-header h2 {
   margin: 0 0 6px;
@@ -1421,6 +1500,23 @@ onMounted(() => {
 }
 .full-width {
   width: 100%;
+}
+.demo-cases {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 8px;
+}
+.demo-label {
+  color: #7c879b;
+  font-size: 12px;
+}
+.demo-cases :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+.demo-banner {
+  margin-bottom: 12px;
 }
 .hint {
   margin: 4px 0 0;

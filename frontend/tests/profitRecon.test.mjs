@@ -7,6 +7,9 @@ import assert from 'node:assert/strict'
 import {
   ANALYSIS_KIND_LABELS,
   ANALYSIS_KIND_TAG_TYPES,
+  PROFIT_DEMO_CASES,
+  CALIBER_VERSION_LABELS,
+  buildAnalysisRows,
   buildFeeDisputeRows,
   buildRefundCostRows,
   buildReportPenetrationItems,
@@ -14,6 +17,54 @@ import {
   buildSkuRows,
   buildSkuTotalItems
 } from '../src/utils/profitRecon.js'
+
+test('利润与对账演示案例提供已验证窗口与对账全类型案例', () => {
+  assert.equal(PROFIT_DEMO_CASES.length, 6)
+  assert.deepEqual(
+    PROFIT_DEMO_CASES.map((item) => item.key),
+    ['bridge_30d', 'bridge_7d', 'invoice_bridge', 'recon_h1', 'recon_h2', 'recon_all']
+  )
+  for (const item of PROFIT_DEMO_CASES) {
+    assert.ok(['bridge', 'reconciliation'].includes(item.tab))
+    assert.match(item.start, /^\d{4}-\d{2}-\d{2}$/)
+    assert.match(item.end, /^\d{4}-\d{2}-\d{2}$/)
+    assert.ok(item.start <= item.end)
+    assert.ok(item.sku.trim())
+  }
+  assert.ok(Object.isFrozen(PROFIT_DEMO_CASES[0]))
+})
+
+test('buildAnalysisRows 输出类型标签、口径说明与格式化创建时间', () => {
+  const rows = buildAnalysisRows([
+    {
+      id: '4ebfb9d7',
+      analysisType: 'profit_bridge',
+      caliberVersion: 'real-v1',
+      businessDate: '2026-05-02',
+      asOfDate: '2026-05-02',
+      versionNo: 1,
+      createdBy: 'planner',
+      createdAt: '2026-12-28T14:26:02.538060Z',
+      parentId: null
+    },
+    {
+      id: 'x',
+      analysisType: 'reconciliation',
+      caliberVersion: 'recon-v1',
+      createdAt: '2026-12-26T01:39:28.477182Z'
+    }
+  ])
+  assert.equal(CALIBER_VERSION_LABELS['real-v1'], '真实数据口径 v1')
+  assert.equal(CALIBER_VERSION_LABELS['recon-v1'], '对账口径 v1')
+  assert.equal(rows[0].analysisTypeLabel, '利润桥')
+  assert.equal(rows[0].caliberLabel, '真实数据口径 v1')
+  assert.equal(rows[0].createdAt, '2026-12-28 22:26:02')
+  assert.equal(rows[1].analysisTypeLabel, '结算对账')
+  assert.equal(rows[1].caliberLabel, '对账口径 v1')
+  assert.equal(rows[1].createdAt, '2026-12-26 09:39:28')
+  assert.equal(rows[0].caliberVersion, 'real-v1')
+  assert.equal(buildAnalysisRows(null).length, 0)
+})
 
 test('分析类型映射覆盖敏感性分析', () => {
   assert.equal(ANALYSIS_KIND_LABELS.sensitivity, '敏感性分析')

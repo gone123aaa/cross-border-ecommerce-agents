@@ -9,6 +9,15 @@
       </span>
     </div>
 
+    <el-alert
+      v-if="demoSimulation"
+      type="warning"
+      :closable="false"
+      show-icon
+      class="demo-banner"
+      :title="demoSimulationNote"
+    />
+
     <div class="metrics">
       <div v-for="item in baselineMetrics" :key="item.key" class="metric-card">
         <div class="metric-label">{{ item.label }}</div>
@@ -74,6 +83,10 @@ const issues = computed(() => result.value.issues || [])
 const explanation = computed(() => result.value.explanation || null)
 const assumptions = computed(() => result.value.assumptions || [])
 const boundary = computed(() => result.value.modelBoundary || null)
+const demoSimulation = computed(() => result.value.demoSimulation === true)
+const demoSimulationNote = computed(
+  () => result.value.demoSimulationNote || '演示模拟数据（非真实 ERP，仅用于演示）'
+)
 </script>
 
 <style scoped>
@@ -85,6 +98,9 @@ const boundary = computed(() => result.value.modelBoundary || null)
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.demo-banner {
   margin-bottom: 16px;
 }
 .result-head h3 {

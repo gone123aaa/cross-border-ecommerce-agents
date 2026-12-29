@@ -14,6 +14,7 @@ import {
   RECOMMENDATION_LABELS,
   RECOMMENDATION_TAG_TYPES,
   RESEARCH_INTENT_LABELS,
+  RESEARCH_DEMO_QUESTIONS,
   RESEARCH_PATH_LABELS,
   RESEARCH_POLL_INTERVAL_MS,
   RESEARCH_POLL_TIMEOUT_MESSAGE,
@@ -94,6 +95,21 @@ const SAMPLE_RUN = {
   message: '趋势下行，已提前终止',
   llmCalls: 3
 }
+
+test('RESEARCH_DEMO_QUESTIONS 提供 11 个模拟问题且问题非空不重复', () => {
+  assert.equal(RESEARCH_DEMO_QUESTIONS.length, 11)
+  assert.deepEqual(
+    RESEARCH_DEMO_QUESTIONS.map((item) => item.index),
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+  )
+  assert.equal(new Set(RESEARCH_DEMO_QUESTIONS.map((item) => item.key)).size, 11)
+  for (const item of RESEARCH_DEMO_QUESTIONS) {
+    assert.ok(item.label.trim())
+    assert.ok(item.question.trim())
+    assert.ok(item.question.length <= RESEARCH_QUERY_MAX_LENGTH)
+  }
+  assert.equal(new Set(RESEARCH_DEMO_QUESTIONS.map((item) => item.question)).size, 11)
+})
 
 test('枚举映射覆盖后端枚举并保持标签色合法', () => {
   assert.ok(Object.isFrozen(RESEARCH_INTENT_LABELS))

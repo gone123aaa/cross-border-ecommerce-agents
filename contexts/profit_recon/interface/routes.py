@@ -53,7 +53,7 @@ def run_analysis(body: AnalysisRequest, user: Runner, container: Container) -> d
         InternalError: ERP 取数失败。
     """
     start, end = body.period(container.today(), container.settings.profit_bridge_default_days)
-    with container.service() as service:
+    with container.service(demo_simulation=body.demo_data) as service:
         if body.analysis_type == "sensitivity":
             adjustments = (
                 [

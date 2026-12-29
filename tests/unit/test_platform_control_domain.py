@@ -8,6 +8,7 @@ from contexts.platform_control.domain.errors import UnknownActionError, UnknownM
 from contexts.platform_control.domain.models import (
     ActionKind,
     AutonomyLevel,
+    ControlAction,
     ModuleStatus,
     PolicyDecision,
     PolicyThresholds,
@@ -26,23 +27,24 @@ def test_registry_only_registers_supply_chain_module():
     mods = list_modules()
     assert [m.key for m in mods] == ["supply_chain"]
     assert mods[0].status is ModuleStatus.ONLINE
-    assert len(mods[0].actions) == 5
+    assert len(mods[0].actions) == 4
     with pytest.raises(AttributeError):
         mods[0].name = "x"  # type: ignore[misc]
 
 
-def test_supply_chain_actions_match_legacy_catalogue():
-    """供应链动作目录与既有控制面动作类型一致并区分只读/写/付款。"""
+def test_supply_chain_actions_only_contain_controlled_writes():
+    """供应链动作目录只登记受控写操作（含付款），不登记只读查询。"""
     mod = require_module("supply_chain")
     assert [a.key for a in mod.actions] == [
-        "read",
         "create_purchase_order",
         "submit_purchase_order",
         "place_purchase_order",
         "payment",
     ]
     kinds = {a.key: a.kind for a in mod.actions}
-    assert kinds["read"] is ActionKind.READ
+    assert "read" not in kinds
+    with pytest.raises(UnknownActionError):
+        require_action("supply_chain", "read")
     assert kinds["payment"] is ActionKind.PAYMENT
     assert kinds["create_purchase_order"] is ActionKind.WRITE
     for action in mod.actions:
@@ -115,8 +117,9 @@ def test_write_actions_follow_autonomy_risk_matrix(autonomy, risk, expected):
         assert evaluation.required_approvers == ("采购经理", "财务", "负责人")
 
 
-def test_read_always_auto_and_payment_always_deny():
-    _, read = require_action("supply_chain", "read")
+def test_read_kind_always_auto_and_payment_always_deny():
+    """只读动作已不登记；判定规则仍兼容 read 类型，付款始终拒绝。"""
+    read = ControlAction("read", "只读查询", "兼容判定", ActionKind.READ)
     _, payment = require_action("supply_chain", "payment")
     for autonomy in AutonomyLevel:
         for risk in RiskLevel:

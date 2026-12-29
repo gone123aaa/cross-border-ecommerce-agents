@@ -9,6 +9,8 @@ from fastapi import APIRouter, Depends, Query
 from contexts.ads_operations.application.service import AdsOperationsService
 from contexts.ads_operations.domain.models import AdsPermission, AdsRole
 from contexts.ads_operations.interface.dependencies import (
+    AdsOperationsContainer,
+    get_container,
     get_service,
     require_permission,
     translate_domain_errors,
@@ -37,12 +39,16 @@ _APPROVE = Depends(require_permission(AdsPermission.APPROVE))
 def create_analysis(
     body: AnalysisCreateRequest | None = None,
     role: AdsRole = _RUN,
-    service: AdsOperationsService = Depends(get_service),
+    container: AdsOperationsContainer = Depends(get_container),
 ) -> dict[str, Any]:
     """执行一次广告分析并保存快照（实时读取 ERP ad-traffic / ad-report）。"""
     request_body = body or AnalysisCreateRequest()
     with translate_domain_errors():
-        run = service.analyze(request_body.to_query(), role=role)
+        with container.session_factory() as session:
+            service = container.service(
+                session, demo_simulation=request_body.demo_data
+            )
+            run = service.analyze(request_body.to_query(), role=role)
         return ok(serialize_analysis_run(run))
 
 

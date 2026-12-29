@@ -34,6 +34,7 @@ class AnalysisCreateRequest(BaseModel):
     attribution_window_days: int | None = Field(
         default=None, alias="attributionWindowDays", ge=1, le=365
     )
+    demo_data: bool | None = Field(default=None, alias="demoData")
 
     @field_validator("store_id", "campaign_id", "sku", "currency")
     @classmethod

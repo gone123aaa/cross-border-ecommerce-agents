@@ -79,9 +79,85 @@ export const RESEARCH_STEP_LABELS = Object.freeze({
 /** 运行状态中文名与标签色。 */
 /** 选品调研数据源选项（发起表单）。 */
 export const RESEARCH_DATA_SOURCE_OPTIONS = Object.freeze([
-  Object.freeze({ value: 'auto', label: '自动（OKData 优先，失败回退现有抓取）' }),
-  Object.freeze({ value: 'okdata', label: '仅 OKData' }),
-  Object.freeze({ value: 'scraper', label: '现有抓取' })
+  Object.freeze({ value: 'auto', label: '自动（优先 OKData，空结果回退现有抓取）' }),
+  Object.freeze({ value: 'okdata', label: '仅 OKData（不调现有抓取）' }),
+  Object.freeze({ value: 'scraper', label: '现有抓取（不调 OKData）' })
+])
+
+/**
+ * 11 个选品调研模拟问题（来源：docs/01_选品调研九步流程业务说明.md），
+ * 用于发起页演示时一键填入问题输入框。
+ */
+export const RESEARCH_DEMO_QUESTIONS = Object.freeze([
+  Object.freeze({
+    key: 'full_pipeline',
+    index: 1,
+    label: '完整调研',
+    question:
+      '我想在亚马逊美国站卖宠物饮水机，请做一次完整的选品调研，看看还有没有市场机会，值不值得做？'
+  }),
+  Object.freeze({
+    key: 'market_overview',
+    index: 2,
+    label: '市场概览',
+    question: '亚马逊美国站宠物饮水机的市场规模有多大？月销量和平均售价是多少？'
+  }),
+  Object.freeze({
+    key: 'trend',
+    index: 3,
+    label: '趋势分析',
+    question: '亚马逊美国站宠物饮水机过去 12 个月的销量趋势如何？有没有明显的淡旺季？'
+  }),
+  Object.freeze({
+    key: 'competitor',
+    index: 4,
+    label: '竞品分析',
+    question: '亚马逊美国站宠物饮水机有哪些主要竞品？排名前十的竞品分别卖多少钱？'
+  }),
+  Object.freeze({
+    key: 'profit',
+    index: 5,
+    label: '利润测算',
+    question:
+      '宠物饮水机采购成本为 40 元人民币，在亚马逊美国站售价 29.99 美元，扣除佣金、物流和 FBA 费用后，净利润是多少？'
+  }),
+  Object.freeze({
+    key: 'keyword',
+    index: 6,
+    label: '关键词研究',
+    question: '亚马逊美国站宠物饮水机有哪些高搜索量、低竞争度的关键词和长尾搜索词？'
+  }),
+  Object.freeze({
+    key: 'review',
+    index: 7,
+    label: '评论分析',
+    question: '亚马逊美国站宠物饮水机的差评主要集中在哪些方面？消费者有哪些尚未解决的痛点？'
+  }),
+  Object.freeze({
+    key: 'supplier',
+    index: 8,
+    label: '供应商寻源',
+    question:
+      '帮我在 1688 上寻找适合亚马逊美国站的宠物饮水机供应商，采购单价不超过 50 元人民币，起订量不超过 100 件。'
+  }),
+  Object.freeze({
+    key: 'category',
+    index: 9,
+    label: '类目穿透',
+    question: '亚马逊美国站宠物饮水机属于哪个类目？请列出从一级类目到末级子类目的完整结构。'
+  }),
+  Object.freeze({
+    key: 'score',
+    index: 10,
+    label: '综合评分',
+    question: '请给亚马逊美国站的宠物饮水机做一个选品综合评分，满分 100 分，并说明各项得分理由。'
+  }),
+  Object.freeze({
+    key: 'qna',
+    index: 11,
+    label: '通用问答',
+    question: '亚马逊的 ASIN 和 SKU 有什么区别？请举例说明。'
+  })
 ])
 
 /** 可选分析维度（利润 / 评分 / 报告始终执行）。 */

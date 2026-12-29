@@ -5,6 +5,7 @@ import {
   ADS_ANALYSIS_KIND_LABELS,
   ADS_DIMENSION_LABELS,
   ADS_DIMENSION_OPTIONS,
+  ADS_DEMO_CASES,
   ADS_WINDOW_OPTIONS,
   buildAdsAnalysisListQuery,
   buildAnalysisListRows,
@@ -38,6 +39,24 @@ import {
   validateAdsAnalysisForm,
   validateExperimentForm
 } from '../src/utils/adsOperations.js'
+
+test('ADS_DEMO_CASES 提供广告分析演示案例且字段合法', () => {
+  assert.equal(ADS_DEMO_CASES.length, 3)
+  assert.deepEqual(
+    ADS_DEMO_CASES.map((item) => item.key),
+    ['keywords_nov', 'search_terms_nov', 'keywords_nov_usd_7d']
+  )
+  for (const item of ADS_DEMO_CASES) {
+    assert.ok(ADS_DIMENSION_OPTIONS.some((option) => option.value === item.dimension))
+    assert.match(item.dateFrom, /^\d{4}-\d{2}-\d{2}$/)
+    assert.match(item.dateTo, /^\d{4}-\d{2}-\d{2}$/)
+    assert.ok(item.dateFrom <= item.dateTo)
+    assert.ok(item.label.trim())
+  }
+  assert.equal(ADS_DEMO_CASES[2].currency, 'USD')
+  assert.equal(ADS_DEMO_CASES[2].attributionWindowDays, 7)
+  assert.ok(Object.isFrozen(ADS_DEMO_CASES[0]))
+})
 
 test('维度、归因窗口枚举与权限可见性', () => {
   assert.deepEqual(

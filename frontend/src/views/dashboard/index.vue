@@ -64,7 +64,7 @@
             />
           </el-card>
 
-          <!-- 策略版本：计划员可回滚到历史版本 -->
+          <!-- 策略版本：只读展示（策略修改与生效切换在平台控制台） -->
           <el-card
             v-loading="policiesLoading"
             element-loading-text="正在加载策略版本..."
@@ -102,21 +102,6 @@
                   >
                     {{ row.autonomyLevelLabel }}
                   </el-tag>
-                </template>
-              </el-table-column>
-              <el-table-column label="操作" min-width="120" fixed="right">
-                <template #default="{ row }">
-                  <el-button
-                    v-if="canRollback(row)"
-                    link
-                    type="primary"
-                    :loading="rollingBackVersion === row.version"
-                    :disabled="Boolean(rollingBackVersion)"
-                    @click="handleRollback(row)"
-                  >
-                    回滚至此版本
-                  </el-button>
-                  <span v-else class="muted">—</span>
                 </template>
               </el-table-column>
             </el-table>
@@ -187,20 +172,17 @@
 
 <script setup>
 /**
- * 供应链计划看板页面：展示概览指标、审批路由分布饼图、策略版本列表（计划员可回滚）
+ * 供应链计划看板页面：展示概览指标、审批路由分布饼图、策略版本列表（只读）
  * 与最近运行记录。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
 import * as echarts from 'echarts/core'
 import { PieChart } from 'echarts/charts'
 import { LegendComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
-import { useUserStore } from '@/stores/user'
 import {
   fetchDashboardOverview,
-  fetchPolicyVersions,
-  rollbackPolicyVersion
+  fetchPolicyVersions
 } from '@/api/supplyChain'
 import StatusTag from '@/components/StatusTag.vue'
 import { buildPolicyVersionRows, buildRouteChartOption } from '@/utils/dashboard'
@@ -209,7 +191,6 @@ import {
   buildHomeMetrics,
   buildHomeRunRows
 } from '@/utils/home'
-import { canRollbackPolicyVersion } from '@/utils/supplyChain'
 
 echarts.use([PieChart, LegendComponent, TooltipComponent, CanvasRenderer])
 
@@ -221,15 +202,12 @@ const METRIC_PATHS = {
   recentRunCount: '/supply-chain-loop'
 }
 
-const store = useUserStore()
-
 const overview = ref(null)
 const overviewLoading = ref(false)
 const overviewError = ref('')
 const policies = ref(null)
 const policiesLoading = ref(false)
 const policiesError = ref('')
-const rollingBackVersion = ref('')
 const chartEl = ref(null)
 let chartInstance = null
 
@@ -247,16 +225,6 @@ const policyData = computed(() => buildPolicyVersionRows(policies.value))
  */
 function metricPath(key) {
   return METRIC_PATHS[key] || '/home'
-}
-
-/**
- * 判断策略版本行是否显示回滚按钮（仅 planner 且非当前生效版本）。
- *
- * @param {{ active?: boolean }|null|undefined} row 策略版本行。
- * @returns {boolean} 可回滚返回 true。
- */
-function canRollback(row) {
-  return canRollbackPolicyVersion(store.role, row)
 }
 
 /**
@@ -333,36 +301,6 @@ function renderChart() {
 /** 窗口尺寸变化时重绘图表。 */
 function handleResize() {
   if (chartInstance) chartInstance.resize()
-}
-
-/**
- * 提醒用户确认并回滚策略版本；成功后提示并刷新策略版本列表。
- *
- * @param {{ version: string, active?: boolean }} row 目标策略版本行。
- * @returns {Promise<void>} 无返回值
- */
-async function handleRollback(row) {
-  if (!canRollback(row) || rollingBackVersion.value) return
-  try {
-    await ElMessageBox.confirm(
-      `确认回滚到策略版本 ${row.version}？回滚后新的补货决策将按该版本的阈值与自治档计算。`,
-      '回滚策略版本',
-      { type: 'warning', confirmButtonText: '确认回滚', cancelButtonText: '取消' }
-    )
-  } catch {
-    // 用户取消确认框，不执行回滚
-    return
-  }
-  rollingBackVersion.value = row.version
-  try {
-    await rollbackPolicyVersion(row.version)
-    ElMessage.success(`已回滚到策略版本 ${row.version}`)
-    await loadPolicies()
-  } catch {
-    // 请求层已弹出错误提示，保留当前列表等待重试
-  } finally {
-    rollingBackVersion.value = ''
-  }
 }
 
 // 概览或路由分布变化后，在 DOM 更新完成时重绘饼图
