@@ -191,6 +191,17 @@ const routes = [
           roles: BUSINESS_ROLES
         }
       },
+      {
+        path: '/cs-operations',
+        name: 'CsOperations',
+        component: () => import('@/views/cs-operations/index.vue'),
+        meta: {
+          title: '客服退货与合规',
+          requiresAuth: true,
+          permission: PERMISSIONS.READ,
+          roles: BUSINESS_ROLES
+        }
+      },
     ]
   },
   { path: '/:pathMatch(.*)*', redirect: '/home' }

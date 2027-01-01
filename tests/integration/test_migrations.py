@@ -36,6 +36,8 @@ EXPECTED_TABLES = {
     "replenishment_scan_schedule",
     "ads_analysis_runs",
     "ads_experiments",
+    "cs_analyses",
+    "cs_model_test_runs",
 }
 
 
@@ -230,7 +232,7 @@ def test_profit_migration_preserves_existing_tables_and_supports_snapshot_versio
         } == {("analysis_type", "business_date"), ("created_by",)}
         with engine.connect() as conn:
             assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-                "0009_run_llm_explanation"
+                "0010_cs_operations"
             )
             assert conn.execute(text("SELECT is_active FROM policy_versions")).scalar_one() == 0
 
@@ -287,6 +289,8 @@ def test_profit_migration_preserves_existing_tables_and_supports_snapshot_versio
                 "replenishment_scan_schedule",
                 "ads_analysis_runs",
                 "ads_experiments",
+                "cs_analyses",
+                "cs_model_test_runs",
             }
             | {"alembic_version"}
         )
@@ -406,7 +410,7 @@ def test_run_llm_explanation_migration_keeps_legacy_rows_null(tmp_path: Path) ->
                 text("SELECT llm_explanation_json FROM runs WHERE id = 'legacy-run'")
             ).scalar_one() is None
             assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-                "0009_run_llm_explanation"
+                "0010_cs_operations"
             )
 
         command.downgrade(cfg, "0008_policy_version_created_by")

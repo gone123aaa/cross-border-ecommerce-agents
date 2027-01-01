@@ -22,6 +22,9 @@ from contexts.ads_operations.infrastructure.fake_ad_adapter import FakeAdTraffic
 from contexts.ads_operations.interface.dependencies import (
     build_ads_operations_container,
 )
+from contexts.cs_operations.interface.dependencies import (
+    build_cs_operations_container,
+)
 from contexts.product_research.infrastructure.fake_data_adapters import (
     FakeAmazonProductAdapter,
     FakeCategoryAdapter,
@@ -98,6 +101,7 @@ class ApiHarness:
         okdata: Any | None = None,
         ads_traffic: Any | None = None,
         ads_explainer: Any | None = None,
+        cs_operations: Any | None = None,
         **settings_overrides: object,
     ) -> None:
         self.settings = make_settings(tmp_path, **settings_overrides)
@@ -123,6 +127,11 @@ class ApiHarness:
             traffic=self.ads_traffic,
             explainer=ads_explainer,
         )
+        self.cs_operations = (
+            cs_operations
+            if cs_operations is not None
+            else build_cs_operations_container(self.settings, self.session_factory)
+        )
         self.product_research = (
             product_research
             if product_research is not None
@@ -145,6 +154,7 @@ class ApiHarness:
             supply_chain=self.supply_chain,
             product_research=self.product_research,
             ads_operations=self.ads_operations,
+            cs_operations=self.cs_operations,
         )
         self.client = TestClient(self.app)
 

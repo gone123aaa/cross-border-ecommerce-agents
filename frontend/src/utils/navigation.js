@@ -33,7 +33,7 @@ function freezeItems(items) {
 
 /**
  * 一级模块导航配置（按需求文档模块顺序：
- * 平台通用、选品调研、供应链计划、利润与对账、广告与经营；客服退货与合规知识模块菜单暂时注释）。
+ * 平台通用、选品调研、供应链计划、利润与对账、广告与经营、客服退货与合规知识）。
  * 未实现的模块仅标记 planning，不配置入口、不建空白页；
  * 选品调研仅保留「调研发起」「历史记录」，结果详情路由 /product-research/runs/:runId 高亮「调研发起」。
  */
@@ -130,9 +130,19 @@ export const NAV_MODULES = Object.freeze(
           path: '/ads-operations'
         }
       ]
+    },
+    {
+      key: 'service',
+      title: '客服退货与合规知识',
+      items: [
+        {
+          key: 'cs-operations',
+          title: '客服退货与合规',
+          routeName: 'CsOperations',
+          path: '/cs-operations'
+        }
+      ]
     }
-    // 客服退货与合规知识模块菜单暂时注释（不展示规划中入口）
-    // { key: 'service', title: '客服退货与合规知识', planning: true, items: [] }
   ].map((mod) =>
     Object.freeze({
       key: mod.key,

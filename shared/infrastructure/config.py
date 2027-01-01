@@ -57,6 +57,13 @@ class Settings(BaseSettings):
     # 不调用真实 ERP 读取，结果中标记 demoSimulation（仅用于演示，不改变关闭态行为）。
     demo_fake_data_enabled: bool = False
 
+    # 客服、退货与合规知识（模块五）：可选本地 LoRA 草稿模型（独立推理服务）默认关闭；
+    # 未开启或失败/超时降级为确定性草稿模板。单次生成最多 1 次调用、不自动重试。
+    cs_model_enabled: bool = False
+    cs_model_base_url: str = ""
+    cs_model_name: str = "qwen2.5-3b-ecommerce-lora-v3"
+    cs_model_timeout_seconds: float = Field(default=90.0, gt=0)
+
     # 选品调研 LLM 配置：OpenAI 兼容协议；凭据默认空，仅由本地环境注入。
     llm_base_url: str = "https://api.openai.com/v1"
     llm_api_key: str = ""

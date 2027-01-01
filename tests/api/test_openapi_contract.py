@@ -79,6 +79,20 @@ FROZEN_ROUTES = {
     ("post", "/api/v1/ads-operations/experiments/{experimentId}/approve"),
     ("post", "/api/v1/ads-operations/experiments/{experimentId}/reject"),
     ("post", "/api/v1/ads-operations/experiments/{experimentId}/execute"),
+    ("post", "/api/v1/cs-operations/returns/rate"),
+    ("post", "/api/v1/cs-operations/after-sales/summary"),
+    ("get", "/api/v1/cs-operations/rma"),
+    ("get", "/api/v1/cs-operations/rma/{rmaId}"),
+    ("post", "/api/v1/cs-operations/knowledge/search"),
+    ("get", "/api/v1/cs-operations/knowledge/status"),
+    ("post", "/api/v1/cs-operations/drafts"),
+    ("post", "/api/v1/cs-operations/c3/triage"),
+    ("get", "/api/v1/cs-operations/analyses"),
+    ("get", "/api/v1/cs-operations/analyses/{analysisId}"),
+    ("delete", "/api/v1/cs-operations/analyses/{analysisId}"),
+    ("post", "/api/v1/cs-operations/returns/root-cause"),
+    ("post", "/api/v1/cs-operations/sizing/case"),
+    ("post", "/api/v1/cs-operations/compliance/precheck"),
 }
 
 _HTTP_METHODS = {"get", "post", "put", "patch", "delete"}

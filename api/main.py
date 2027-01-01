@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from api.handlers import register_exception_handlers
 from api.routes import register_routes
 from contexts.ads_operations.interface.dependencies import AdsOperationsContainer
+from contexts.cs_operations.interface.dependencies import CsOperationsContainer
 from contexts.platform_control.interface.dependencies import PlatformControlContainer
 from contexts.product_research.interface.dependencies import (
     cleanup_interrupted_research_runs,
@@ -75,6 +76,7 @@ def create_app(
     profit_recon: ProfitReconContainer | None = None,
     platform_control: PlatformControlContainer | None = None,
     ads_operations: AdsOperationsContainer | None = None,
+    cs_operations: CsOperationsContainer | None = None,
 ) -> FastAPI:
     """创建 FastAPI 应用；导入本函数不读取本地配置、不连 ERP、不建库。
 
@@ -86,6 +88,7 @@ def create_app(
         profit_recon: 可选利润容器；默认只保存配置与会话工厂，不发起请求。
         platform_control: 可选平台控制台容器；默认只保存配置与会话工厂。
         ads_operations: 可选广告与经营容器；默认按配置懒加载。
+        cs_operations: 可选客服退货与合规模块容器；默认按配置懒加载。
 
     Returns:
         组装完成的 FastAPI 应用实例。
@@ -115,6 +118,7 @@ def create_app(
     app.state.profit_recon = profit_recon or ProfitReconContainer(cfg, factory)
     app.state.platform_control = platform_control or PlatformControlContainer(cfg, factory)
     app.state.ads_operations = ads_operations
+    app.state.cs_operations = cs_operations
     app.state.auth_service = AuthService(
         session_factory=factory,
         secret=cfg.jwt_secret,

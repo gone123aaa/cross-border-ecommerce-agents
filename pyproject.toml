@@ -40,6 +40,7 @@ containers = [
     "contexts.profit_recon",
     "contexts.platform_control",
     "contexts.ads_operations",
+    "contexts.cs_operations",
 ]
 
 [[tool.importlinter.contracts]]
@@ -57,5 +58,7 @@ forbidden_modules = [
     "contexts.platform_control.domain",
     "contexts.ads_operations.infrastructure",
     "contexts.ads_operations.domain",
+    "contexts.cs_operations.infrastructure",
+    "contexts.cs_operations.domain",
 ]
 allow_indirect_imports = true

@@ -1,0 +1,6 @@
+# 模块五独立推理服务依赖（仅安装到独立环境，不进入平台 .venv）
+torch
+transformers
+peft
+accelerate
+safetensors
