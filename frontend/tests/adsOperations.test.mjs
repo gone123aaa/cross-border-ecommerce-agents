@@ -13,12 +13,16 @@ import {
   ADS_WINDOW_OPTIONS,
   buildAdsAnalysisListQuery,
   buildAnalysisListRows,
+  buildActivityBuckets,
   buildBlockedRows,
   buildBrandSeparationView,
   buildBudgetCapRows,
+  buildCampaignOptions,
   buildDecisionPayload,
   buildDiagnosisRows,
   buildDrilldownPayload,
+  buildKeywordAnomalies,
+  buildOverviewView,
   buildExperimentRows,
   buildExplanationView,
   buildGroupRows,
@@ -234,6 +238,186 @@ test('buildWeightedRows 展示加权合计与错误行均值对比', () => {
   assert.equal(rows[0].acos, '14.71%')
   assert.equal(rows[0].rowMeanAcos, '31.25%')
   assert.deepEqual(buildWeightedRows(null), [])
+})
+
+test('buildOverviewView 整理总览指标卡、来源记录数与提示', () => {
+  const view = buildOverviewView({
+    sourceCount: 43920,
+    metrics: [
+      { label: '广告花费', value: '$5,531,217.81', note: 'USD，当前筛选' },
+      { label: '广告销售额', value: '$23,050,749.15', note: 'USD，归因销售' },
+      { label: '整体 ACOS', value: '24.00%', note: '花费 / 归因销售' },
+      { label: 'ROAS', value: '4.17', note: '' }
+    ],
+    periodNote: '统计期间未标明',
+    warnings: ['ERP 广告汇总报表未提供月份、币种和归因窗口拆分；以上为当前报表整体指标，活动/关键词明细请查看活动分析。']
+  })
+  assert.equal(view.headerText, 'ERP 全局汇总 · 43,920 条来源记录 · 统计期间未标明')
+  assert.deepEqual(
+    view.cards.map((item) => [item.label, item.value, item.note]),
+    [
+      ['广告花费', '$5,531,217.81', 'USD，当前筛选'],
+      ['广告销售额', '$23,050,749.15', 'USD，归因销售'],
+      ['整体 ACOS', '24.00%', '花费 / 归因销售'],
+      ['ROAS', '4.17', '']
+    ]
+  )
+  assert.equal(view.warnings.length, 1)
+  const empty = buildOverviewView(null)
+  assert.equal(empty.headerText, 'ERP 全局汇总 · 来源记录数未知 · 统计期间未标明')
+  assert.deepEqual(empty.cards, [])
+  assert.deepEqual(empty.warnings, [])
+})
+
+test('buildCampaignOptions 去重保序并生成活动下拉文案', () => {
+  const options = buildCampaignOptions({
+    items: [
+      { campaignId: 11071, campaignName: '活动 A' },
+      { campaignId: '11071', campaignName: '活动 A' },
+      { campaignId: 11072, campaignName: '', label: '11072 · 自定义' },
+      null
+    ]
+  })
+  assert.deepEqual(options, [
+    {
+      value: '11071',
+      label: '11071 · 活动 A',
+      campaignId: '11071',
+      campaignName: '活动 A'
+    },
+    {
+      value: '11072',
+      label: '11072 · 自定义',
+      campaignId: '11072',
+      campaignName: ''
+    }
+  ])
+  assert.deepEqual(buildCampaignOptions(null), [])
+})
+
+test('buildActivityBuckets 按币种与归因窗口输出汇总、指标与关键词明细', () => {
+  const result = {
+    weightedAggregates: [
+      {
+        currency: 'USD',
+        attributionWindowDays: 7,
+        metrics: {
+          impressions: 5814,
+          clicks: 241,
+          attributedOrders: 29,
+          spendCents: 19729,
+          attributedSalesCents: 82206,
+          ctr: 0.041451,
+          cpc: 0.8183,
+          cvr: 0.120332,
+          acos: 0.24,
+          roas: 4.1667
+        }
+      }
+    ],
+    groups: [
+      {
+        dimension: 'keywords',
+        currency: 'USD',
+        attributionWindowDays: 7,
+        group: { keywordText: 'casual clothing', matchType: 'EXACT' },
+        metrics: {
+          impressions: 2646,
+          clicks: 133,
+          attributedOrders: 16,
+          spendCents: 10852,
+          attributedSalesCents: 45214,
+          acos: 0.24,
+          roas: 4.1667
+        }
+      },
+      {
+        dimension: 'keywords',
+        currency: 'USD',
+        attributionWindowDays: 14,
+        group: { keywordText: 'other', matchType: 'PHRASE' },
+        metrics: { impressions: 1, clicks: 0, attributedOrders: 0, spendCents: 0, attributedSalesCents: 0 }
+      }
+    ]
+  }
+  const buckets = buildActivityBuckets(result)
+  assert.equal(buckets.length, 1)
+  assert.equal(buckets[0].label, 'USD · 7 天归因')
+  assert.deepEqual(
+    buckets[0].summaryItems.map((item) => item.value),
+    ['5,814', '241', '29', '$197.29', '$822.06']
+  )
+  assert.deepEqual(
+    buckets[0].metricItems.map((item) => [item.label, item.value]),
+    [
+      ['CTR', '4.15%'],
+      ['CPC', '0.82'],
+      ['CVR', '12.03%'],
+      ['ACOS', '24%'],
+      ['ROAS', '4.17']
+    ]
+  )
+  assert.equal(buckets[0].rows.length, 1)
+  assert.equal(buckets[0].rows[0].keyword, 'casual clothing')
+  assert.equal(buckets[0].rows[0].matchType, 'EXACT')
+  assert.equal(buckets[0].rows[0].spend, '$108.52')
+  assert.equal(buckets[0].rows[0].acos, '24%')
+  assert.deepEqual(buildActivityBuckets(null), [])
+})
+
+test('buildKeywordAnomalies 扫描零曝光/零点击/零归因订单并给出无异常提示', () => {
+  const result = {
+    query: { dimension: 'keywords' },
+    groups: [
+      {
+        dimension: 'keywords',
+        currency: 'USD',
+        attributionWindowDays: 7,
+        group: { keywordText: 'no-impression', matchType: 'EXACT' },
+        metrics: { impressions: 0, clicks: 0, attributedOrders: 0 }
+      },
+      {
+        dimension: 'keywords',
+        currency: 'USD',
+        attributionWindowDays: 7,
+        group: { keywordText: 'no-click', matchType: 'PHRASE' },
+        metrics: { impressions: 100, clicks: 0, attributedOrders: 0 }
+      },
+      {
+        dimension: 'keywords',
+        currency: 'USD',
+        attributionWindowDays: 7,
+        group: { keywordText: 'no-order', matchType: 'EXACT' },
+        metrics: { impressions: 100, clicks: 10, attributedOrders: 0 }
+      }
+    ]
+  }
+  const view = buildKeywordAnomalies(result)
+  assert.equal(view.available, true)
+  assert.deepEqual(
+    view.anomalies.map((item) => [item.keyword, item.anomalyLabel]),
+    [
+      ['no-impression', '零曝光'],
+      ['no-click', '零点击'],
+      ['no-order', '零归因订单']
+    ]
+  )
+  assert.ok(view.anomalies.every((item) => item.direction && item.evidence))
+  assert.equal(view.message, '')
+
+  const clean = buildKeywordAnomalies({
+    query: { dimension: 'keywords' },
+    groups: [
+      {
+        dimension: 'keywords',
+        group: { keywordText: 'ok', matchType: 'EXACT' },
+        metrics: { impressions: 100, clicks: 10, attributedOrders: 1 }
+      }
+    ]
+  })
+  assert.deepEqual(clean.anomalies, [])
+  assert.equal(clean.message, '当前关键词未出现零曝光、零点击或零归因订单。')
+  assert.equal(buildKeywordAnomalies(null).available, false)
 })
 
 test('buildGroupRows 与质量/拒绝/阻断记录格式化', () => {
@@ -501,18 +685,17 @@ test('P1：validateExperimentForm 校验实验单并生成 camelCase 载荷', ()
   assert.equal(validateExperimentForm(null).valid, false)
 })
 
-test('G1：实验单表单与详情接入为什么改/观察多久，旧数据缺字段展示「—」', async () => {
+test('页面只保留老师三页签，已移除诊断与决策、实验单页签', async () => {
   const { readFileSync } = await import('node:fs')
   const source = readFileSync(
     new URL('../src/views/ads-operations/index.vue', import.meta.url),
     'utf8'
   )
-  assert.match(source, /experimentForm\.reason/)
-  assert.match(source, /experimentForm\.observationWindow/)
-  assert.match(source, /experimentErrors\.reason/)
-  assert.match(source, /experimentErrors\.observationWindow/)
-  assert.match(source, /selectedExperiment\.reason \|\| '—'/)
-  assert.match(source, /selectedExperiment\.observationWindow \|\| '—'/)
+  assert.match(source, /label="广告经营总览" name="overview"/)
+  assert.match(source, /label="广告活动分析" name="analysis"/)
+  assert.match(source, /label="广告异常诊断" name="anomaly"/)
+  assert.doesNotMatch(source, /label="诊断与决策" name="decision"/)
+  assert.doesNotMatch(source, /label="实验单" name="experiments"/)
 })
 
 test('P1：buildExperimentRows 格式化实验单列表行', () => {

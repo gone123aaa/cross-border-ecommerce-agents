@@ -3,7 +3,7 @@
     <header class="page-header">
       <div>
         <h2>广告与经营</h2>
-        <p>广告分析、诊断方向与单变量实验单；只产出建议与审批记录，不执行任何真实广告修改。</p>
+        <p>广告经营总览、活动分析与异常诊断；只读分析，不执行任何真实广告修改。</p>
       </div>
       <el-button
         :type="demoMode ? 'warning' : 'default'"
@@ -19,100 +19,180 @@
     </header>
 
     <el-tabs v-model="activeTab" class="module-tabs">
-      <el-tab-pane label="广告分析" name="analysis">
+      <el-tab-pane label="广告经营总览" name="overview">
         <div class="tab-body">
-          <el-card shadow="never" class="filter-card">
-            <el-form :model="filters" label-position="top" class="filter-form" @submit.prevent="handleAnalyze">
-              <el-form-item label="维度">
-                <el-select v-model="filters.dimension" class="full-width">
-                  <el-option
-                    v-for="option in ADS_DIMENSION_OPTIONS"
-                    :key="option.value"
-                    :label="option.label"
-                    :value="option.value"
-                  />
-                </el-select>
-              </el-form-item>
-              <el-form-item label="开始日期" :error="errors.dateRange">
-                <el-date-picker
-                  v-model="filters.dateFrom"
-                  type="date"
-                  value-format="YYYY-MM-DD"
-                  format="YYYY-MM-DD"
-                  placeholder="可选，与结束日期成对"
-                  clearable
-                  class="full-width"
-                />
-              </el-form-item>
-              <el-form-item label="结束日期" :error="errors.dateRange">
-                <el-date-picker
-                  v-model="filters.dateTo"
-                  type="date"
-                  value-format="YYYY-MM-DD"
-                  format="YYYY-MM-DD"
-                  placeholder="可选，与开始日期成对"
-                  clearable
-                  class="full-width"
-                />
-              </el-form-item>
-              <el-form-item label="店铺 ID">
-                <el-input v-model="filters.storeId" placeholder="可选，如 1" clearable />
-              </el-form-item>
-              <el-form-item label="活动 ID">
-                <el-input v-model="filters.campaignId" placeholder="可选" clearable />
-              </el-form-item>
-              <el-form-item label="SKU">
-                <el-input v-model="filters.sku" placeholder="可选" clearable />
-              </el-form-item>
-              <el-form-item label="币种">
-                <el-select
-                  v-model="filters.currency"
-                  placeholder="全部"
-                  clearable
-                  class="full-width"
-                >
-                  <el-option
-                    v-for="option in ADS_CURRENCY_OPTIONS"
-                    :key="option.value"
-                    :label="option.label"
-                    :value="option.value"
-                  />
-                </el-select>
-              </el-form-item>
-              <el-form-item label="归因窗口" :error="errors.attributionWindowDays">
-                <el-select v-model="filters.attributionWindowDays" placeholder="全部" clearable class="full-width">
-                  <el-option
-                    v-for="option in ADS_WINDOW_OPTIONS"
-                    :key="option.value"
-                    :label="option.label"
-                    :value="option.value"
-                  />
-                </el-select>
-              </el-form-item>
-              <el-form-item label=" " class="filter-actions">
-                <el-button v-if="canRun" type="primary" native-type="submit" :loading="loading">
-                  开始分析
-                </el-button>
-                <el-button :disabled="loading" @click="handleReset">重置</el-button>
-              </el-form-item>
-            </el-form>
-            <div class="demo-cases">
-              <span class="demo-label">演示案例（点击填入）：</span>
-              <el-button
-                v-for="item in ADS_DEMO_CASES"
-                :key="item.key"
-                size="small"
-                plain
-                :title="item.note"
-                @click="applyDemoCase(item)"
-              >
-                {{ item.label }}
+          <el-card shadow="never" class="overview-card">
+            <template #header>
+              <div class="card-header">
+                <strong>广告经营总览</strong>
+                <el-button size="small" :loading="overviewLoading" @click="loadOverview">刷新</el-button>
+              </div>
+            </template>
+            <div v-if="overviewError" class="inline-error" role="alert">
+              <span>总览加载失败：{{ overviewError }}</span>
+              <el-button size="small" @click="loadOverview">重新加载</el-button>
+            </div>
+            <template v-else>
+              <p class="meta-text overview-meta">{{ overviewView.headerText }}</p>
+              <div v-loading="overviewLoading" class="overview-cards">
+                <div v-for="card in overviewView.cards" :key="card.key" class="overview-card-item">
+                  <span class="overview-label">{{ card.label }}</span>
+                  <strong class="overview-value">{{ card.value }}</strong>
+                  <span v-if="card.note" class="overview-note">{{ card.note }}</span>
+                </div>
+              </div>
+              <el-alert
+                v-for="(warning, index) in overviewView.warnings"
+                :key="`overview-${index}`"
+                :title="warning"
+                type="warning"
+                :closable="false"
+                show-icon
+                class="block-gap"
+              />
+            </template>
+          </el-card>
+        </div>
+      </el-tab-pane>
+
+      <el-tab-pane label="广告活动分析" name="analysis">
+        <div class="tab-body">
+          <el-card shadow="never" class="campaign-card">
+            <template #header>
+              <strong>广告活动分析</strong>
+            </template>
+            <div class="campaign-search-row">
+              <el-input
+                v-model="campaignQueryId"
+                placeholder="精确查询活动 ID"
+                clearable
+                class="campaign-id-input"
+                @keyup.enter="handleCampaignQuery"
+              />
+              <el-button type="primary" :loading="loading" @click="handleCampaignQuery">
+                查询
               </el-button>
             </div>
-            <p class="hint">
-              ERP 广告接口当前仅支持按维度、日期范围、店铺、活动、SKU 筛选；币种与归因窗口在拉取后本地分组，不跨币种或跨窗口合并。
-            </p>
+            <div class="campaign-select-row">
+              <span class="meta-text">ERP 广告活动</span>
+              <el-select
+                v-model="selectedCampaignId"
+                :loading="campaignsLoading"
+                filterable
+                clearable
+                placeholder="选择 ERP 广告活动"
+                class="campaign-select"
+                @change="handleCampaignSelect"
+              >
+                <el-option
+                  v-for="item in campaignOptions"
+                  :key="item.value"
+                  :label="item.label"
+                  :value="item.value"
+                />
+              </el-select>
+            </div>
+            <div v-if="campaignsError" class="inline-error" role="alert">
+              <span>活动列表加载失败：{{ campaignsError }}</span>
+              <el-button size="small" @click="loadCampaigns">重新加载</el-button>
+            </div>
           </el-card>
+          <el-collapse class="advanced-collapse">
+            <el-collapse-item title="高级筛选与维度分析（可选）" name="advanced">
+              <el-card shadow="never" class="filter-card">
+                <el-form :model="filters" label-position="top" class="filter-form" @submit.prevent="handleAnalyze">
+                  <el-form-item label="维度">
+                    <el-select v-model="filters.dimension" class="full-width">
+                      <el-option
+                        v-for="option in ADS_DIMENSION_OPTIONS"
+                        :key="option.value"
+                        :label="option.label"
+                        :value="option.value"
+                      />
+                    </el-select>
+                  </el-form-item>
+                  <el-form-item label="开始日期" :error="errors.dateRange">
+                    <el-date-picker
+                      v-model="filters.dateFrom"
+                      type="date"
+                      value-format="YYYY-MM-DD"
+                      format="YYYY-MM-DD"
+                      placeholder="可选，与结束日期成对"
+                      clearable
+                      class="full-width"
+                    />
+                  </el-form-item>
+                  <el-form-item label="结束日期" :error="errors.dateRange">
+                    <el-date-picker
+                      v-model="filters.dateTo"
+                      type="date"
+                      value-format="YYYY-MM-DD"
+                      format="YYYY-MM-DD"
+                      placeholder="可选，与开始日期成对"
+                      clearable
+                      class="full-width"
+                    />
+                  </el-form-item>
+                  <el-form-item label="店铺 ID">
+                    <el-input v-model="filters.storeId" placeholder="可选，如 1" clearable />
+                  </el-form-item>
+                  <el-form-item label="活动 ID">
+                    <el-input v-model="filters.campaignId" placeholder="可选" clearable />
+                  </el-form-item>
+                  <el-form-item label="SKU">
+                    <el-input v-model="filters.sku" placeholder="可选" clearable />
+                  </el-form-item>
+                  <el-form-item label="币种">
+                    <el-select
+                      v-model="filters.currency"
+                      placeholder="全部"
+                      clearable
+                      class="full-width"
+                    >
+                      <el-option
+                        v-for="option in ADS_CURRENCY_OPTIONS"
+                        :key="option.value"
+                        :label="option.label"
+                        :value="option.value"
+                      />
+                    </el-select>
+                  </el-form-item>
+                  <el-form-item label="归因窗口" :error="errors.attributionWindowDays">
+                    <el-select v-model="filters.attributionWindowDays" placeholder="全部" clearable class="full-width">
+                      <el-option
+                        v-for="option in ADS_WINDOW_OPTIONS"
+                        :key="option.value"
+                        :label="option.label"
+                        :value="option.value"
+                      />
+                    </el-select>
+                  </el-form-item>
+                  <el-form-item label=" " class="filter-actions">
+                    <el-button v-if="canRun" type="primary" native-type="submit" :loading="loading">
+                      开始分析
+                    </el-button>
+                    <el-button :disabled="loading" @click="handleReset">重置</el-button>
+                  </el-form-item>
+                </el-form>
+                <div class="demo-cases">
+                  <span class="demo-label">演示案例（点击填入）：</span>
+                  <el-button
+                    v-for="item in ADS_DEMO_CASES"
+                    :key="item.key"
+                    size="small"
+                    plain
+                    :title="item.note"
+                    @click="applyDemoCase(item)"
+                  >
+                    {{ item.label }}
+                  </el-button>
+                </div>
+                <p class="hint">
+                  ERP 广告接口当前仅支持按维度、日期范围、店铺、活动、SKU 筛选；币种与归因窗口在拉取后本地分组，不跨币种或跨窗口合并。
+                </p>
+              </el-card>
+            </el-collapse-item>
+          </el-collapse>
 
           <div v-if="errorMessage && !loading" class="inline-error" role="alert">
             <span>广告分析失败：{{ errorMessage }}</span>
@@ -128,6 +208,43 @@
               class="demo-banner"
               :title="result.demoSimulationNote || '演示模拟数据（非真实 ERP，仅用于演示）'"
             />
+            <el-card shadow="never" class="activity-result-card">
+              <template #header>
+                <div class="card-header">
+                  <strong>{{ activityTitle }}</strong>
+                  <span class="meta-text">{{ activityMetaText }}</span>
+                </div>
+              </template>
+              <p class="meta-text">{{ activityQueryText }}</p>
+              <div v-for="bucket in activityBuckets" :key="bucket.key" class="activity-bucket">
+                <div class="bucket-head">
+                  <el-tag type="info" effect="light">{{ bucket.label }}</el-tag>
+                </div>
+                <div class="bucket-summary">
+                  <span v-for="item in bucket.summaryItems" :key="item.label">
+                    {{ item.label }} <strong>{{ item.value }}</strong>
+                  </span>
+                </div>
+                <div class="bucket-metrics">
+                  <div v-for="item in bucket.metricItems" :key="item.label" class="bucket-metric">
+                    <span class="overview-label">{{ item.label }}</span>
+                    <strong>{{ item.value }}</strong>
+                  </div>
+                </div>
+                <el-table v-if="bucket.rows.length" :data="bucket.rows" size="small" stripe>
+                  <el-table-column prop="keyword" label="关键词" min-width="180" show-overflow-tooltip />
+                  <el-table-column prop="matchType" label="匹配方式" min-width="90" />
+                  <el-table-column prop="impressions" label="曝光" min-width="90" align="right" />
+                  <el-table-column prop="clicks" label="点击" min-width="80" align="right" />
+                  <el-table-column prop="attributedOrders" label="归因订单" min-width="90" align="right" />
+                  <el-table-column prop="spend" label="花费" min-width="100" align="right" />
+                  <el-table-column prop="attributedSales" label="归因销售" min-width="110" align="right" />
+                  <el-table-column prop="acos" label="ACOS" min-width="85" align="right" />
+                  <el-table-column prop="roas" label="ROAS" min-width="80" align="right" />
+                </el-table>
+                <el-empty v-else description="当前桶没有可展示的关键词行" :image-size="48" />
+              </div>
+            </el-card>
             <el-card shadow="never">
               <template #header>
                 <div class="card-header">
@@ -384,517 +501,50 @@
         </div>
       </el-tab-pane>
 
-      <el-tab-pane label="诊断与决策" name="decision">
+      <el-tab-pane label="广告异常诊断" name="anomaly">
         <div class="tab-body">
           <el-card v-if="!result" shadow="never">
-            <el-empty description="请先在「广告分析」页签执行或查看一次分析" :image-size="60" />
+            <el-empty description="请先在「广告活动分析」页签选择活动并查询" :image-size="60" />
           </el-card>
-          <template v-else>
-            <el-card shadow="never">
-              <template #header>
-                <div class="card-header">
-                  <strong>诊断方向与经营模式决策</strong>
-                  <span class="meta-text">来源分析：{{ decisionSourceId }}</span>
-                </div>
-              </template>
-              <div v-if="canGenerateDecision" class="demo-cases">
-                <span class="demo-label">演示案例（点击填入并带入利润桥贡献率）：</span>
-                <el-button
-                  v-for="item in ADS_DECISION_DEMO_CASES"
-                  :key="item.key"
-                  size="small"
-                  plain
-                  :title="item.note"
-                  @click="applyDecisionDemo(item)"
-                >
-                  {{ item.label }}
-                </el-button>
-              </div>
-              <!-- 第 197 轮 G8：前端组合——从供应链只读试算带入库存/销量/覆盖天数/补货 ETA -->
-              <div v-if="canGenerateDecision" class="prefill-toolbar">
-                <el-input
-                  v-model="inventorySku"
-                  placeholder="商品 SKU（默认取当前分析筛选，可修改）"
-                  clearable
-                  class="prefill-sku-input"
-                />
-                <el-button :loading="prefillLoading" @click="handlePrefillFromSupplyChain">
-                  从供应链带入
-                </el-button>
-              </div>
-              <p v-if="prefillNote" class="hint">{{ prefillNote }}</p>
-              <div v-if="prefillError" class="inline-error" role="alert">
-                <span>{{ prefillError }}</span>
-              </div>
-              <ul v-if="prefillWarnings.length" class="plain-list prefill-warnings">
-                <li v-for="(warning, index) in prefillWarnings" :key="`${index}-${warning}`">
-                  {{ warning }}
-                </li>
-              </ul>
-              <el-form
-                v-if="canGenerateDecision"
-                :model="decisionForm"
-                label-position="top"
-                class="decision-input-grid"
-                @submit.prevent="handleDecision"
-              >
-                <el-form-item label="广告前贡献率（0~1）" :error="profitPrefillError">
-                  <div class="contribution-prefill">
-                    <div class="contribution-prefill-row">
-                      <el-input v-model="decisionForm.preAdContributionRate" placeholder="如 0.3" clearable />
-                      <el-button
-                        :loading="profitPrefillLoading"
-                        @click="handlePrefillContributionFromProfit"
-                      >
-                        从利润桥带入
-                      </el-button>
-                    </div>
-                    <p v-if="profitPrefillNote" class="hint">{{ profitPrefillNote }}</p>
-                  </div>
-                </el-form-item>
-                <el-form-item label="可售天数">
-                  <el-input v-model="decisionForm.availableDays" placeholder="可选，如 5" clearable />
-                </el-form-item>
-                <el-form-item label="可售库存">
-                  <el-input v-model="decisionForm.availableStock" placeholder="可选" clearable />
-                </el-form-item>
-                <el-form-item label="日均销量">
-                  <el-input v-model="decisionForm.dailySales" placeholder="可选" clearable />
-                </el-form-item>
-                <el-form-item label="补货 ETA">
-                  <el-date-picker
-                    v-model="decisionForm.replenishEta"
-                    type="date"
-                    value-format="YYYY-MM-DD"
-                    format="YYYY-MM-DD"
-                    placeholder="可选，补货预计到仓日"
-                    clearable
-                    class="full-width"
-                  />
-                </el-form-item>
-                <el-form-item label="品牌词（逗号分隔）">
-                  <el-input v-model="decisionForm.brandTerms" placeholder="可选，如 acme, acme official" clearable />
-                </el-form-item>
-                <el-form-item label="搜索词（逗号分隔）">
-                  <el-input v-model="decisionForm.searchTerms" placeholder="可选，留空则从分组提取" clearable />
-                </el-form-item>
-                <el-form-item label="竞品商标线索（逗号分隔）">
-                  <el-input v-model="decisionForm.competitorTerms" placeholder="可选" clearable />
-                </el-form-item>
-                <el-form-item label="禁限用表述线索（逗号分隔）">
-                  <el-input v-model="decisionForm.restrictedTerms" placeholder="可选" clearable />
-                </el-form-item>
-                <el-form-item label="商品适配说明（逗号分隔）">
-                  <el-input v-model="decisionForm.productFitNotes" placeholder="可选，仅作人工复核参考" clearable />
-                </el-form-item>
-              </el-form>
-              <div v-if="canRun" class="decision-actions">
-                <template v-if="canGenerateDecision">
-                  <el-select
-                    v-model="decisionForm.operatingMode"
-                    placeholder="经营模式（可选）"
-                    clearable
-                    class="decision-select"
-                  >
-                    <el-option
-                      v-for="option in ADS_OPERATING_MODE_OPTIONS"
-                      :key="option.value"
-                      :label="option.label"
-                      :value="option.value"
-                    />
-                  </el-select>
-                  <el-button type="primary" :loading="deciding" @click="handleDecision">
-                    生成诊断与决策
-                  </el-button>
-                </template>
-                <el-button :loading="explaining" @click="handleExplain">生成解释</el-button>
-              </div>
+          <el-card v-else shadow="never">
+            <template #header>
+              <strong>{{ anomalyTitle }}</strong>
+            </template>
+            <p class="meta-text">{{ anomalySubtitle }}</p>
+            <template v-if="anomalyView.available">
               <el-alert
-                v-if="explanationView"
-                :title="`${explanationView.modeLabel}${explanationView.guardedLabel ? `（${explanationView.guardedLabel}）` : ''}`"
-                :description="explanationView.text"
-                :type="explanationView.degraded ? 'warning' : 'info'"
+                v-if="!anomalyView.anomalies.length"
+                :title="anomalyView.message"
+                type="info"
                 :closable="false"
-                class="block-gap"
+                show-icon
               />
-              <p v-if="explanationView?.message" class="hint">{{ explanationView.message }}</p>
-
-              <template v-if="decisionResult">
+              <template v-else>
                 <el-alert
-                  v-if="decisionResult.demoSimulation === true"
+                  :title="`发现 ${anomalyView.anomalies.length} 条关键词异常线索（以下为调查方向，非因果结论，样本不足时应继续观察）`"
                   type="warning"
                   :closable="false"
                   show-icon
-                  class="demo-banner"
-                  :title="decisionResult.demoSimulationNote || '演示模拟数据（非真实 ERP，仅用于演示）'"
-                />
-                <el-alert
-                  v-if="decisionCutoffView.available"
-                  :title="`观察截点：截至 ${decisionCutoffView.dateTo}（归因窗口 ${decisionCutoffView.windowLabel}）`"
-                  :description="decisionCutoffView.maturityNote"
-                  type="warning"
-                  :closable="false"
                   class="block-gap"
                 />
-                <p class="section-label">诊断方向（调查线索，不是因果结论）</p>
-                <el-table v-if="diagnosisRows.length" :data="diagnosisRows" size="small" stripe>
+                <el-table :data="anomalyView.anomalies" size="small" stripe>
+                  <el-table-column prop="keyword" label="关键词" min-width="160" show-overflow-tooltip />
+                  <el-table-column prop="matchType" label="匹配方式" min-width="90" />
+                  <el-table-column prop="anomalyLabel" label="异常项" min-width="90" />
                   <el-table-column prop="currency" label="币种" min-width="70" />
                   <el-table-column prop="window" label="归因窗口" min-width="90" />
-                  <el-table-column prop="stage" label="环节" min-width="100" />
-                  <el-table-column prop="direction" label="诊断方向" min-width="320" show-overflow-tooltip />
+                  <el-table-column prop="direction" label="调查方向" min-width="260" show-overflow-tooltip />
                   <el-table-column prop="evidence" label="所需证据" min-width="260" show-overflow-tooltip />
                 </el-table>
-                <el-empty v-else description="暂无诊断方向" :image-size="50" />
-
-                <template v-if="operatingModeView">
-                  <p class="section-label">经营模式：{{ operatingModeView.modeLabel }}</p>
-                  <ul class="plain-list">
-                    <li v-for="item in operatingModeView.suggestions" :key="item">{{ item }}</li>
-                  </ul>
-                  <p class="section-label">目标差异</p>
-                  <ul class="plain-list">
-                    <li v-for="item in operatingModeView.goalDifferences" :key="item">{{ item }}</li>
-                  </ul>
-                  <p class="hint">{{ operatingModeView.note }}</p>
-                </template>
-                <template v-if="budgetRows.length">
-                  <p class="section-label">广告盈亏线与预算上限（简化同口径假设）</p>
-                  <el-table :data="budgetRows" size="small" stripe>
-                    <el-table-column prop="currency" label="币种" min-width="70" />
-                    <el-table-column prop="rate" label="广告前贡献率" min-width="110" align="right" />
-                    <el-table-column prop="attributedSales" label="归因销售" min-width="120" align="right" />
-                    <el-table-column prop="budgetCap" label="预算上限" min-width="120" align="right" />
-                    <el-table-column prop="assumptions" label="口径说明" min-width="360" show-overflow-tooltip />
-                  </el-table>
-                </template>
-
-                <template v-if="inventoryCardView">
-                  <p class="section-label">库存与广告联合决策卡</p>
-                  <el-descriptions :column="3" border size="small">
-                    <el-descriptions-item label="可售天数">
-                      {{ inventoryCardView.availableDays }}
-                    </el-descriptions-item>
-                    <el-descriptions-item label="补货 ETA">
-                      {{ inventoryCardView.replenishEta }}
-                    </el-descriptions-item>
-                    <el-descriptions-item label="距离 ETA">
-                      {{ inventoryCardView.daysUntilEta }}
-                    </el-descriptions-item>
-                    <el-descriptions-item label="断货风险">
-                      <el-tag :type="inventoryCardView.stockoutRiskTagType" size="small">
-                        {{ inventoryCardView.stockoutRiskLabel }}
-                      </el-tag>
-                    </el-descriptions-item>
-                    <el-descriptions-item label="负责人">
-                      {{ inventoryCardView.owner }}
-                    </el-descriptions-item>
-                    <el-descriptions-item label="口径">
-                      {{ inventoryCardView.notes.join('；') }}
-                    </el-descriptions-item>
-                  </el-descriptions>
-                  <el-table :data="inventoryCardView.options" size="small" stripe class="block-gap-top">
-                    <el-table-column prop="action" label="备选动作" min-width="200" />
-                    <el-table-column prop="impact" label="影响说明" min-width="300" />
-                    <el-table-column prop="owner" label="负责人" min-width="110" />
-                  </el-table>
-                </template>
-
-                <template v-if="brandView">
-                  <p class="section-label">品牌词与非品牌词分离</p>
-                  <el-alert
-                    v-if="!brandView.applicable"
-                    :title="brandView.note"
-                    type="info"
-                    :closable="false"
-                    class="block-gap"
-                  />
-                  <template v-else>
-                    <el-alert :title="brandView.note" type="info" :closable="false" class="block-gap" />
-                    <ul class="plain-list">
-                      <li v-for="item in brandView.interpretation" :key="item">{{ item }}</li>
-                    </ul>
-                    <p class="hint">所需补充证据：{{ brandView.evidenceRequired.join('、') }}</p>
-                    <el-table :data="brandView.rows" size="small" stripe>
-                      <el-table-column prop="currency" label="币种" min-width="70" />
-                      <el-table-column prop="window" label="归因窗口" min-width="90" />
-                      <el-table-column prop="segment" label="分组" min-width="90" />
-                      <el-table-column prop="groupCount" label="分组数" min-width="80" align="right" />
-                      <el-table-column prop="spend" label="花费" min-width="100" align="right" />
-                      <el-table-column prop="attributedSales" label="归因销售" min-width="110" align="right" />
-                      <el-table-column prop="acos" label="ACOS" min-width="85" align="right" />
-                      <el-table-column prop="roas" label="ROAS" min-width="80" align="right" />
-                      <el-table-column prop="rowMeanAcos" label="错误行均值 ACOS" min-width="130" align="right" />
-                    </el-table>
-                  </template>
-                </template>
-
-                <template v-if="searchTermView">
-                  <p class="section-label">搜索词审核边界</p>
-                  <el-alert
-                    :title="`${searchTermView.statusLabel}：${searchTermView.note}`"
-                    :description="searchTermView.escalation"
-                    :type="searchTermView.statusTagType === 'warning' ? 'warning' : 'info'"
-                    :closable="false"
-                    class="block-gap"
-                  />
-                  <el-table :data="searchTermView.rows" size="small" stripe>
-                    <el-table-column prop="term" label="搜索词" min-width="180" />
-                    <el-table-column prop="statusLabel" label="审核结论" min-width="130" />
-                    <el-table-column prop="flags" label="合规线索" min-width="220" />
-                    <el-table-column prop="note" label="说明" min-width="280" show-overflow-tooltip />
-                  </el-table>
-                </template>
-
-                <el-alert
-                  v-for="(note, index) in decisionResult.notes || []"
-                  :key="`${index}-${note}`"
-                  :title="note"
-                  type="info"
-                  :closable="false"
-                  class="block-gap"
-                />
               </template>
-              <el-empty
-                v-else
-                description="点击「生成诊断与决策」查看诊断方向与经营模式决策"
-                :image-size="56"
-              />
-              <p class="hint decision-explain-hint">
-                解释优先调用 LLM 生成；未启用、调用失败、空结果或数字校验不通过时降级为确定性模板兜底，不改数字。
-              </p>
-            </el-card>
-          </template>
-        </div>
-      </el-tab-pane>
-
-      <el-tab-pane label="实验单" name="experiments">
-        <div class="tab-body">
-          <el-card v-if="canRun" shadow="never">
-            <template #header>
-              <strong>新建单变量实验单（只生成建议与审批记录，平台不执行广告修改）</strong>
             </template>
-            <div v-if="experimentError" class="inline-error" role="alert">
-              <span>提交实验单失败：{{ experimentError }}</span>
-            </div>
-            <div class="demo-cases">
-              <span class="demo-label">演示案例（点击填入）：</span>
-              <el-button
-                v-for="item in ADS_EXPERIMENT_DEMO_CASES"
-                :key="item.key"
-                size="small"
-                plain
-                @click="applyExperimentDemo(item)"
-              >
-                {{ item.label }}
-              </el-button>
-            </div>
-            <el-form
-              :model="experimentForm"
-              label-position="top"
-              class="experiment-form"
-              @submit.prevent="handleCreateExperiment"
-            >
-              <el-form-item label="实验对象类型" :error="experimentErrors.objectType">
-                <el-select v-model="experimentForm.objectType" class="full-width">
-                  <el-option
-                    v-for="option in ADS_OBJECT_TYPE_OPTIONS"
-                    :key="option.value"
-                    :label="option.label"
-                    :value="option.value"
-                  />
-                </el-select>
-              </el-form-item>
-              <el-form-item label="实验对象" :error="experimentErrors.objectKey">
-                <el-input v-model="experimentForm.objectKey" placeholder="如关键词/活动/搜索词" />
-              </el-form-item>
-              <el-form-item label="活动 ID（可选）">
-                <el-input v-model="experimentForm.campaignId" placeholder="可选" clearable />
-              </el-form-item>
-              <el-form-item label="现状" :error="experimentErrors.currentState">
-                <el-input v-model="experimentForm.currentState" placeholder="如 ACOS 24%，点击 120" />
-              </el-form-item>
-              <el-form-item label="唯一主因素" :error="experimentErrors.changeFactor">
-                <el-select v-model="experimentForm.changeFactor" class="full-width">
-                  <el-option
-                    v-for="option in ADS_CHANGE_FACTOR_OPTIONS"
-                    :key="option.value"
-                    :label="option.label"
-                    :value="option.value"
-                  />
-                </el-select>
-              </el-form-item>
-              <el-form-item label="唯一主改动" :error="experimentErrors.primaryChange">
-                <el-input v-model="experimentForm.primaryChange" placeholder="一次只改一个主因素" />
-              </el-form-item>
-              <el-form-item label="主指标" :error="experimentErrors.primaryMetric">
-                <el-input v-model="experimentForm.primaryMetric" placeholder="如 acos / roas" />
-              </el-form-item>
-              <el-form-item label="守护指标（逗号分隔）" :error="experimentErrors.guardrailMetrics">
-                <el-input v-model="experimentForm.guardrailMetrics" placeholder="clicks, attributed_orders" />
-              </el-form-item>
-              <el-form-item label="预算上限（分）" :error="experimentErrors.budgetCapCents">
-                <el-input-number v-model="experimentForm.budgetCapCents" :min="0" :step="1000" class="full-width" />
-              </el-form-item>
-              <el-form-item label="停止线" :error="experimentErrors.stopLine">
-                <el-input v-model="experimentForm.stopLine" placeholder="如点击连续 3 天下降 30%" />
-              </el-form-item>
-              <el-form-item label="负责人" :error="experimentErrors.owner">
-                <el-input v-model="experimentForm.owner" placeholder="负责人" />
-              </el-form-item>
-              <el-form-item label="回退动作" :error="experimentErrors.rollbackAction">
-                <el-input v-model="experimentForm.rollbackAction" placeholder="如恢复原竞价" />
-              </el-form-item>
-              <el-form-item label="为什么改" :error="experimentErrors.reason">
-                <el-input
-                  v-model="experimentForm.reason"
-                  placeholder="如降低无效花费，提升 ACOS 表现"
-                />
-              </el-form-item>
-              <el-form-item label="观察多久" :error="experimentErrors.observationWindow">
-                <el-input
-                  v-model="experimentForm.observationWindow"
-                  placeholder="如观察 7 天，期间不做其他改动"
-                />
-              </el-form-item>
-              <el-form-item label="干扰说明（逗号分隔，可选）">
-                <el-input v-model="experimentForm.interferenceNotes" placeholder="如 大促, 缺货" />
-              </el-form-item>
-              <el-form-item label="观察限制（逗号分隔，可选）">
-                <el-input v-model="experimentForm.observationLimits" placeholder="留空使用默认观察限制" />
-              </el-form-item>
-              <el-form-item label=" " class="filter-actions">
-                <el-button type="primary" native-type="submit" :loading="experimentSubmitting">
-                  提交实验单
-                </el-button>
-              </el-form-item>
-            </el-form>
-          </el-card>
-
-          <el-card shadow="never">
-            <template #header>
-              <div class="card-header">
-                <strong>实验单列表</strong>
-                <el-button size="small" :loading="experimentLoading" @click="loadExperiments">
-                  刷新
-                </el-button>
-              </div>
-            </template>
-            <div v-if="experimentListError" class="inline-error" role="alert">
-              <span>加载实验单失败：{{ experimentListError }}</span>
-              <el-button size="small" @click="loadExperiments">重新加载</el-button>
-            </div>
-            <template v-else>
-              <el-table
-                v-if="experimentRows.length"
-                v-loading="experimentLoading"
-                :data="experimentRows"
-                size="small"
-                stripe
-              >
-                <el-table-column prop="experimentId" label="实验单" min-width="150" show-overflow-tooltip />
-                <el-table-column prop="objectLabel" label="对象" min-width="170" show-overflow-tooltip />
-                <el-table-column prop="factorLabel" label="主因素" min-width="80" />
-                <el-table-column prop="primaryChange" label="唯一主改动" min-width="200" show-overflow-tooltip />
-                <el-table-column label="状态" min-width="90">
-                  <template #default="{ row }">
-                    <el-tag :type="row.statusTagType" size="small">{{ row.statusLabel }}</el-tag>
-                  </template>
-                </el-table-column>
-                <el-table-column prop="owner" label="负责人" min-width="90" />
-                <el-table-column prop="createdBy" label="创建人" min-width="80" />
-                <el-table-column prop="createdAt" label="创建时间" min-width="160" />
-                <el-table-column label="操作" min-width="230" fixed="right">
-                  <template #default="{ row }">
-                    <el-button link type="primary" @click="openExperiment(row.experimentId)">查看</el-button>
-                    <el-button
-                      v-if="canApprove && row.status === 'pending_approval'"
-                      link
-                      type="success"
-                      :loading="actingId === row.experimentId"
-                      @click="decideExperiment(row, true)"
-                    >
-                      通过
-                    </el-button>
-                    <el-button
-                      v-if="canApprove && row.status === 'pending_approval'"
-                      link
-                      type="danger"
-                      :loading="actingId === row.experimentId"
-                      @click="decideExperiment(row, false)"
-                    >
-                      驳回
-                    </el-button>
-                    <el-button link type="warning" @click="attemptExecute(row)">尝试执行</el-button>
-                  </template>
-                </el-table-column>
-              </el-table>
-              <el-empty v-else-if="!experimentLoading" description="暂无实验单" :image-size="56" />
-              <div v-if="experimentTotal > 0" class="pagination-bar">
-                <el-pagination
-                  :current-page="experimentPage"
-                  :page-size="experimentPageSize"
-                  :total="experimentTotal"
-                  layout="total, prev, pager, next"
-                  background
-                  @current-change="handleExperimentPageChange"
-                />
-              </div>
-              <el-alert
-                title="平台不执行真实广告修改：未审批的实验单尝试执行会被拒绝；审批通过后仍需外部人工在广告平台操作。"
-                type="info"
-                :closable="false"
-                class="block-gap"
-              />
-            </template>
-          </el-card>
-
-          <el-card v-if="selectedExperiment" shadow="never">
-            <template #header>
-              <strong>实验单详情：{{ selectedExperiment.experimentId }}</strong>
-            </template>
-            <el-descriptions :column="2" border size="small">
-              <el-descriptions-item label="对象">
-                {{ selectedExperiment.objectType }} / {{ selectedExperiment.objectKey }}
-              </el-descriptions-item>
-              <el-descriptions-item label="活动 ID">{{ selectedExperiment.campaignId || '—' }}</el-descriptions-item>
-              <el-descriptions-item label="现状">{{ selectedExperiment.currentState }}</el-descriptions-item>
-              <el-descriptions-item label="唯一主因素">
-                {{ selectedExperiment.changeFactor }}
-              </el-descriptions-item>
-              <el-descriptions-item label="唯一主改动">{{ selectedExperiment.primaryChange }}</el-descriptions-item>
-              <el-descriptions-item label="主指标">{{ selectedExperiment.primaryMetric }}</el-descriptions-item>
-              <el-descriptions-item label="守护指标">
-                {{ (selectedExperiment.guardrailMetrics || []).join('、') || '—' }}
-              </el-descriptions-item>
-              <el-descriptions-item label="预算上限（分）">
-                {{ selectedExperiment.budgetCapCents }}
-              </el-descriptions-item>
-              <el-descriptions-item label="停止线">{{ selectedExperiment.stopLine }}</el-descriptions-item>
-              <el-descriptions-item label="负责人">{{ selectedExperiment.owner }}</el-descriptions-item>
-              <el-descriptions-item label="回退动作">{{ selectedExperiment.rollbackAction }}</el-descriptions-item>
-              <el-descriptions-item label="为什么改">
-                {{ selectedExperiment.reason || '—' }}
-              </el-descriptions-item>
-              <el-descriptions-item label="观察多久">
-                {{ selectedExperiment.observationWindow || '—' }}
-              </el-descriptions-item>
-              <el-descriptions-item label="状态">
-                {{ selectedExperiment.status }}
-              </el-descriptions-item>
-              <el-descriptions-item label="干扰说明">
-                {{ (selectedExperiment.interferenceNotes || []).join('、') || '—' }}
-              </el-descriptions-item>
-              <el-descriptions-item label="观察限制" :span="2">
-                {{ (selectedExperiment.observationLimits || []).join('；') || '—' }}
-              </el-descriptions-item>
-              <el-descriptions-item label="创建人">{{ selectedExperiment.createdBy }}</el-descriptions-item>
-              <el-descriptions-item label="审批人">
-                {{ selectedExperiment.decidedBy || '—' }}
-              </el-descriptions-item>
-              <el-descriptions-item label="审批备注" :span="2">
-                {{ selectedExperiment.decisionNote || '—' }}
-              </el-descriptions-item>
-            </el-descriptions>
+            <el-alert
+              v-else
+              title="当前结果不是关键词维度，无法按关键词做零曝光/零点击/零归因订单诊断；请先在广告活动分析中选择关键词维度分析。"
+              type="info"
+              :closable="false"
+              show-icon
+            />
           </el-card>
         </div>
       </el-tab-pane>
@@ -920,8 +570,10 @@ import {
   explainAdAnalysis,
   fetchAdAnalyses,
   fetchAdAnalysis,
+  fetchAdCampaigns,
   fetchAdExperiment,
   fetchAdExperiments,
+  fetchAdOverview,
   rejectAdExperiment
 } from '@/api/adsOperations'
 import { fetchDemoDecision } from '@/api/supplyChain'
@@ -931,6 +583,7 @@ import { formatDateTime } from '@/utils/format'
 import {
   ADS_CHANGE_FACTOR_OPTIONS,
   ADS_CURRENCY_OPTIONS,
+  ADS_DIMENSION_LABELS,
   ADS_DIMENSION_OPTIONS,
   ADS_DEMO_CASES,
   ADS_DECISION_DEMO_CASES,
@@ -939,15 +592,19 @@ import {
   ADS_OPERATING_MODE_OPTIONS,
   ADS_WINDOW_OPTIONS,
   applyInventoryPrefill,
+  buildActivityBuckets,
   buildAnalysisListRows,
   buildBlockedRows,
   buildBrandSeparationView,
   buildBudgetCapRows,
+  buildCampaignOptions,
   buildContributionPrefillFromProfit,
   hasInventoryPrefillValues,
   buildDecisionPayload,
   buildDiagnosisRows,
   buildDrilldownPayload,
+  buildKeywordAnomalies,
+  buildOverviewView,
   buildExperimentRows,
   buildExplanationView,
   buildGroupRows,
@@ -970,15 +627,39 @@ import {
 } from '@/utils/adsOperations'
 
 const store = useUserStore()
-const activeTab = ref('analysis')
+const activeTab = ref('overview')
 const demoMode = ref(false)
 
-/** 切换广告分析数据源（真实 ERP / 本地演示模拟数据），并清空当前结果。 */
+// 广告经营总览状态
+const overviewData = ref(null)
+const overviewLoading = ref(false)
+const overviewError = ref('')
+const overviewView = computed(() => buildOverviewView(overviewData.value))
+
+// 广告活动分析：活动精确查询与 ERP 活动下拉
+const campaignQueryId = ref('')
+const selectedCampaignId = ref('')
+const campaigns = ref([])
+const campaignsLoading = ref(false)
+const campaignsError = ref('')
+const campaignsLoaded = ref(false)
+const campaignOptions = computed(() => buildCampaignOptions(campaigns.value))
+
+/** 切换广告分析数据源（真实 ERP / 本地演示模拟数据），并清空当前结果与总览/活动缓存。 */
 function toggleDemoMode() {
   demoMode.value = !demoMode.value
   result.value = null
   decisionResult.value = null
   errorMessage.value = ''
+  overviewData.value = null
+  overviewError.value = ''
+  campaigns.value = []
+  campaignsError.value = ''
+  campaignsLoaded.value = false
+  campaignQueryId.value = ''
+  selectedCampaignId.value = ''
+  loadOverview()
+  if (activeTab.value === 'analysis') loadCampaigns()
 }
 
 const filters = reactive({
@@ -1075,6 +756,54 @@ const canRun = computed(() => canRunAdsAnalysis(store.role))
 const canApprove = computed(() => canApproveAdsExperiment(store.role))
 const canDelete = computed(() => canDeleteAdsAnalysis(store.role))
 const deletingId = ref('')
+const activityBuckets = computed(() => buildActivityBuckets(result.value))
+const anomalyView = computed(() => buildKeywordAnomalies(result.value))
+const activityCampaignId = computed(() => {
+  const queryId = result.value?.query?.campaignId
+  if (queryId) return String(queryId)
+  const groupId = result.value?.groups?.[0]?.group?.campaignId
+  return groupId ? String(groupId) : ''
+})
+const activityDimensionLabel = computed(() => {
+  const dimension = result.value?.query?.dimension || 'keywords'
+  return ADS_DIMENSION_LABELS[dimension] || dimension
+})
+const activityTitle = computed(() =>
+  activityCampaignId.value
+    ? `活动 ${activityCampaignId.value} · ${activityDimensionLabel.value}汇总`
+    : `分析结果 · ${activityDimensionLabel.value}`
+)
+const activityMetaText = computed(() => {
+  const createdAt = result.value?.createdAt
+  if (typeof createdAt === 'string' && createdAt.trim()) {
+    const text = createdAt.trim().replace('T', ' ')
+    const utcText = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(text) ? text.slice(0, 16) : text
+    return `查询时间 ${utcText} UTC`
+  }
+  return ''
+})
+const activityQueryText = computed(() => {
+  const campaignName = result.value?.groups?.[0]?.group?.campaignName || ''
+  const parts = []
+  if (activityCampaignId.value) parts.push(`活动 ${activityCampaignId.value}`)
+  if (campaignName) parts.push(campaignName)
+  if (result.value?.analysisId) parts.push(`分析 ID ${result.value.analysisId}`)
+  return parts.join(' · ')
+})
+const anomalyTitle = computed(() =>
+  activityCampaignId.value
+    ? `活动 ${activityCampaignId.value} · 以下为调查方向，样本不足时应继续观察。`
+    : '广告异常诊断 · 以下为调查方向，样本不足时应继续观察。'
+)
+const anomalySubtitle = computed(() => {
+  const summary = anomalyView.value
+  if (!result.value) return ''
+  const count = Array.isArray(result.value?.groups) ? result.value.groups.length : 0
+  const base = `来源分析 ${result.value?.analysisId || '—'} · 关键词 ${count} 组`
+  if (!summary.available) return base
+  if (!summary.anomalies.length) return base
+  return `${base} · 异常线索 ${summary.anomalies.length} 条`
+})
 const canGenerateDecision = computed(
   () => canRun.value && result.value?.kind !== 'decision'
 )
@@ -1157,6 +886,98 @@ async function runAnalyze(payload) {
   } finally {
     loading.value = false
   }
+}
+
+/**
+ * 加载广告经营总览（ERP 全局汇总）。
+ * @returns {Promise<void>} 无返回值。
+ */
+async function loadOverview() {
+  if (overviewLoading.value) return
+  overviewLoading.value = true
+  overviewError.value = ''
+  try {
+    overviewData.value = await fetchAdOverview(
+      { demoData: demoMode.value },
+      { silent: true }
+    )
+  } catch (err) {
+    overviewData.value = null
+    overviewError.value = err?.message || '请稍后重试'
+  } finally {
+    overviewLoading.value = false
+  }
+}
+
+/**
+ * 加载 ERP 广告活动下拉列表（第一页去重）。
+ * @returns {Promise<void>} 无返回值。
+ */
+async function loadCampaigns() {
+  if (campaignsLoading.value) return
+  campaignsLoading.value = true
+  campaignsError.value = ''
+  try {
+    const data = await fetchAdCampaigns(
+      { limit: 100, demoData: demoMode.value },
+      { silent: true }
+    )
+    campaigns.value = Array.isArray(data?.items) ? data.items : []
+    campaignsLoaded.value = true
+  } catch (err) {
+    campaigns.value = []
+    campaignsError.value = err?.message || '请稍后重试'
+  } finally {
+    campaignsLoading.value = false
+  }
+}
+
+/**
+ * 按活动 ID 发起关键词汇总分析（清空日期/其他筛选，保留关键词维度）。
+ * @param {string} campaignId 活动 ID。
+ * @returns {Promise<void>} 无返回值。
+ */
+async function runCampaignAnalysis(campaignId) {
+  if (!canRun.value || loading.value) return
+  Object.assign(filters, {
+    dimension: 'keywords',
+    dateFrom: '',
+    dateTo: '',
+    storeId: '',
+    campaignId: String(campaignId),
+    sku: '',
+    currency: '',
+    attributionWindowDays: null
+  })
+  errors.value = {}
+  await handleAnalyze()
+}
+
+/**
+ * 点击「查询」按钮：使用输入的活动 ID 精确查询。
+ * @returns {Promise<void>} 无返回值。
+ */
+async function handleCampaignQuery() {
+  const id = String(campaignQueryId.value || '').trim()
+  if (!id) {
+    ElMessage.warning('请输入活动 ID')
+    return
+  }
+  selectedCampaignId.value = campaignOptions.value.some((item) => item.value === id)
+    ? id
+    : ''
+  await runCampaignAnalysis(id)
+}
+
+/**
+ * 选择 ERP 广告活动下拉项后立即查询。
+ * @param {string} campaignId 活动 ID。
+ * @returns {Promise<void>} 无返回值。
+ */
+async function handleCampaignSelect(campaignId) {
+  if (!campaignId) return
+  campaignQueryId.value = String(campaignId)
+  await runCampaignAnalysis(String(campaignId))
 }
 
 /**
@@ -1258,6 +1079,11 @@ async function openAnalysis(analysisId) {
     const loaded = resolveLoadedSnapshotState(snapshot)
     decisionResult.value = loaded.decisionResult
     explanation.value = loaded.explanation
+    const campaignId = snapshot?.query?.campaignId
+    if (campaignId) {
+      campaignQueryId.value = String(campaignId)
+      selectedCampaignId.value = String(campaignId)
+    }
     ElMessage.success(`已载入分析 ${analysisId}`)
   } catch (err) {
     errorMessage.value = err?.message || '加载分析详情失败'
@@ -1640,7 +1466,17 @@ async function handleExperimentPageChange(nextPage) {
   await loadExperiments()
 }
 
+watch(activeTab, (tab) => {
+  if (tab === 'overview' && !overviewData.value && !overviewLoading.value) {
+    loadOverview()
+  }
+  if (tab === 'analysis' && !campaignsLoaded.value && !campaignsLoading.value) {
+    loadCampaigns()
+  }
+})
+
 onMounted(() => {
+  loadOverview()
   loadList()
   loadExperiments()
 })
@@ -1689,6 +1525,90 @@ onMounted(() => {
 .ads-page .el-card {
   border-radius: 12px;
   border-color: #e6e8eb;
+}
+.overview-meta {
+  margin: 0 0 14px;
+}
+.overview-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 14px;
+  margin-bottom: 14px;
+}
+.overview-card-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border: 1px solid #e6e8eb;
+  border-radius: 10px;
+  background: #fafbfc;
+}
+.overview-label {
+  color: #697483;
+  font-size: 12px;
+}
+.overview-value {
+  font-size: 22px;
+  font-weight: 600;
+  color: #1f2d3d;
+}
+.overview-note {
+  color: #8a94a6;
+  font-size: 11px;
+}
+.campaign-search-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.campaign-id-input {
+  max-width: 420px;
+}
+.campaign-select-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.campaign-select {
+  flex: 1;
+  max-width: 560px;
+}
+.advanced-collapse {
+  margin-bottom: 4px;
+}
+.activity-bucket {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid #eef0f3;
+}
+.bucket-head {
+  margin-bottom: 8px;
+}
+.bucket-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  margin-bottom: 10px;
+  color: #4e5d6c;
+  font-size: 13px;
+}
+.bucket-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px 28px;
+  margin-bottom: 12px;
+}
+.bucket-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.bucket-metric strong {
+  font-size: 18px;
+  color: #1f2d3d;
 }
 .filter-form {
   display: grid;

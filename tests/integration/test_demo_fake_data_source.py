@@ -205,7 +205,9 @@ def test_ads_demo_adapter_covers_dimensions_filters_and_comparison() -> None:
         date_to=date(2025, 11, 30),
     )
     result = adapter.fetch_traffic(query)
-    assert len(result.rows) == 7
+    assert len(result.rows) == 9
+    assert any(row.impressions == 0 for row in result.rows)
+    assert any(row.clicks == 0 and row.impressions > 0 for row in result.rows)
     assert any(row.currency is None for row in result.rows)
     assert any(row.attribution_window_days is None for row in result.rows)
     assert result.rows[0].store_name == "演示店铺 A"
@@ -239,6 +241,35 @@ def test_ads_demo_adapter_covers_dimensions_filters_and_comparison() -> None:
     assert report.granularity == "month"
     assert report.source_count == 3
     assert report.rows
+
+
+def test_ads_demo_missing_field_samples_isolated_in_campaign_103() -> None:
+    """缺字段样例只在活动 103；活动 101 保持干净，仅保留正常与零曝光/零点击样例。"""
+    adapter = DemoFakeAdTrafficRepository()
+    dates = {"date_from": date(2025, 11, 1), "date_to": date(2025, 11, 30)}
+
+    clean = adapter.fetch_traffic(
+        AdTrafficQuery(dimension=AdDimension.KEYWORDS, campaign_id="101", **dates)
+    )
+    assert clean.rows
+    assert all(row.currency is not None for row in clean.rows)
+    assert all(row.attribution_window_days is not None for row in clean.rows)
+    assert any(row.impressions == 0 for row in clean.rows)
+    assert any(row.clicks == 0 and row.impressions > 0 for row in clean.rows)
+
+    missing = adapter.fetch_traffic(
+        AdTrafficQuery(dimension=AdDimension.KEYWORDS, campaign_id="103", **dates)
+    )
+    assert {row.campaign_name for row in missing.rows} == {"演示活动-数据缺失样例"}
+    assert any(row.currency is None for row in missing.rows)
+    assert any(row.attribution_window_days is None for row in missing.rows)
+
+    campaigns = adapter.fetch_campaigns(limit=100)
+    assert [(item.campaign_id, item.campaign_name) for item in campaigns] == [
+        (101, "演示活动-宠物饮水机"),
+        (102, "演示活动-猫砂盆"),
+        (103, "演示活动-数据缺失样例"),
+    ]
 
 
 def test_ads_service_marks_demo_and_saves_complete_snapshot(

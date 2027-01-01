@@ -10,9 +10,10 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
 
 from contexts.ads_operations.domain.models import (
     AdDimension,
@@ -935,3 +936,29 @@ def review_search_terms(
         ),
         escalation="提交合规/广告运营人工复核后再决定是否调整投放。",
     )
+
+
+def extract_report_metrics(report: Any) -> list[dict[str, str]]:
+    """解析 ERP ad-report.metrics 的 [标签, 值, 说明] 列表为 {label, value, note}。
+
+    仅接受非空标签与值的项；缺失或非法项跳过，不伪造指标。
+    """
+    raw = getattr(report, "metrics", None)
+    if not isinstance(raw, (list, tuple)):
+        return []
+    result: list[dict[str, str]] = []
+    for item in raw:
+        if isinstance(item, Mapping):
+            label = str(item.get("label") or item.get("name") or "").strip()
+            value = str(item.get("value") or "").strip()
+            note = str(item.get("note") or item.get("description") or "").strip()
+        elif isinstance(item, (list, tuple)) and len(item) >= 2:
+            label = str(item[0] if item[0] is not None else "").strip()
+            value = str(item[1] if item[1] is not None else "").strip()
+            note = str(item[2] if len(item) >= 3 and item[2] is not None else "").strip()
+        else:
+            continue
+        if not label or not value:
+            continue
+        result.append({"label": label, "value": value, "note": note})
+    return result

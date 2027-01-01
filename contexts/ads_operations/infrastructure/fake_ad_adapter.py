@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contexts.ads_operations.domain.models import (
+    AdCampaign,
     AdDimension,
     AdReportSummary,
     AdTrafficFetchResult,
@@ -92,6 +93,34 @@ class FakeAdTrafficRepository:
         if self.report is not None:
             return self.report
         return AdReportSummary(granularity=granularity)
+
+    def count_traffic_records(self) -> int:
+        """返回记录数（可注入异常）。"""
+        self.calls.append(("count_traffic_records", {}))
+        error = self.errors.get("count_traffic_records")
+        if error is not None:
+            raise error
+        return len(self.rows)
+
+    def fetch_campaigns(self, limit: int = 100) -> list[AdCampaign]:
+        """从内存行按 campaign_id 去重保序返回活动列表（可注入异常）。"""
+        self.calls.append(("fetch_campaigns", {"limit": limit}))
+        error = self.errors.get("fetch_campaigns")
+        if error is not None:
+            raise error
+        seen: set[int] = set()
+        campaigns: list[AdCampaign] = []
+        for row in self.rows:
+            campaign_id = int(row.campaign_id or 0)
+            if campaign_id <= 0 or campaign_id in seen:
+                continue
+            seen.add(campaign_id)
+            campaigns.append(
+                AdCampaign(campaign_id=campaign_id, campaign_name=row.campaign_name or "")
+            )
+            if len(campaigns) >= max(0, limit):
+                break
+        return campaigns
 
 
 def sample_ad_rows(dimension: AdDimension = AdDimension.KEYWORDS) -> list[AdTrafficRow]:

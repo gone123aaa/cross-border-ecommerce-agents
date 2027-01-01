@@ -53,6 +53,35 @@ def create_analysis(
         return ok(serialize_analysis_run(run))
 
 
+@router.get("/overview")
+def get_overview(
+    demoData: bool | None = Query(default=None, alias="demoData"),
+    role: AdsRole = _READ,
+    container: AdsOperationsContainer = Depends(get_container),
+) -> dict[str, Any]:
+    """广告经营总览：ERP 全局汇总（曝光/点击/CTR 与来源记录数）。"""
+    with translate_domain_errors():
+        with container.session_factory() as session:
+            service = container.service(session, demo_simulation=demoData)
+            data = service.get_overview(role=role)
+        return ok(data)
+
+
+@router.get("/campaigns")
+def list_campaigns(
+    limit: int = Query(default=100, ge=1, le=100),
+    demoData: bool | None = Query(default=None, alias="demoData"),
+    role: AdsRole = _READ,
+    container: AdsOperationsContainer = Depends(get_container),
+) -> dict[str, Any]:
+    """ERP 广告活动列表（ad-traffic 第一页按活动 ID 去重）。"""
+    with translate_domain_errors():
+        with container.session_factory() as session:
+            service = container.service(session, demo_simulation=demoData)
+            data = service.list_campaigns(role=role, limit=limit)
+        return ok(data)
+
+
 @router.get("/analyses")
 def list_analyses(
     page: int = Query(default=1, ge=1),

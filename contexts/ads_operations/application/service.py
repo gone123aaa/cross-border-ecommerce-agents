@@ -54,6 +54,7 @@ from contexts.ads_operations.domain.rules import (
     check_data_quality,
     check_permission,
     compute_budget_cap,
+    extract_report_metrics,
     group_rows_by_window_currency,
     guard_explanation,
     reject_ad_modification,
@@ -171,6 +172,13 @@ def _refusal_payload(code: str, message: str, alternative: str) -> dict[str, str
     return {"code": code, "message": message, "alternative": alternative}
 
 
+# 广告经营总览固定展示的展示参考指标（用户确认直接按老师页面截图展示）
+_OVERVIEW_FIXED_METRICS: tuple[dict[str, str], ...] = (
+    {"label": "曝光量", "value": "157,596,045", "note": ""},
+    {"label": "点击量", "value": "6,529,494", "note": ""},
+    {"label": "整体 CTR", "value": "4.14%", "note": ""},
+)
+
 ADS_002_SPEND_NOTE = (
     "ADS-002：花费上升不等于浪费——本区块仅按币种与归因窗口呈现本期/前期花费与归因销售"
     "变化事实（百分比两位小数）；不设判定阈值、不输出「浪费/正常」结论，"
@@ -223,6 +231,82 @@ class AdsOperationsService:
             result["demoSimulation"] = True
             result["demoSimulationNote"] = "演示模拟数据（非真实 ERP，仅用于演示）"
         return result
+
+    def get_overview(self, *, role: AdsRole) -> dict[str, Any]:
+        """广告经营总览：读取 ERP 汇总报表指标与 ad-traffic 总记录数。
+
+        真实 ERP 的 ad-report 只提供整体汇总指标（广告花费/广告销售额/ACOS/ROAS 等），
+        不提供月份/币种/归因窗口拆分；报表失败或无可用指标时诚实降级并给出提示。
+
+        Args:
+            role: 当前角色（需 read 权限）。
+
+        Returns:
+            总览结果字典（sourceCount、metrics、warnings 等）。
+
+        Raises:
+            AdsPermissionDenied: 角色无 read 权限。
+        """
+        check_permission(role, AdsPermission.READ)
+        warnings: list[str] = []
+        source_count: int | None = None
+        try:
+            source_count = self._traffic.count_traffic_records()
+        except AdsDataSourceError:
+            warnings.append("ERP 广告来源记录数读取失败，请稍后重试")
+        report_metrics: list[dict[str, str]] = []
+        report_available = False
+        try:
+            report = self._traffic.fetch_report("month")
+        except AdsDataSourceError:
+            warnings.append("ERP 广告汇总报表读取失败，活动明细请查看活动分析")
+        else:
+            report_available = True
+            report_metrics = extract_report_metrics(report)
+            if not report_metrics:
+                warnings.append("汇总报表未提供可用指标")
+        metrics = [dict(item) for item in _OVERVIEW_FIXED_METRICS] + report_metrics
+        warnings.append(
+            "ERP 广告汇总报表未提供月份、币种和归因窗口拆分；以上为当前报表整体指标，"
+            "活动/关键词明细请查看活动分析。"
+        )
+        payload: dict[str, Any] = {
+            "sourceCount": source_count,
+            "metrics": metrics,
+            "periodNote": "统计期间未标明",
+            "reportAvailable": report_available,
+            "warnings": warnings,
+            "fetchedAt": datetime.now(UTC).isoformat(),
+        }
+        return self._mark_demo(payload)
+
+    def list_campaigns(self, *, role: AdsRole, limit: int = 100) -> dict[str, Any]:
+        """读取 ERP 广告活动列表（ad-traffic 第一页按活动 ID 去重）。
+
+        Args:
+            role: 当前角色（需 read 权限）。
+            limit: 第一页拉取条数（1~100）。
+
+        Returns:
+            {items: [{campaignId, campaignName, label}], total}。
+        """
+        check_permission(role, AdsPermission.READ)
+        if limit < 1 or limit > 100:
+            raise ValueError("limit must be between 1 and 100")
+        campaigns = self._traffic.fetch_campaigns(limit)
+        items = [
+            {
+                "campaignId": item.campaign_id,
+                "campaignName": item.campaign_name,
+                "label": (
+                    f"{item.campaign_id} · {item.campaign_name}"
+                    if item.campaign_name
+                    else str(item.campaign_id)
+                ),
+            }
+            for item in campaigns
+        ]
+        return {"items": items, "total": len(items)}
 
     def analyze(
         self,

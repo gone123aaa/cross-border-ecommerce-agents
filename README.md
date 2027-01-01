@@ -112,7 +112,7 @@ cd frontend && npm test && npm run lint && npm run build
 
 ## 接口与契约
 
-- 后端 HTTP 接口统一挂载在 `/api/v1` 下，当前共 **67** 个操作：
+- 后端 HTTP 接口统一挂载在 `/api/v1` 下，当前共 **69** 个操作：
   - `/api/v1/auth/*`：登录、登出、当前用户、管理员切换演示身份
   - `/api/v1/supply-chain/*`：补货决策、补货扫描、闭环运行、草稿、审批、采购单、动作账本、策略版本、演示数据重置
   - `/api/v1/product-research/*`：调研发起/历史/详情/删除、缓存管理

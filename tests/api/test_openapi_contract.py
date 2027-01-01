@@ -65,6 +65,8 @@ FROZEN_ROUTES = {
     ("get", "/api/v1/platform/control-plane/policy-versions"),
     ("delete", "/api/v1/platform/control-plane/policy-versions/{version}"),
     ("post", "/api/v1/ads-operations/analyses"),
+    ("get", "/api/v1/ads-operations/overview"),
+    ("get", "/api/v1/ads-operations/campaigns"),
     ("get", "/api/v1/ads-operations/analyses"),
     ("get", "/api/v1/ads-operations/analyses/{analysisId}"),
     ("delete", "/api/v1/ads-operations/analyses/{analysisId}"),

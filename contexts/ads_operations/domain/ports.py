@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Protocol, runtime_checkable
 
 from contexts.ads_operations.domain.models import (
+    AdCampaign,
     AdReportSummary,
     AdTrafficFetchResult,
     AdTrafficQuery,
@@ -23,6 +24,14 @@ class AdTrafficRepository(Protocol):
 
     def fetch_report(self, granularity: str = "month") -> AdReportSummary:
         """读取广告汇总报表（granularity: month/day）。"""
+        ...
+
+    def count_traffic_records(self) -> int:
+        """读取广告事实总记录数（ad-traffic 首页 total，不拉取全部行）。"""
+        ...
+
+    def fetch_campaigns(self, limit: int = 100) -> list[AdCampaign]:
+        """读取 ad-traffic 第一页并按活动 ID 去重，返回活动列表项。"""
         ...
 
 

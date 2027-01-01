@@ -13,6 +13,198 @@ import {
 } from './format.js'
 import { STOP_REASON_LABELS } from './supplyChain.js'
 
+/**
+ * 整理广告经营总览展示数据（ERP 全局汇总来源记录数与 ad-report.metrics 整体指标）。
+ *
+ * @param {Record<string, unknown>|null|undefined} data 总览接口返回数据。
+ * @returns {{ headerText: string, cards: Array<{ key: string, label: string, value: string, note: string }>, warnings: string[], fetchedAt: string }} 总览视图。
+ */
+export function buildOverviewView(data) {
+  const source = data && typeof data === 'object' ? data : {}
+  const hasCount =
+    source.sourceCount !== null && source.sourceCount !== undefined && source.sourceCount !== ''
+  const periodNote = formatText(source.periodNote, '统计期间未标明')
+  const metrics = Array.isArray(source.metrics) ? source.metrics : []
+  const cards = metrics
+    .filter((item) => item && typeof item === 'object')
+    .map((item, index) => ({
+      key: `metric-${index}`,
+      label: formatText(item.label),
+      value: formatText(item.value),
+      note: formatText(item.note, '')
+    }))
+    .filter((item) => item.label && item.value)
+  return {
+    headerText: hasCount
+      ? `ERP 全局汇总 · ${formatInteger(source.sourceCount)} 条来源记录 · ${periodNote}`
+      : `ERP 全局汇总 · 来源记录数未知 · ${periodNote}`,
+    cards,
+    warnings: Array.isArray(source.warnings)
+      ? source.warnings.map((item) => formatText(item)).filter(Boolean)
+      : [],
+    fetchedAt: formatText(source.fetchedAt, '')
+  }
+}
+
+/**
+ * 整理 ERP 广告活动下拉选项（去重保序，统一 value 为字符串）。
+ *
+ * @param {Array<object>|{ items?: Array<object> }|null|undefined} data 活动列表接口返回数据。
+ * @returns {Array<{ value: string, label: string, campaignId: string, campaignName: string }>} 下拉选项。
+ */
+export function buildCampaignOptions(data) {
+  const items = Array.isArray(data)
+    ? data
+    : Array.isArray(data?.items)
+      ? data.items
+      : []
+  const seen = new Set()
+  const result = []
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue
+    const rawId = item.campaignId ?? item.campaign_id
+    if (rawId === null || rawId === undefined || String(rawId).trim() === '') continue
+    const id = String(rawId).trim()
+    if (seen.has(id)) continue
+    seen.add(id)
+    const name = formatText(item.campaignName ?? item.campaign_name, '')
+    let label = formatText(item.label, '')
+    if (!label) label = name ? `${id} · ${name}` : id
+    if (!name && label === id) {
+      result.push({ value: id, label, campaignId: id, campaignName: '' })
+    } else {
+      result.push({ value: id, label, campaignId: id, campaignName: name })
+    }
+  }
+  return result
+}
+
+/**
+ * 按币种 + 归因窗口整理活动分析分桶：汇总指标卡、比率指标与明细行（关键词/匹配方式/漏斗与金额）。
+ *
+ * @param {Record<string, unknown>|null|undefined} result 分析结果快照。
+ * @returns {Array<object>} 分桶列表。
+ */
+export function buildActivityBuckets(result) {
+  const weighted = Array.isArray(result?.weightedAggregates) ? result.weightedAggregates : []
+  const groups = Array.isArray(result?.groups) ? result.groups : []
+  return weighted
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => {
+      const currency = formatText(item.currency)
+      const windowDays = item.attributionWindowDays
+      const metrics = item.metrics && typeof item.metrics === 'object' ? item.metrics : {}
+      const bucketGroups = groups.filter(
+        (group) =>
+          group &&
+          typeof group === 'object' &&
+          formatText(group.currency) === currency &&
+          group.attributionWindowDays === windowDays
+      )
+      return {
+        key: `${currency}-${windowDays}`,
+        currency,
+        windowDays,
+        label: `${currency} · ${formatInteger(windowDays)} 天归因`,
+        summaryItems: [
+          { label: '曝光', value: formatInteger(metrics.impressions) },
+          { label: '点击', value: formatInteger(metrics.clicks) },
+          { label: '归因订单', value: formatInteger(metrics.attributedOrders) },
+          { label: '花费', value: formatCents(metrics.spendCents, item.currency) },
+          { label: '归因销售', value: formatCents(metrics.attributedSalesCents, item.currency) }
+        ],
+        metricItems: [
+          { label: 'CTR', value: formatRatioPercent(metrics.ctr) },
+          { label: 'CPC', value: formatMetricNumber(metrics.cpc) },
+          { label: 'CVR', value: formatRatioPercent(metrics.cvr) },
+          { label: 'ACOS', value: formatRatioPercent(metrics.acos) },
+          { label: 'ROAS', value: formatMetricNumber(metrics.roas) }
+        ],
+        rows: bucketGroups.map((group) => {
+          const groupMetrics =
+            group.metrics && typeof group.metrics === 'object' ? group.metrics : {}
+          const info = group.group && typeof group.group === 'object' ? group.group : {}
+          const keyword =
+            group.dimension === 'keywords'
+              ? formatText(info.keywordText, '（自动投放）')
+              : formatText(info.searchTerm || info.placement) || formatText(info.keywordText)
+          return {
+            keyword,
+            matchType: formatText(info.matchType),
+            impressions: formatInteger(groupMetrics.impressions),
+            clicks: formatInteger(groupMetrics.clicks),
+            attributedOrders: formatInteger(groupMetrics.attributedOrders),
+            spend: formatCents(groupMetrics.spendCents, group.currency),
+            attributedSales: formatCents(groupMetrics.attributedSalesCents, group.currency),
+            acos: formatRatioPercent(groupMetrics.acos),
+            roas: formatMetricNumber(groupMetrics.roas)
+          }
+        })
+      }
+    })
+}
+
+/**
+ * 扫描关键词行中的零曝光 / 零点击 / 零归因订单异常，并输出调查方向与所需证据。
+ *
+ * @param {Record<string, unknown>|null|undefined} result 当前分析结果。
+ * @returns {{ available: boolean, anomalies: Array<object>, message: string }} 异常诊断视图。
+ */
+export function buildKeywordAnomalies(result) {
+  const groups = Array.isArray(result?.groups) ? result.groups : []
+  const keywordGroups = groups.filter(
+    (group) =>
+      group &&
+      typeof group === 'object' &&
+      (group.dimension === 'keywords' || (result?.query?.dimension === 'keywords' && !group.dimension))
+  )
+  const anomalies = []
+  for (const group of keywordGroups) {
+    const metrics = group.metrics && typeof group.metrics === 'object' ? group.metrics : {}
+    const info = group.group && typeof group.group === 'object' ? group.group : {}
+    const impressions = Number(metrics.impressions)
+    const clicks = Number(metrics.clicks)
+    const orders = Number(metrics.attributedOrders)
+    let anomalyCode = ''
+    let anomalyLabel = ''
+    let direction = ''
+    let evidence = ''
+    if (Number.isFinite(impressions) && impressions === 0) {
+      anomalyCode = 'zero_impressions'
+      anomalyLabel = '零曝光'
+      direction = '曝光少：检查广告资格、出价、预算与市场需求'
+      evidence = '广告资格与状态、出价与预算设置、类目需求与竞品出价'
+    } else if (Number.isFinite(clicks) && clicks === 0) {
+      anomalyCode = 'zero_clicks'
+      anomalyLabel = '零点击'
+      direction = '有曝光无点击：检查关键词/商品相关性、创意与广告位'
+      evidence = '搜索词与投放词匹配度、主图/标题/价格、广告位与展示位置'
+    } else if (Number.isFinite(orders) && orders === 0) {
+      anomalyCode = 'zero_orders'
+      anomalyLabel = '零归因订单'
+      direction = '有点击无转化：检查详情页、价格、库存与商品适配；样本不足时继续观察'
+      evidence = '详情页转化数据、价格与评价、库存与配送时效；累计点击与订单样本'
+    } else {
+      continue
+    }
+    anomalies.push({
+      anomalyCode,
+      anomalyLabel,
+      keyword: formatText(info.keywordText, '（自动投放）'),
+      matchType: formatText(info.matchType),
+      currency: formatText(group.currency),
+      window: `${formatInteger(group.attributionWindowDays)} 天`,
+      direction,
+      evidence
+    })
+  }
+  return {
+    available: keywordGroups.length > 0,
+    anomalies,
+    message: anomalies.length ? '' : '当前关键词未出现零曝光、零点击或零归因订单。'
+  }
+}
+
 /** 维度选项。 */
 export const ADS_DIMENSION_OPTIONS = Object.freeze([
   { value: 'keywords', label: '关键词（keywords）' },

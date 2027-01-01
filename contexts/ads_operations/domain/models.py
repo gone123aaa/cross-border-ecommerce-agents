@@ -194,6 +194,14 @@ class AdReportSummary:
 
 
 @dataclass(frozen=True)
+class AdCampaign:
+    """ERP 广告活动列表项（活动 ID + 名称）。"""
+
+    campaign_id: int
+    campaign_name: str = ""
+
+
+@dataclass(frozen=True)
 class FunnelMetrics:
     """漏斗指标结果；分母为 0 的指标为 None 并记录在 null_flags。"""
 

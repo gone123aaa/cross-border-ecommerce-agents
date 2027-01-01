@@ -18,6 +18,7 @@ from typing import Any
 import httpx
 
 from contexts.ads_operations.domain.models import (
+    AdCampaign,
     AdDimension,
     AdReportSummary,
     AdsDataSourceError,
@@ -328,3 +329,49 @@ class ErpAdTrafficAdapter:
             headers=headers,
             rows=rows,
         )
+
+    def count_traffic_records(self) -> int:
+        """读取 ad-traffic 总记录数：只请求 limit=1 首页并取 total，不拉取全部行。"""
+        payload = self._http.get_json(
+            TRAFFIC_PATH,
+            {"dimension": AdDimension.KEYWORDS.value, "limit": 1, "offset": 0},
+        )
+        if not isinstance(payload, Mapping):
+            raise AdErpResponseError(f"{TRAFFIC_PATH} response is not an object")
+        total = _optional_int(payload.get("total"))
+        if total is None:
+            raise AdErpResponseError(f"{TRAFFIC_PATH} response missing total")
+        return total
+
+    def fetch_campaigns(self, limit: int = 100) -> list[AdCampaign]:
+        """读取 ad-traffic 第一页并按 campaign_id 去重保序返回活动列表。"""
+        clamped = max(1, min(int(limit), 100))
+        payload = self._http.get_json(
+            TRAFFIC_PATH,
+            {
+                "dimension": AdDimension.KEYWORDS.value,
+                "limit": clamped,
+                "offset": 0,
+            },
+        )
+        if not isinstance(payload, Mapping):
+            raise AdErpResponseError(f"{TRAFFIC_PATH} response is not an object")
+        items = payload.get("items")
+        if not isinstance(items, list):
+            raise AdErpResponseError(f"{TRAFFIC_PATH} response missing items list")
+        seen: set[int] = set()
+        campaigns: list[AdCampaign] = []
+        for item in items:
+            if not isinstance(item, Mapping):
+                continue
+            campaign_id = _optional_int(item.get("campaign_id"))
+            if campaign_id is None or campaign_id <= 0 or campaign_id in seen:
+                continue
+            seen.add(campaign_id)
+            campaigns.append(
+                AdCampaign(
+                    campaign_id=campaign_id,
+                    campaign_name=str(item.get("campaign_name") or "").strip(),
+                )
+            )
+        return campaigns

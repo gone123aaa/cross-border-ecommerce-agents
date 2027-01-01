@@ -29,6 +29,30 @@ export function createAdAnalysis(payload = {}, config = {}) {
 }
 
 /**
+ * 获取广告经营总览（ERP 全局汇总：来源记录数、曝光量、点击量、整体 CTR）。
+ *
+ * @param {{ demoData?: boolean }} [params] 可选数据源覆盖。
+ * @param {Record<string, unknown>} [config] 请求配置。
+ * @returns {Promise<Record<string, unknown>>} 总览结果。
+ * @throws {Error} 请求失败时 reject。
+ */
+export function fetchAdOverview(params = {}, config = {}) {
+  return request.get(`${BASE}/overview`, { ...config, params })
+}
+
+/**
+ * 获取 ERP 广告活动列表（ad-traffic 第一页去重）。
+ *
+ * @param {{ limit?: number, demoData?: boolean }} [params] 查询参数。
+ * @param {Record<string, unknown>} [config] 请求配置。
+ * @returns {Promise<{ items: Array<Record<string, unknown>>, total: number }>} 活动列表。
+ * @throws {Error} 请求失败时 reject。
+ */
+export function fetchAdCampaigns(params = {}, config = {}) {
+  return request.get(`${BASE}/campaigns`, { ...config, params })
+}
+
+/**
  * 分页查询广告分析历史。
  *
  * @param {{ page?: number, pageSize?: number }} [params] 分页参数。

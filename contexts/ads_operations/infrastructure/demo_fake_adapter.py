@@ -10,6 +10,7 @@ from dataclasses import replace
 from datetime import date
 
 from contexts.ads_operations.domain.models import (
+    AdCampaign,
     AdDimension,
     AdReportSummary,
     AdTrafficFetchResult,
@@ -272,6 +273,37 @@ def _build_rows(dimension: AdDimension) -> list[AdTrafficRow]:
             dimension=AdDimension.KEYWORDS.value,
             campaign_id=101,
             campaign_name="演示活动-宠物饮水机",
+            currency="USD",
+            window=7,
+            impressions=0,
+            clicks=0,
+            orders=0,
+            spend_cents=0,
+            sales_cents=0,
+            keyword_text="zero impression keyword",
+            match_type="exact",
+            sku="DEMO-SKU-A",
+        ),
+        _row(
+            dimension=AdDimension.KEYWORDS.value,
+            campaign_id=101,
+            campaign_name="演示活动-宠物饮水机",
+            currency="USD",
+            window=7,
+            impressions=1000,
+            clicks=0,
+            orders=0,
+            spend_cents=0,
+            sales_cents=0,
+            keyword_text="zero click keyword",
+            match_type="phrase",
+            sku="DEMO-SKU-A",
+        ),
+        # 缺字段阻断样例单独放在活动 103，避免活动 101 演示时被阻断告警干扰
+        _row(
+            dimension=AdDimension.KEYWORDS.value,
+            campaign_id=103,
+            campaign_name="演示活动-数据缺失样例",
             currency=None,
             window=7,
             impressions=1000,
@@ -285,8 +317,8 @@ def _build_rows(dimension: AdDimension) -> list[AdTrafficRow]:
         ),
         _row(
             dimension=AdDimension.KEYWORDS.value,
-            campaign_id=101,
-            campaign_name="演示活动-宠物饮水机",
+            campaign_id=103,
+            campaign_name="演示活动-数据缺失样例",
             currency="USD",
             window=None,
             impressions=1000,
@@ -360,14 +392,38 @@ class DemoFakeAdTrafficRepository:
         )
 
     def fetch_report(self, granularity: str = "month") -> AdReportSummary:
-        """返回确定性的演示广告汇总报表。"""
+        """返回确定性的演示广告汇总报表（含曝光量/点击量列供总览汇总）。"""
         return AdReportSummary(
             granularity=granularity,
             source_count=3,
             metrics=[
-                ["spend", "DEMO-7200.00", "演示模拟数据"],
-                ["attributed_sales", "DEMO-30000.00", "演示模拟数据"],
+                ["广告花费", "$7,200.00", "USD，当前筛选"],
+                ["广告销售额", "$30,000.00", "USD，归因销售"],
+                ["整体 ACOS", "24.00%", "花费 / 归因销售"],
+                ["ROAS", "4.17", "归因销售 / 花费"],
             ],
-            headers=["期间", "订单数", "净销售额", "店铺"],
-            rows=[["2025-11", "3", "230.00", "演示店铺 A"]],
+            headers=["期间", "曝光量", "点击量", "店铺"],
+            rows=[
+                ["2025-11", "140000", "6000", "演示店铺 A"],
+                ["2025-11", "60000", "2400", "演示店铺 B"],
+            ],
         )
+
+    def count_traffic_records(self) -> int:
+        """返回关键词维度演示记录总数。"""
+        return len(_build_rows(AdDimension.KEYWORDS))
+
+    def fetch_campaigns(self, limit: int = 100) -> list[AdCampaign]:
+        """从演示关键词行按活动 ID 去重保序返回活动列表。"""
+        seen: set[int] = set()
+        result: list[AdCampaign] = []
+        for row in _build_rows(AdDimension.KEYWORDS):
+            if row.campaign_id <= 0 or row.campaign_id in seen:
+                continue
+            seen.add(row.campaign_id)
+            result.append(
+                AdCampaign(campaign_id=row.campaign_id, campaign_name=row.campaign_name or "")
+            )
+            if len(result) >= max(0, limit):
+                break
+        return result
