@@ -102,6 +102,7 @@ class ApiHarness:
         ads_traffic: Any | None = None,
         ads_explainer: Any | None = None,
         cs_operations: Any | None = None,
+        cs_model: Any | None = None,
         **settings_overrides: object,
     ) -> None:
         self.settings = make_settings(tmp_path, **settings_overrides)
@@ -130,7 +131,9 @@ class ApiHarness:
         self.cs_operations = (
             cs_operations
             if cs_operations is not None
-            else build_cs_operations_container(self.settings, self.session_factory)
+            else build_cs_operations_container(
+                self.settings, self.session_factory, model=cs_model
+            )
         )
         self.product_research = (
             product_research

@@ -11,6 +11,8 @@ from contexts.cs_operations.domain.models import (
     AfterSalesFacts,
     AnalysisRecord,
     KnowledgeRule,
+    ModelTestCase,
+    ModelTestRun,
     OrderFacts,
     ReturnRateSample,
     RmaRecord,
@@ -52,6 +54,10 @@ class CsDemoDataRepository(Protocol):
         """返回售后四数字的来源事实。"""
         ...
 
+    def list_model_test_cases(self) -> list[ModelTestCase]:
+        """返回 18 题模型测试台题库（本地只读种子）。"""
+        ...
+
 
 class CsAnalysisRepository(Protocol):
     """控制面分析快照仓储端口（cs_analyses）。"""
@@ -78,6 +84,28 @@ class CsAnalysisRepository(Protocol):
         """删除指定快照，不存在返回 False。"""
         ...
 
+    def list_all_analyses(self) -> list[AnalysisRecord]:
+        """返回全部模块五分析快照（供效果度量统计）。"""
+        ...
+
+
+class CsModelTestRunRepository(Protocol):
+    """模型测试台运行记录仓储端口（cs_model_test_runs）。"""
+
+    def save_run(self, run: ModelTestRun) -> ModelTestRun:
+        """新增或覆盖保存测试台运行记录并返回持久化结果。"""
+        ...
+
+    def get_run(self, run_id: str) -> ModelTestRun | None:
+        """按 ID 查询运行记录，不存在返回 None。"""
+        ...
+
+    def list_runs(
+        self, *, page: int = 1, page_size: int = 20
+    ) -> tuple[list[ModelTestRun], int]:
+        """按创建时间倒序分页返回运行记录与总数。"""
+        ...
+
 
 class DraftModelPort(Protocol):
     """可选客服草稿模型端口：由独立推理服务 HTTP 适配器实现（默认关闭）。"""
@@ -94,5 +122,17 @@ class DraftModelPort(Protocol):
 
         Raises:
             服务实现异常：超时、非 2xx、响应异常等，由应用层降级确定性模板。
+        """
+        ...
+
+    def chat(self, *, messages: list[dict[str, str]], mode: str = "lora") -> str:
+        """按 chat 消息列表生成回答（模型测试台使用，mode 为 lora 或 base）。
+
+        Args:
+            messages: system/user/assistant 消息列表。
+            mode: 推理模式（lora 微调 / base 基座）。
+
+        Returns:
+            模型回答文本。
         """
         ...

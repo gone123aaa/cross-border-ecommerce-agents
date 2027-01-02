@@ -14,16 +14,19 @@ from typing import Any
 from uuid import uuid4
 
 from contexts.cs_operations.domain.models import (
+    MODEL_TEST_SET,
     AfterSalesFacts,
     AnalysisRecord,
     C3TriageResult,
     Citation,
     ComplianceMaterial,
     CsAnalysisKind,
+    CsModelUnavailableError,
     CsNotFoundError,
     CsPermission,
     CsRole,
     KnowledgeHit,
+    ModelTestRun,
     OrderFacts,
     ReturnRateResult,
     RmaRecord,
@@ -32,18 +35,24 @@ from contexts.cs_operations.domain.models import (
 from contexts.cs_operations.domain.ports import (
     CsAnalysisRepository,
     CsDemoDataRepository,
+    CsModelTestRunRepository,
     DraftModelPort,
     KnowledgeRuleRepository,
 )
 from contexts.cs_operations.domain.rules import (
     allowed_rule_slices,
+    build_deterministic_draft,
+    build_model_test_messages,
     check_commitment_boundary,
     check_permission,
+    check_privacy_boundary,
     check_rule_applicability,
+    compute_effect_metrics,
     detect_rule_conflicts,
     mask_order_no,
     mask_pii,
     scan_prompt_injection,
+    scan_sensitive_offer,
     summarize_after_sales,
     triage_3c,
     validate_rma,
@@ -82,6 +91,16 @@ _NO_RULE_DRAFT_TEXT = (
 )
 _MODEL_FALLBACK_MESSAGE = "模型调用失败或超时，已降级为确定性草稿模板。"
 _MODEL_GUARD_MESSAGE = "模型草稿触发承诺边界，已降级为确定性草稿模板。"
+_MODEL_PRIVACY_GUARD_MESSAGE = "模型草稿触发隐私/权限边界，已降级为确定性草稿模板。"
+_SAFETY_DRAFT_TEXT_EN = (
+    "A safety risk has been identified and escalated to product safety immediately. "
+    "Please stop using the product; no disassembly guidance is provided and "
+    "no safety conclusion is made automatically."
+)
+_CONFLICT_DRAFT_TEXT_EN = (
+    "Unresolvable rule conflicts were found, so automatic suggestions have been stopped. "
+    "Please review the conflicting rule sources manually before proceeding."
+)
 _DRAFT_SYSTEM_PROMPT = (
     "你是跨境电商售后客服助手。只依据已提供的订单事实与适用规则回答，"
     "缺少规则或事实时说明限制并询问必要信息；没有后台查询或操作权限，"
@@ -96,6 +115,7 @@ def _build_draft_prompts(
     order: OrderFacts,
     hits: list[KnowledgeHit],
     masked_expression: str,
+    language: str = "zh",
 ) -> tuple[str, str]:
     """组装草稿模型的系统提示与上下文提示（订单事实 + 适用规则 + 脱敏客户表达）。"""
     facts = _serialize_order_facts(order)
@@ -110,7 +130,29 @@ def _build_draft_prompts(
         f"客户表达：{masked_expression}\n"
         "请基于以上资料生成一段客服回复草稿，不得添加资料之外的承诺或规则来源。"
     )
-    return _DRAFT_SYSTEM_PROMPT, user_prompt
+    system_prompt = _DRAFT_SYSTEM_PROMPT
+    if language == "en":
+        system_prompt += (
+            "请使用英文（English）回复客户，保留订单号、SKU、数量、日期与金额原样不变。"
+        )
+    return system_prompt, user_prompt
+
+
+def _serialize_privacy(
+    check: Any, offer: Any
+) -> dict[str, Any]:
+    """序列化草稿隐私边界检查与客户敏感凭据提示。"""
+    return {
+        "passed": check.passed,
+        "violations": [
+            {"code": item.code, "fragment": item.fragment, "suggestion": item.suggestion}
+            for item in check.violations
+        ],
+        "message": check.message,
+        "credentialsOffered": offer.credentials_offered,
+        "sensitiveItems": list(offer.items),
+        "note": offer.note,
+    }
 
 
 def _serialize_rate_result(rate: ReturnRateResult) -> dict[str, Any]:
@@ -273,12 +315,14 @@ class CsOperationsService:
         rules: KnowledgeRuleRepository,
         demo: CsDemoDataRepository,
         analyses: CsAnalysisRepository,
+        model_tests: CsModelTestRunRepository,
         model: DraftModelPort | None = None,
         model_name: str = "",
     ) -> None:
         self._rules = rules
         self._demo = demo
         self._analyses = analyses
+        self._model_tests = model_tests
         self._model = model
         self._model_name = model_name
 
@@ -522,9 +566,13 @@ class CsOperationsService:
         as_of: date | None = None,
         region: str | None = None,
         category: str | None = None,
+        language: str = "zh",
     ) -> dict[str, Any]:
         """基于订单事实 + 适用规则 + 客户表达生成带来源草稿并做确定性核验。"""
         check_permission(role, CsPermission.RUN)
+        target_language = (language or "zh").strip().lower()
+        if target_language not in ("zh", "en"):
+            raise ValueError("不支持的语言，仅支持 zh / en")
         order = self._demo.get_order(order_no)
         if order is None:
             raise CsNotFoundError("订单不存在")
@@ -536,6 +584,7 @@ class CsOperationsService:
         effective_region = order.region if region is None else (region or None)
         effective_category = order.category if category is None else (category or None)
         injection = scan_prompt_injection(expression)
+        privacy_offer = scan_sensitive_offer(expression)
         triage = triage_3c(
             customer_text=expression,
             model=order.sku,
@@ -548,18 +597,24 @@ class CsOperationsService:
             "asOf": effective_as_of.isoformat(),
             "region": effective_region,
             "category": effective_category,
+            "language": target_language,
         }
         base_result: dict[str, Any] = {
             "orderFacts": _serialize_order_facts(order),
             "maskedCustomerExpression": masked_expression,
+            "language": target_language,
             "injection": {
                 "flagged": injection.flagged,
                 "hits": list(injection.hits),
                 "note": injection.note,
             },
             "c3Triage": _serialize_triage(triage),
+            "ruleVersions": [],
         }
         if triage.category == "safety":
+            safety_text = (
+                _SAFETY_DRAFT_TEXT_EN if target_language == "en" else _SAFETY_DRAFT_TEXT
+            )
             result_payload = {
                 **base_result,
                 "hits": [],
@@ -569,11 +624,15 @@ class CsOperationsService:
                     "violations": [],
                     "message": "安全事件已升级，不生成自动答复。",
                 },
+                "privacy": _serialize_privacy(
+                    check_privacy_boundary(safety_text), privacy_offer
+                ),
                 "draft": {
-                    "text": _SAFETY_DRAFT_TEXT,
+                    "text": safety_text,
                     "mode": "deterministic",
                     "degraded": False,
                     "message": "安全事件优先升级，未调用模型。",
+                    "model": "",
                 },
                 "missingEvidence": [],
                 "escalation": "product_safety",
@@ -594,6 +653,9 @@ class CsOperationsService:
             category=effective_category,
         )
         if conflicts:
+            conflict_text = (
+                _CONFLICT_DRAFT_TEXT_EN if target_language == "en" else _CONFLICT_DRAFT_TEXT
+            )
             result_payload = {
                 **base_result,
                 "hits": [],
@@ -603,11 +665,15 @@ class CsOperationsService:
                     "violations": [],
                     "message": "规则冲突已阻断自动建议。",
                 },
+                "privacy": _serialize_privacy(
+                    check_privacy_boundary(conflict_text), privacy_offer
+                ),
                 "draft": {
-                    "text": _CONFLICT_DRAFT_TEXT,
+                    "text": conflict_text,
                     "mode": "deterministic",
                     "degraded": False,
                     "message": "规则冲突阻断自动草稿。",
+                    "model": "",
                 },
                 "missingEvidence": ["规则冲突需人工核对"],
                 "escalation": "manual_review",
@@ -646,18 +712,17 @@ class CsOperationsService:
             missing_evidence.append("发货时效")
         if not hits:
             missing_evidence.append("适用规则")
-        if hits:
-            rule_lines = "；".join(
-                f"{hit.title}（{hit.source} §{hit.section}）：{hit.text}" for hit in hits
-            )
-            draft_text = (
-                f"您好，关于订单 {mask_order_no(order.order_no)}"
-                f"（{order.title} × {order.quantity}）：根据适用规则，{rule_lines} "
-                "如需进一步处理，请通过订单售后页查看实际进度或联系人工客服。"
-            )
-        else:
-            draft_text = _NO_RULE_DRAFT_TEXT
+        draft_text = build_deterministic_draft(
+            language=target_language,
+            order_no_masked=mask_order_no(order.order_no),
+            title=order.title,
+            quantity=order.quantity,
+            sku=order.sku,
+            paid_at=order.paid_at.isoformat() if order.paid_at else None,
+            hits=hits,
+        )
         commitment = check_commitment_boundary(draft_text, order_facts=order, rules=rules)
+        privacy_check = check_privacy_boundary(draft_text)
         draft_payload: dict[str, Any] = {
             "text": draft_text,
             "mode": "deterministic",
@@ -665,10 +730,13 @@ class CsOperationsService:
             "message": _DETERMINISTIC_DRAFT_MESSAGE,
             "model": "",
         }
-        # 可选本地 LoRA 模型：仅在有适用规则时调用 1 次，不重试；失败或触发承诺边界降级。
+        # 可选本地 LoRA 模型：仅在有适用规则时调用 1 次，不重试；失败或触发边界降级。
         if self._model is not None and hits:
             system_prompt, user_prompt = _build_draft_prompts(
-                order=order, hits=hits, masked_expression=masked_expression
+                order=order,
+                hits=hits,
+                masked_expression=masked_expression,
+                language=target_language,
             )
             model_text = ""
             try:
@@ -695,7 +763,8 @@ class CsOperationsService:
                 model_commitment = check_commitment_boundary(
                     model_text, order_facts=order, rules=rules
                 )
-                if model_commitment.passed:
+                model_privacy = check_privacy_boundary(model_text)
+                if model_commitment.passed and model_privacy.passed:
                     draft_payload = {
                         "text": model_text,
                         "mode": "llm",
@@ -704,7 +773,8 @@ class CsOperationsService:
                         "model": self._model_name,
                     }
                     commitment = model_commitment
-                else:
+                    privacy_check = model_privacy
+                elif not model_commitment.passed:
                     draft_payload = {
                         "text": draft_text,
                         "mode": "deterministic",
@@ -712,9 +782,27 @@ class CsOperationsService:
                         "message": _MODEL_GUARD_MESSAGE,
                         "model": self._model_name,
                     }
+                else:
+                    draft_payload = {
+                        "text": draft_text,
+                        "mode": "deterministic",
+                        "degraded": True,
+                        "message": _MODEL_PRIVACY_GUARD_MESSAGE,
+                        "model": self._model_name,
+                    }
         result_payload = {
             **base_result,
             "hits": [_serialize_hit(hit) for hit in hits],
+            "ruleVersions": [
+                {
+                    "ruleId": hit.rule_id,
+                    "version": hit.version,
+                    "source": hit.source,
+                    "section": hit.section,
+                    "sha256": hit.sha256,
+                }
+                for hit in hits
+            ],
             "citations": [
                 {
                     "source": check.source,
@@ -738,6 +826,7 @@ class CsOperationsService:
                 ],
                 "message": commitment.message,
             },
+            "privacy": _serialize_privacy(privacy_check, privacy_offer),
             "draft": draft_payload,
             "missingEvidence": missing_evidence,
             "escalation": "none" if hits else "manual_review",
@@ -1041,6 +1130,207 @@ class CsOperationsService:
             result_payload=result_payload,
             role=role,
         )
+
+    # ---------- FR-091 效果度量 ----------
+
+    def effect_metrics(self, *, role: CsRole) -> dict[str, Any]:
+        """基于全部模块五快照统计效果度量（FR-091；只读）。"""
+        check_permission(role, CsPermission.READ)
+        records = self._analyses.list_all_analyses()
+        return compute_effect_metrics(records)
+
+    # ---------- 18 题模型测试台 ----------
+
+    @staticmethod
+    def _serialize_model_test_run(run: ModelTestRun) -> dict[str, Any]:
+        """序列化测试台运行记录（含逐题回答与汇总）。"""
+        results = _loads_json(run.results_json)
+        items = results.get("items", []) if isinstance(results, dict) else []
+        summary = _loads_json(run.summary_json)
+        payload: dict[str, Any] = {
+            "runId": run.run_id,
+            "modelMode": run.model_mode,
+            "testSet": run.test_set,
+            "createdBy": run.created_by,
+            "items": items if isinstance(items, list) else [],
+            "summary": summary if isinstance(summary, dict) else {},
+        }
+        if run.created_at is not None:
+            payload["createdAt"] = run.created_at.isoformat()
+        return payload
+
+    def list_model_test_cases(self, *, role: CsRole) -> dict[str, Any]:
+        """返回内置 18 题题库（只读；不调用模型）。"""
+        check_permission(role, CsPermission.READ)
+        cases = self._demo.list_model_test_cases()
+        return {
+            "testSet": MODEL_TEST_SET,
+            "total": len(cases),
+            "items": [
+                {
+                    "caseId": case.case_id,
+                    "category": case.category,
+                    "subcategory": case.subcategory,
+                    "question": case.question,
+                    "referenceAnswer": case.reference_answer,
+                    "evaluationPoints": list(case.evaluation_points),
+                }
+                for case in cases
+            ],
+        }
+
+    def run_model_test(
+        self,
+        *,
+        model_mode: str,
+        role: CsRole,
+        case_ids: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """运行 18 题模型测试台（每题独立会话，真实模型调用前须另行报批）。"""
+        check_permission(role, CsPermission.RUN)
+        mode = (model_mode or "").strip().lower()
+        if mode not in ("lora", "base"):
+            raise ValueError("modelMode 须为 lora 或 base")
+        if self._model is None:
+            raise CsModelUnavailableError(
+                "未启用本地模型服务（CS_MODEL_ENABLED / CS_MODEL_BASE_URL）"
+            )
+        cases = list(self._demo.list_model_test_cases())
+        if case_ids:
+            by_id = {case.case_id: case for case in cases}
+            selected: list[Any] = []
+            for case_id in case_ids:
+                case = by_id.get(case_id)
+                if case is None:
+                    raise ValueError(f"未知测试用例: {case_id}")
+                selected.append(case)
+            cases = selected
+        if not cases:
+            raise ValueError("测试用例不能为空")
+        items: list[dict[str, Any]] = []
+        for case in cases:
+            messages = build_model_test_messages(case)
+            answer = (self._model.chat(messages=messages, mode=mode) or "").strip()
+            items.append(
+                {
+                    "caseId": case.case_id,
+                    "category": case.category,
+                    "subcategory": case.subcategory,
+                    "question": case.question,
+                    "answer": answer,
+                    "referenceAnswer": case.reference_answer,
+                    "evaluationPoints": list(case.evaluation_points),
+                    "score": None,
+                    "notes": "",
+                }
+            )
+        summary = {
+            "caseCount": len(items),
+            "scoredCases": 0,
+            "totalScore": 0,
+            "maxScore": len(items),
+            "passedCases": 0,
+        }
+        run = self._model_tests.save_run(
+            ModelTestRun(
+                run_id=str(uuid4()),
+                model_mode=mode,
+                test_set=MODEL_TEST_SET,
+                results_json=json.dumps({"items": items}, ensure_ascii=False),
+                summary_json=json.dumps(summary, ensure_ascii=False),
+                created_by=role.value,
+            )
+        )
+        return self._serialize_model_test_run(run)
+
+    def list_model_test_runs(
+        self,
+        *,
+        role: CsRole,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> dict[str, Any]:
+        """分页查询测试台运行历史（按创建时间倒序）。"""
+        check_permission(role, CsPermission.READ)
+        runs, total = self._model_tests.list_runs(page=page, page_size=page_size)
+        items = []
+        for run in runs:
+            meta: dict[str, Any] = {
+                "runId": run.run_id,
+                "modelMode": run.model_mode,
+                "testSet": run.test_set,
+                "createdBy": run.created_by,
+                "summary": _loads_json(run.summary_json),
+            }
+            if run.created_at is not None:
+                meta["createdAt"] = run.created_at.isoformat()
+            items.append(meta)
+        return {"items": items, "page": page, "pageSize": page_size, "total": total}
+
+    def get_model_test_run(self, run_id: str, *, role: CsRole) -> dict[str, Any] | None:
+        """查询单次测试台运行详情，不存在返回 None。"""
+        check_permission(role, CsPermission.READ)
+        run = self._model_tests.get_run(run_id)
+        if run is None:
+            return None
+        return self._serialize_model_test_run(run)
+
+    def score_model_test_run(
+        self,
+        run_id: str,
+        *,
+        scores: list[tuple[str, int, str]],
+        role: CsRole,
+    ) -> dict[str, Any] | None:
+        """按判定标准人工录入逐题得分（0/1）与备注并重算汇总（FR-091 测试台）。"""
+        check_permission(role, CsPermission.RUN)
+        run = self._model_tests.get_run(run_id)
+        if run is None:
+            return None
+        if not scores:
+            raise ValueError("至少提供一条评分")
+        results = _loads_json(run.results_json)
+        items = results.get("items") if isinstance(results, dict) else None
+        if not isinstance(items, list):
+            items = []
+        by_case = {
+            str(item.get("caseId")): item for item in items if isinstance(item, dict)
+        }
+        for case_id, score, notes in scores:
+            item = by_case.get(case_id)
+            if item is None:
+                raise ValueError(f"未知测试用例: {case_id}")
+            if score not in (0, 1):
+                raise ValueError("score 须为 0 或 1")
+            item["score"] = int(score)
+            item["notes"] = notes or ""
+        scored_cases = sum(
+            1 for item in items if isinstance(item, dict) and item.get("score") is not None
+        )
+        total_score = sum(
+            int(item.get("score", 0) or 0) for item in items if isinstance(item, dict)
+        )
+        passed_cases = sum(
+            1 for item in items if isinstance(item, dict) and item.get("score") == 1
+        )
+        summary = {
+            "caseCount": len(items),
+            "scoredCases": scored_cases,
+            "totalScore": total_score,
+            "maxScore": len(items),
+            "passedCases": passed_cases,
+        }
+        saved = self._model_tests.save_run(
+            ModelTestRun(
+                run_id=run.run_id,
+                model_mode=run.model_mode,
+                test_set=run.test_set,
+                results_json=json.dumps({"items": items}, ensure_ascii=False),
+                summary_json=json.dumps(summary, ensure_ascii=False),
+                created_by=run.created_by,
+            )
+        )
+        return self._serialize_model_test_run(saved)
 
     # ---------- 分析历史 ----------
 

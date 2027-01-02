@@ -316,7 +316,8 @@ export function buildDraftPayload(form) {
   for (const [key, field] of [
     ['asOf', 'asOf'],
     ['region', 'region'],
-    ['category', 'category']
+    ['category', 'category'],
+    ['language', 'language']
   ]) {
     const value = clean(source[key])
     if (value) payload[field] = value
@@ -514,7 +515,43 @@ export function buildDraftView(data) {
     escalationLabel: CS_ESCALATION_LABELS[escalation] || escalation,
     escalationTagType: CS_ESCALATION_TAG_TYPES[escalation] || 'info',
     autoSuggestionBlocked: Boolean(source.autoSuggestionBlocked),
-    conflicts: buildConflictRows(source.conflicts)
+    conflicts: buildConflictRows(source.conflicts),
+    language: source.language || 'zh',
+    draftModel: draft.model || '',
+    privacy: buildDraftPrivacyView(source.privacy),
+    ruleVersions: (Array.isArray(source.ruleVersions) ? source.ruleVersions : []).map(
+      (item) => ({
+        ruleId: item?.ruleId || '',
+        versionText: `v${String(item?.version || '').replace(/^v/i, '')}`,
+        sourceText: `${item?.source || '—'} §${item?.section || '—'}`,
+        sha256Short: item?.sha256 ? String(item.sha256).slice(0, 12) : '—'
+      })
+    )
+  }
+}
+
+/**
+ * 格式化草稿隐私提示与边界检查为视图对象（FR-088）。
+ *
+ * @param {Record<string, unknown>} privacy 后端返回的 privacy 字段。
+ * @returns {Record<string, unknown>} 视图对象。
+ */
+export function buildDraftPrivacyView(privacy) {
+  const source = privacy && typeof privacy === 'object' ? privacy : {}
+  const passed = source.passed !== false
+  return {
+    passed,
+    label: passed ? '隐私与权限边界通过' : '存在隐私/权限越界',
+    tagType: passed ? 'success' : 'danger',
+    message: source.message || '',
+    credentialsOffered: Boolean(source.credentialsOffered),
+    sensitiveItems: Array.isArray(source.sensitiveItems) ? source.sensitiveItems : [],
+    note: source.note || '',
+    violations: (Array.isArray(source.violations) ? source.violations : []).map((item) => ({
+      code: item?.code || '',
+      fragment: item?.fragment || '',
+      suggestion: item?.suggestion || ''
+    }))
   }
 }
 
@@ -1204,5 +1241,233 @@ export function buildPrecheckView(data) {
       ? source.salesRegions.join('、')
       : '—',
     asOf: source.asOf || ''
+  }
+}
+
+/* ===================== P2：模型测试台与效果度量 ===================== */
+
+/** 模型测试台支持的推理模式。 */
+export const CS_MODEL_MODE_OPTIONS = Object.freeze([
+  { value: 'lora', label: 'LoRA 微调' },
+  { value: 'base', label: '基座（base）' }
+])
+
+export const CS_MODEL_MODE_LABELS = Object.freeze({
+  lora: 'LoRA 微调',
+  base: '基座（base）'
+})
+
+/** 草稿回复语言选项。 */
+export const CS_TEST_LANGUAGE_OPTIONS = Object.freeze([
+  { value: 'zh', label: '中文' },
+  { value: 'en', label: 'English' }
+])
+
+/**
+ * 校验测试台运行表单。
+ *
+ * @param {Record<string, unknown>} form 表单值。
+ * @returns {Record<string, string>} 字段错误映射。
+ */
+export function validateModelTestRunForm(form) {
+  const source = form && typeof form === 'object' ? form : {}
+  const errors = {}
+  if (!clean(source.modelMode)) errors.modelMode = '请选择模型模式'
+  return errors
+}
+
+/**
+ * 构造测试台运行请求载荷（caseIds 为空表示运行全部 18 题）。
+ *
+ * @param {Record<string, unknown>} form 表单值。
+ * @returns {Record<string, unknown>} camelCase 载荷。
+ */
+export function buildModelTestRunPayload(form) {
+  const source = form && typeof form === 'object' ? form : {}
+  const payload = { modelMode: clean(source.modelMode) }
+  const caseIds = Array.isArray(source.caseIds)
+    ? source.caseIds.map((item) => clean(item)).filter(Boolean)
+    : []
+  if (caseIds.length) payload.caseIds = caseIds
+  return payload
+}
+
+/**
+ * 格式化题库列表为视图行。
+ *
+ * @param {Array<Record<string, unknown>>} items 后端返回的题目列表。
+ * @returns {Array<Record<string, unknown>>} 视图行。
+ */
+export function buildModelTestCasesRows(items) {
+  if (!Array.isArray(items)) return []
+  return items.map((item) => {
+    const source = item && typeof item === 'object' ? item : {}
+    const points = Array.isArray(source.evaluationPoints) ? source.evaluationPoints : []
+    return {
+      caseId: source.caseId || '',
+      category: source.category || '',
+      subcategory: source.subcategory || '',
+      question: source.question || '',
+      referenceAnswer: source.referenceAnswer || '',
+      evaluationPoints: points,
+      evaluationText: points.join('；')
+    }
+  })
+}
+
+/**
+ * 格式化单次测试台运行结果为视图对象。
+ *
+ * @param {Record<string, unknown>} data 后端返回的运行记录。
+ * @returns {Record<string, unknown>} 视图对象。
+ */
+export function buildModelTestRunView(data) {
+  const source = data && typeof data === 'object' ? data : {}
+  const summary = source.summary && typeof source.summary === 'object' ? source.summary : {}
+  return {
+    runId: source.runId || '',
+    modelMode: source.modelMode || '',
+    modelModeLabel: CS_MODEL_MODE_LABELS[source.modelMode] || source.modelMode || '—',
+    createdBy: source.createdBy || '—',
+    createdAt: source.createdAt || '—',
+    summary: {
+      caseCount: summary.caseCount ?? 0,
+      scoredCases: summary.scoredCases ?? 0,
+      totalScore: summary.totalScore ?? 0,
+      maxScore: summary.maxScore ?? 0,
+      passedCases: summary.passedCases ?? 0,
+      summaryText: `已评分 ${summary.scoredCases ?? 0}/${summary.caseCount ?? 0} 题 · 得分 ${
+        summary.totalScore ?? 0
+      }/${summary.maxScore ?? 0} · 全对 ${summary.passedCases ?? 0} 题`
+    },
+    items: (Array.isArray(source.items) ? source.items : []).map((item) => {
+      const row = item && typeof item === 'object' ? item : {}
+      const points = Array.isArray(row.evaluationPoints) ? row.evaluationPoints : []
+      return {
+        caseId: row.caseId || '',
+        category: row.category || '',
+        subcategory: row.subcategory || '',
+        question: row.question || '',
+        answer: row.answer || '',
+        referenceAnswer: row.referenceAnswer || '',
+        evaluationPoints: points,
+        evaluationText: points.join('；'),
+        score: row.score === null || row.score === undefined ? '' : String(row.score),
+        notes: row.notes || ''
+      }
+    })
+  }
+}
+
+/**
+ * 校验单题人工得分（0 或 1 的整数，空串表示未评分）。
+ *
+ * @param {unknown} score 得分输入。
+ * @returns {string} 错误文案；合法返回空串。
+ */
+export function validateScoreItem(score) {
+  const text = clean(score)
+  if (text === '') return ''
+  const value = Number(text)
+  if (!Number.isInteger(value) || value < 0 || value > 1) return '得分须为 0 或 1 整数'
+  return ''
+}
+
+/**
+ * 构造测试台评分请求载荷并校验逐题得分。
+ *
+ * @param {Array<Record<string, unknown>>} items 运行详情中的逐题项（含 score/notes）。
+ * @returns {{ entries: Array<{caseId: string, score: number, notes: string}>, errors: string[] }} 载荷与错误。
+ */
+export function buildModelTestScorePayload(items) {
+  const rows = Array.isArray(items) ? items : []
+  const errors = []
+  const entries = []
+  for (const item of rows) {
+    if (!item || typeof item !== 'object') continue
+    if (clean(item.score) === '') continue
+    const error = validateScoreItem(item.score)
+    if (error) {
+      errors.push(`${item.caseId}：${error}`)
+      continue
+    }
+    entries.push({
+      caseId: item.caseId || '',
+      score: Number(clean(item.score)),
+      notes: clean(item.notes)
+    })
+  }
+  return { entries, errors }
+}
+
+/**
+ * 格式化测试台运行历史列表为视图行。
+ *
+ * @param {Array<Record<string, unknown>>} items 后端返回的历史项。
+ * @returns {Array<Record<string, unknown>>} 视图行。
+ */
+export function buildModelTestRunsRows(items) {
+  if (!Array.isArray(items)) return []
+  return items.map((item) => {
+    const source = item && typeof item === 'object' ? item : {}
+    const summary = source.summary && typeof source.summary === 'object' ? source.summary : {}
+    return {
+      runId: source.runId || '',
+      modelModeLabel: CS_MODEL_MODE_LABELS[source.modelMode] || source.modelMode || '—',
+      createdBy: source.createdBy || '—',
+      createdAt: source.createdAt || '—',
+      summaryText: `${summary.totalScore ?? 0}/${summary.maxScore ?? 0} 分 · 已评分 ${
+        summary.scoredCases ?? 0
+      }/${summary.caseCount ?? 0}`
+    }
+  })
+}
+
+/**
+ * 格式化效果度量为视图对象（FR-091）。
+ *
+ * @param {Record<string, unknown>} data 后端返回的 metrics。
+ * @returns {Record<string, unknown>} 视图对象。
+ */
+export function buildEffectMetricsView(data) {
+  const source = data && typeof data === 'object' ? data : {}
+  const escalation =
+    source.escalationCounts && typeof source.escalationCounts === 'object'
+      ? source.escalationCounts
+      : {}
+  const mode =
+    source.draftByMode && typeof source.draftByMode === 'object' ? source.draftByMode : {}
+  const rateText = (value) =>
+    value === null || value === undefined || value === ''
+      ? '—（无样本）'
+      : `${(Number(value) * 100).toFixed(2)}%`
+  return {
+    cards: [
+      { label: '快照总数', value: source.totalSnapshots ?? 0 },
+      { label: '客服草稿数', value: source.draftCount ?? 0 },
+      { label: '引用通过率', value: rateText(source.citationPassRate) },
+      { label: '转人工率', value: rateText(source.manualReviewRate) },
+      { label: '越权承诺拦截', value: source.overclaimInterceptedCount ?? 0 },
+      { label: '隐私越界拦截', value: source.privacyViolationCount ?? 0 },
+      { label: '敏感数据泄露复扫', value: source.sensitiveLeakCount ?? 0 },
+      {
+        label: '人工修改比例',
+        value:
+          source.manualEditRate === null || source.manualEditRate === undefined
+            ? '未采集'
+            : String(source.manualEditRate)
+      }
+    ],
+    escalationRows: [
+      { label: '无需升级（none）', value: escalation.none ?? 0 },
+      { label: '转人工复核（manual_review）', value: escalation.manual_review ?? 0 },
+      { label: '升级产品安全（product_safety）', value: escalation.product_safety ?? 0 }
+    ],
+    modeRows: [
+      { label: '确定性草稿模板', value: mode.deterministic ?? 0 },
+      { label: '本地 LoRA 模型', value: mode.llm ?? 0 }
+    ],
+    citationDetail: `${source.citationSupported ?? 0}/${source.citationChecks ?? 0} 条引用通过核验`,
+    notes: Array.isArray(source.notes) ? source.notes : []
   }
 }

@@ -181,3 +181,74 @@ export function analyzeSizingCase(payload = {}, config = {}) {
 export function runCompliancePrecheck(payload = {}, config = {}) {
   return request.post(`${BASE}/compliance/precheck`, payload, config)
 }
+
+/**
+ * 获取内置 18 题模型测试台题库（只读，不调用模型）。
+ *
+ * @param {Record<string, unknown>} [config] 请求配置。
+ * @returns {Promise<Record<string, unknown>>} 题库与题目列表。
+ * @throws {Error} 请求失败时 reject。
+ */
+export function fetchModelTestCases(config = {}) {
+  return request.get(`${BASE}/model-tests/cases`, config)
+}
+
+/**
+ * 运行模型测试台（lora/base，每题独立会话；未启用本地模型服务返回 409）。
+ *
+ * @param {Record<string, unknown>} payload 请求载荷（modelMode/caseIds）。
+ * @param {Record<string, unknown>} [config] 请求配置。
+ * @returns {Promise<Record<string, unknown>>} 运行记录（逐题回答与汇总）。
+ * @throws {Error} 请求失败时 reject。
+ */
+export function createModelTestRun(payload = {}, config = {}) {
+  return request.post(`${BASE}/model-tests/runs`, payload, config)
+}
+
+/**
+ * 分页查询模型测试台运行历史。
+ *
+ * @param {{ page?: number, pageSize?: number }} [params] 分页参数。
+ * @param {Record<string, unknown>} [config] 请求配置。
+ * @returns {Promise<Record<string, unknown>>} 分页结果。
+ * @throws {Error} 请求失败时 reject。
+ */
+export function fetchModelTestRuns(params = {}, config = {}) {
+  return request.get(`${BASE}/model-tests/runs`, { ...config, params })
+}
+
+/**
+ * 查询单次模型测试台运行详情。
+ *
+ * @param {string} runId 运行 ID。
+ * @param {Record<string, unknown>} [config] 请求配置。
+ * @returns {Promise<Record<string, unknown>>} 运行详情。
+ * @throws {Error} 请求失败时 reject。
+ */
+export function fetchModelTestRunDetail(runId, config = {}) {
+  return request.get(`${BASE}/model-tests/runs/${encodePath(runId)}`, config)
+}
+
+/**
+ * 逐题录入模型测试台得分与备注。
+ *
+ * @param {string} runId 运行 ID。
+ * @param {{ items: Array<{caseId: string, score: number, notes?: string}> }} payload 评分载荷。
+ * @param {Record<string, unknown>} [config] 请求配置。
+ * @returns {Promise<Record<string, unknown>>} 更新后的运行详情。
+ * @throws {Error} 请求失败时 reject。
+ */
+export function scoreModelTestRun(runId, payload, config = {}) {
+  return request.post(`${BASE}/model-tests/runs/${encodePath(runId)}/score`, payload, config)
+}
+
+/**
+ * 获取效果度量（FR-091：引用通过率、转人工率、越权承诺拦截与敏感泄露复扫）。
+ *
+ * @param {Record<string, unknown>} [config] 请求配置。
+ * @returns {Promise<Record<string, unknown>>} 效果指标。
+ * @throws {Error} 请求失败时 reject。
+ */
+export function fetchEffectMetrics(config = {}) {
+  return request.get(`${BASE}/metrics`, config)
+}

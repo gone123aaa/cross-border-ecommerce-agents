@@ -67,3 +67,42 @@ class LocalDraftModelAdapter:
         if not text:
             raise CsModelError("本地推理服务返回空文本")
         return text
+
+    def chat(self, *, messages: list[dict[str, str]], mode: str = "lora") -> str:
+        """按 chat 消息列表调用独立推理服务生成回答（模型测试台使用）。
+
+        Args:
+            messages: system/user/assistant 消息列表。
+            mode: 推理模式（lora 微调 / base 基座）。
+
+        Returns:
+            模型回答文本。
+
+        Raises:
+            CsModelError: 请求超时/连接失败、非 200 状态、非法 JSON 或空文本。
+        """
+        payload: dict[str, object] = {
+            "messages": messages,
+            "mode": mode,
+            "maxNewTokens": _DEFAULT_MAX_NEW_TOKENS,
+        }
+        if self._model_name:
+            payload["model"] = self._model_name
+        try:
+            with httpx.Client(timeout=self._timeout, transport=self._transport) as client:
+                response = client.post(f"{self._base_url}/generate", json=payload)
+        except httpx.HTTPError as exc:
+            raise CsModelError("本地推理服务请求失败或超时") from exc
+        if response.status_code != 200:
+            raise CsModelError(f"本地推理服务返回状态码 {response.status_code}")
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise CsModelError("本地推理服务响应不是合法 JSON") from exc
+        text = ""
+        if isinstance(data, dict):
+            raw = data.get("text") or data.get("answer") or ""
+            text = str(raw).strip()
+        if not text:
+            raise CsModelError("本地推理服务返回空文本")
+        return text

@@ -514,3 +514,68 @@ class CompliancePrecheckResult:
     conclusion_status: str
     conclusion: str
     notes: tuple[str, ...]
+
+
+class CsModelUnavailableError(CsDomainError):
+    """未启用本地模型服务（CS_MODEL_ENABLED/CS_MODEL_BASE_URL 未配置）时运行测试台。"""
+
+
+@dataclass(frozen=True)
+class PrivacyScan:
+    """客户表达中的敏感凭据提供扫描（FR-088/FR-084）。"""
+
+    credentials_offered: bool
+    items: tuple[str, ...] = ()
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class PrivacyViolation:
+    """草稿隐私/权限越界风险：风险代码、命中片段与改写建议。"""
+
+    code: str
+    fragment: str
+    suggestion: str
+
+
+@dataclass(frozen=True)
+class PrivacyCheck:
+    """客服草稿隐私与权限边界检查结论（FR-088）。"""
+
+    passed: bool
+    violations: tuple[PrivacyViolation, ...] = ()
+    message: str = ""
+
+
+MODEL_TEST_SET = "ecommerce_test_18_v3"
+
+
+@dataclass(frozen=True)
+class ModelTestCase:
+    """模型测试台单题：来自本地 18 题 JSON 题库（单轮上下文 + 问题 + 参考回答 + 考察点）。"""
+
+    case_id: str
+    category: str
+    subcategory: str
+    context: str
+    user_question: str
+    reference_answer: str
+    evaluation_points: tuple[str, ...] = ()
+
+    @property
+    def question(self) -> str:
+        """与模型项目评测脚本一致的输入文本：上下文 + 用户问题。"""
+        return f"{self.context}\n用户问题：{self.user_question}"
+
+
+@dataclass(frozen=True)
+class ModelTestRun:
+    """模型测试台运行记录（cs_model_test_runs）：逐题回答与人工评分/备注。"""
+
+    run_id: str
+    model_mode: str
+    test_set: str = MODEL_TEST_SET
+    results_json: str = "{}"
+    summary_json: str = "{}"
+    created_by: str = ""
+    created_at: datetime | None = None

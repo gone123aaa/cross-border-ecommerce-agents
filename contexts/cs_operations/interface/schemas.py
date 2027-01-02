@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -136,6 +137,7 @@ class DraftCreateRequest(BaseModel):
     as_of: date | None = Field(default=None, alias="asOf")
     region: str | None = None
     category: str | None = None
+    language: Literal["zh", "en"] = "zh"
 
     @field_validator("order_no", "customer_expression")
     @classmethod
@@ -311,3 +313,30 @@ class CompliancePrecheckRequest(BaseModel):
         if len(regions) != len(value):
             raise ValueError("salesRegions must not contain blank values")
         return regions
+
+
+class ModelTestRunRequest(BaseModel):
+    """POST /model-tests/runs 请求体（18 题模型测试台）。"""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    model_mode: Literal["lora", "base"] = Field(alias="modelMode")
+    case_ids: list[str] | None = Field(default=None, alias="caseIds", max_length=18)
+
+
+class ModelTestScoreItem(BaseModel):
+    """单题人工评分：得分 0/1 与备注。"""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    case_id: str = Field(alias="caseId", min_length=1, max_length=64)
+    score: int = Field(ge=0, le=1)
+    notes: str = Field(default="", max_length=500)
+
+
+class ModelTestScoreRequest(BaseModel):
+    """POST /model-tests/runs/{runId}/score 请求体。"""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    items: list[ModelTestScoreItem] = Field(min_length=1, max_length=18)

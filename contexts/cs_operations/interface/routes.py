@@ -24,6 +24,8 @@ from contexts.cs_operations.interface.schemas import (
     CompliancePrecheckRequest,
     DraftCreateRequest,
     KnowledgeSearchRequest,
+    ModelTestRunRequest,
+    ModelTestScoreRequest,
     ReturnRateRequest,
     ReturnRootCauseRequest,
     SizingCaseRequest,
@@ -158,6 +160,7 @@ def create_draft(
                 as_of=body.as_of,
                 region=body.region,
                 category=body.category,
+                language=body.language,
             )
         return ok(data)
 
@@ -307,3 +310,96 @@ def delete_analysis(
         if deleted is None:
             raise NotFoundError("分析记录不存在")
         return ok({"deleted": deleted})
+
+@router.get("/metrics")
+def effect_metrics(
+    role: CsRole = _READ,
+    container: CsOperationsContainer = Depends(get_container),
+) -> dict[str, Any]:
+    """效果度量（FR-091）：引用通过率、转人工率、越权承诺拦截与敏感泄露复扫统计。"""
+    with translate_domain_errors():
+        with container.session_factory() as session:
+            service = container.service(session)
+            data = service.effect_metrics(role=role)
+        return ok(data)
+
+
+@router.get("/model-tests/cases")
+def list_model_test_cases(
+    role: CsRole = _READ,
+    container: CsOperationsContainer = Depends(get_container),
+) -> dict[str, Any]:
+    """返回内置 18 题模型测试台题库（只读，不调用模型）。"""
+    with translate_domain_errors():
+        with container.session_factory() as session:
+            service = container.service(session)
+            data = service.list_model_test_cases(role=role)
+        return ok(data)
+
+
+@router.post("/model-tests/runs")
+def create_model_test_run(
+    body: ModelTestRunRequest,
+    role: CsRole = _RUN,
+    container: CsOperationsContainer = Depends(get_container),
+) -> dict[str, Any]:
+    """运行模型测试台（lora/base，每题独立会话；未启用本地模型服务返回 409）。"""
+    with translate_domain_errors():
+        with container.session_factory() as session:
+            service = container.service(session)
+            data = service.run_model_test(
+                model_mode=body.model_mode, role=role, case_ids=body.case_ids
+            )
+        return ok(data)
+
+
+@router.get("/model-tests/runs")
+def list_model_test_runs(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100, alias="pageSize"),
+    role: CsRole = _READ,
+    container: CsOperationsContainer = Depends(get_container),
+) -> dict[str, Any]:
+    """分页查询模型测试台运行历史（按创建时间倒序）。"""
+    with translate_domain_errors():
+        with container.session_factory() as session:
+            service = container.service(session)
+            data = service.list_model_test_runs(role=role, page=page, page_size=page_size)
+        return ok(data)
+
+
+@router.get("/model-tests/runs/{runId}")
+def get_model_test_run(
+    runId: str,
+    role: CsRole = _READ,
+    container: CsOperationsContainer = Depends(get_container),
+) -> dict[str, Any]:
+    """查询单次测试台运行详情（逐题回答、参考回答、考察点与评分）。"""
+    with translate_domain_errors():
+        with container.session_factory() as session:
+            service = container.service(session)
+            data = service.get_model_test_run(runId, role=role)
+        if data is None:
+            raise NotFoundError("测试台运行记录不存在")
+        return ok(data)
+
+
+@router.post("/model-tests/runs/{runId}/score")
+def score_model_test_run(
+    runId: str,
+    body: ModelTestScoreRequest,
+    role: CsRole = _RUN,
+    container: CsOperationsContainer = Depends(get_container),
+) -> dict[str, Any]:
+    """逐题人工录入测试台得分（0/1）与备注并重算汇总。"""
+    with translate_domain_errors():
+        with container.session_factory() as session:
+            service = container.service(session)
+            data = service.score_model_test_run(
+                runId,
+                scores=[(item.case_id, item.score, item.notes) for item in body.items],
+                role=role,
+            )
+        if data is None:
+            raise NotFoundError("测试台运行记录不存在")
+        return ok(data)

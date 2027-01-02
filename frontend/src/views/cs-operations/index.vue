@@ -56,6 +56,16 @@
                 </el-select>
               </div>
             </el-form-item>
+            <el-form-item label="回复语言">
+              <el-select v-model="draftForm.language" placeholder="默认中文">
+                <el-option
+                  v-for="option in CS_TEST_LANGUAGE_OPTIONS"
+                  :key="option.value"
+                  :label="option.label"
+                  :value="option.value"
+                />
+              </el-select>
+            </el-form-item>
             <el-form-item label=" ">
               <el-button v-if="canRun" type="primary" :loading="draftLoading" @click="runDraft">
                 生成草稿与核验
@@ -126,6 +136,23 @@
             <el-table-column prop="message" label="说明" />
           </el-table>
 
+          <el-alert
+            v-if="draftView.privacy.credentialsOffered"
+            type="warning"
+            :closable="false"
+            show-icon
+            class="block-gap"
+            :title="`检测到客户提供敏感凭据（${draftView.privacy.sensitiveItems.join('、')}）`"
+            :description="draftView.privacy.note"
+          />
+          <el-tag
+            :type="draftView.privacy.tagType"
+            effect="light"
+            class="block-gap"
+          >
+            {{ draftView.privacy.label }}
+          </el-tag>
+
           <div class="section-block">
             <h4>3C 安全分流</h4>
             <div class="tag-row">
@@ -173,6 +200,13 @@
               </el-table-column>
               <el-table-column prop="text" label="规则正文" min-width="260" show-overflow-tooltip />
             </el-table>
+            <p v-if="draftView.ruleVersions.length" class="hint">
+              规则版本记录：{{
+                draftView.ruleVersions
+                  .map((item) => `${item.ruleId}@${item.versionText}（${item.sourceText}）`)
+                  .join('；')
+              }}
+            </p>
           </div>
 
           <div class="section-block">
@@ -961,6 +995,162 @@
           </template>
         </el-dialog>
       </el-tab-pane>
+
+      <el-tab-pane label="模型测试台" name="modeltest">
+        <el-card shadow="never" class="card">
+          <template #header>
+            <div class="card-header">
+              <strong>电商智能客服测试台（18 题）</strong>
+              <span class="meta-text">每题独立会话；真实调用独立推理服务前须另行报批；未启用本地模型服务时返回 409</span>
+            </div>
+          </template>
+          <el-form label-width="96px" @submit.prevent>
+            <el-form-item label="模型模式" :error="modelTestErrors.modelMode">
+              <el-select v-model="modelTestForm.modelMode" placeholder="选择模型">
+                <el-option
+                  v-for="option in CS_MODEL_MODE_OPTIONS"
+                  :key="option.value"
+                  :label="option.label"
+                  :value="option.value"
+                />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="测试题目">
+              <el-select v-model="modelTestForm.caseIds" multiple collapse-tags placeholder="留空 = 运行全部 18 题">
+                <el-option
+                  v-for="item in modelTestCases"
+                  :key="item.caseId"
+                  :label="`${item.caseId} · ${item.subcategory}`"
+                  :value="item.caseId"
+                />
+              </el-select>
+            </el-form-item>
+            <el-form-item label=" ">
+              <el-button v-if="canRun" type="primary" :loading="modelTestLoading" @click="runModelTest">
+                运行测试
+              </el-button>
+              <el-button size="small" :loading="modelTestCasesLoading" @click="loadModelTestCases">
+                加载题库（18 题）
+              </el-button>
+              <el-button size="small" :loading="modelTestRunsLoading" @click="loadModelTestRuns">
+                刷新历史
+              </el-button>
+            </el-form-item>
+          </el-form>
+          <el-alert
+            v-if="modelTestMessage"
+            type="info"
+            :closable="false"
+            show-icon
+            :title="modelTestMessage"
+          />
+          <div v-if="modelTestError" class="inline-error" role="alert">
+            <span>测试失败：{{ modelTestError }}</span>
+          </div>
+          <p v-if="modelTestCases.length" class="hint">
+            已加载题库：{{ modelTestCases.length }} 题
+          </p>
+        </el-card>
+
+        <el-card v-if="modelTestRunView" shadow="never" class="card">
+          <template #header>
+            <div class="card-header">
+              <strong>运行结果 · {{ modelTestRunView.modelModeLabel }}</strong>
+              <span class="meta-text">
+                {{ modelTestRunView.summary.summaryText }} · {{ modelTestRunView.createdBy }} ·
+                {{ modelTestRunView.runId }}
+              </span>
+            </div>
+          </template>
+          <el-table :data="modelTestRunView.items" size="small">
+            <el-table-column prop="caseId" label="题号" width="130" />
+            <el-table-column prop="subcategory" label="场景" width="130" />
+            <el-table-column prop="answer" label="模型回答" min-width="220" show-overflow-tooltip />
+            <el-table-column prop="referenceAnswer" label="参考回答" min-width="220" show-overflow-tooltip />
+            <el-table-column prop="evaluationText" label="考察点" min-width="160" show-overflow-tooltip />
+            <el-table-column label="得分（0/1）" width="110">
+              <template #default="{ row }">
+                <el-input v-model="row.score" size="small" placeholder="0/1" />
+              </template>
+            </el-table-column>
+            <el-table-column label="备注" width="150">
+              <template #default="{ row }">
+                <el-input v-model="row.notes" size="small" placeholder="人工备注" />
+              </template>
+            </el-table-column>
+          </el-table>
+          <div class="tag-row top-gap">
+            <el-button
+              v-if="canRun"
+              type="primary"
+              size="small"
+              :loading="modelTestScoring"
+              @click="submitModelTestScores"
+            >
+              保存评分
+            </el-button>
+            <span class="meta-text">按判定标准人工录入每题得分（0/1）与备注；保存后重算汇总（满分 = 题数）</span>
+          </div>
+        </el-card>
+
+        <el-card v-if="modelTestRuns.length" shadow="never" class="card">
+          <template #header>
+            <div class="card-header">
+              <strong>测试台运行历史</strong>
+            </div>
+          </template>
+          <el-table :data="modelTestRuns" size="small">
+            <el-table-column prop="runId" label="运行 ID" min-width="260" show-overflow-tooltip />
+            <el-table-column prop="modelModeLabel" label="模型" width="110" />
+            <el-table-column prop="summaryText" label="汇总" width="200" />
+            <el-table-column prop="createdBy" label="创建人" width="90" />
+            <el-table-column prop="createdAt" label="创建时间" width="200" />
+            <el-table-column label="操作" width="90">
+              <template #default="{ row }">
+                <el-button size="small" link type="primary" @click="openModelTestRun(row)">查看</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-card>
+      </el-tab-pane>
+
+      <el-tab-pane label="效果度量" name="metrics">
+        <el-card shadow="never" class="card">
+          <template #header>
+            <div class="card-header">
+              <strong>效果度量（FR-091）</strong>
+              <span class="meta-text">事实准确=引用支持通过率；安全=越权承诺拦截/隐私越界/敏感数据泄露复扫单独统计</span>
+            </div>
+          </template>
+          <el-button :loading="metricsLoading" @click="loadMetrics">加载效果度量</el-button>
+          <div v-if="metricsError" class="inline-error" role="alert">
+            <span>加载失败：{{ metricsError }}</span>
+          </div>
+          <template v-if="metricsView">
+            <el-descriptions :column="4" border size="small" class="top-gap">
+              <el-descriptions-item
+                v-for="card in metricsView.cards"
+                :key="card.label"
+                :label="card.label"
+              >
+                {{ card.value }}
+              </el-descriptions-item>
+            </el-descriptions>
+            <el-table :data="metricsView.escalationRows" size="small" class="top-gap">
+              <el-table-column prop="label" label="升级分布" width="240" />
+              <el-table-column prop="value" label="数量" />
+            </el-table>
+            <el-table :data="metricsView.modeRows" size="small" class="top-gap">
+              <el-table-column prop="label" label="草稿模式分布" width="240" />
+              <el-table-column prop="value" label="数量" />
+            </el-table>
+            <p class="hint">{{ metricsView.citationDetail }}</p>
+            <ul class="note-list">
+              <li v-for="(note, index) in metricsView.notes" :key="index">{{ note }}</li>
+            </ul>
+          </template>
+        </el-card>
+      </el-tab-pane>
     </el-tabs>
   </div>
 </template>
@@ -974,13 +1164,19 @@ import {
   computeReturnRate,
   createC3Triage,
   createDraft,
+  createModelTestRun,
   deleteCsAnalysis,
   fetchCsAnalyses,
   fetchCsAnalysisDetail,
+  fetchEffectMetrics,
   fetchKnowledgeStatus,
+  fetchModelTestCases,
+  fetchModelTestRunDetail,
+  fetchModelTestRuns,
   fetchRmaDetail,
   fetchRmaRecords,
   runCompliancePrecheck,
+  scoreModelTestRun,
   searchKnowledge,
   summarizeAfterSales
 } from '@/api/csOperations'
@@ -993,6 +1189,7 @@ import {
   CS_DRAFT_DEMO_CASES,
   CS_FEATURE_OPTIONS,
   CS_KNOWLEDGE_DEMO_QUERIES,
+  CS_MODEL_MODE_OPTIONS,
   CS_PRECHECK_DEMO_CASES,
   CS_PRODUCT_CATEGORY_OPTIONS,
   CS_REGION_OPTIONS,
@@ -1000,6 +1197,7 @@ import {
   CS_ROOT_CAUSE_DEMO_CASES,
   CS_SALES_REGION_OPTIONS,
   CS_SIZING_DEMO_CASES,
+  CS_TEST_LANGUAGE_OPTIONS,
   buildAfterSalesRows,
   buildC3Payload,
   buildCsAnalysisListQuery,
@@ -1008,7 +1206,13 @@ import {
   buildDraftView,
   buildKnowledgeHitRows,
   buildKnowledgeSearchPayload,
+  buildEffectMetricsView,
   buildKnowledgeStatusView,
+  buildModelTestCasesRows,
+  buildModelTestRunPayload,
+  buildModelTestRunView,
+  buildModelTestRunsRows,
+  buildModelTestScorePayload,
   buildPrecheckPayload,
   buildPrecheckView,
   buildReturnRatePayload,
@@ -1026,6 +1230,7 @@ import {
   validateC3Form,
   validateDraftForm,
   validateKnowledgeSearchForm,
+  validateModelTestRunForm,
   validatePrecheckForm,
   validateReturnRateForm,
   validateRootCauseForm,
@@ -1038,7 +1243,13 @@ const canDelete = computed(() => canDeleteCsAnalysis(store.role))
 const activeTab = ref('draft')
 
 // ---------- 客服工作台 ----------
-const draftForm = reactive({ orderNo: '', customerExpression: '', region: '', category: '' })
+const draftForm = reactive({
+  orderNo: '',
+  customerExpression: '',
+  region: '',
+  category: '',
+  language: 'zh'
+})
 const draftErrors = ref({})
 const draftLoading = ref(false)
 const draftError = ref('')
@@ -1058,6 +1269,7 @@ function resetDraft() {
   draftForm.customerExpression = ''
   draftForm.region = ''
   draftForm.category = ''
+  draftForm.language = 'zh'
   draftErrors.value = {}
   draftError.value = ''
   draftView.value = null
@@ -1560,6 +1772,119 @@ async function runPrecheck() {
   }
 }
 
+// ---------- P2：模型测试台 ----------
+const modelTestForm = reactive({ modelMode: 'lora', caseIds: [] })
+const modelTestErrors = ref({})
+const modelTestCases = ref([])
+const modelTestCasesLoading = ref(false)
+const modelTestLoading = ref(false)
+const modelTestError = ref('')
+const modelTestMessage = ref('')
+const modelTestRunView = ref(null)
+const modelTestRuns = ref([])
+const modelTestRunsLoading = ref(false)
+const modelTestScoring = ref(false)
+
+async function loadModelTestCases() {
+  modelTestCasesLoading.value = true
+  modelTestError.value = ''
+  try {
+    const data = await fetchModelTestCases()
+    modelTestCases.value = buildModelTestCasesRows(data?.items)
+    modelTestMessage.value = `题库已加载：共 ${data?.total ?? modelTestCases.value.length} 题（${data?.testSet || ''}）`
+  } catch (error) {
+    modelTestCases.value = []
+    modelTestError.value = error?.message || '加载题库失败'
+  } finally {
+    modelTestCasesLoading.value = false
+  }
+}
+
+async function loadModelTestRuns() {
+  modelTestRunsLoading.value = true
+  try {
+    const data = await fetchModelTestRuns({ page: 1, pageSize: 10 })
+    modelTestRuns.value = buildModelTestRunsRows(data?.items)
+  } catch (error) {
+    modelTestRuns.value = []
+    modelTestError.value = error?.message || '加载测试台历史失败'
+  } finally {
+    modelTestRunsLoading.value = false
+  }
+}
+
+async function runModelTest() {
+  const errors = validateModelTestRunForm(modelTestForm)
+  modelTestErrors.value = errors
+  if (Object.keys(errors).length) return
+  modelTestLoading.value = true
+  modelTestError.value = ''
+  modelTestMessage.value = ''
+  try {
+    const data = await createModelTestRun(buildModelTestRunPayload(modelTestForm))
+    modelTestRunView.value = buildModelTestRunView(data)
+    ElMessage.success('测试台运行完成并保存记录')
+    await loadModelTestRuns()
+  } catch (error) {
+    modelTestRunView.value = null
+    modelTestError.value = error?.message || '运行测试台失败'
+  } finally {
+    modelTestLoading.value = false
+  }
+}
+
+async function openModelTestRun(row) {
+  try {
+    const data = await fetchModelTestRunDetail(row.runId)
+    modelTestRunView.value = buildModelTestRunView(data)
+  } catch (error) {
+    ElMessage.error(error?.message || '加载测试台详情失败')
+  }
+}
+
+async function submitModelTestScores() {
+  if (!modelTestRunView.value) return
+  const { entries, errors } = buildModelTestScorePayload(modelTestRunView.value.items)
+  if (errors.length) {
+    ElMessage.error(errors[0])
+    return
+  }
+  if (!entries.length) {
+    ElMessage.warning('请先录入至少一道题的得分（0 或 1）')
+    return
+  }
+  modelTestScoring.value = true
+  try {
+    const data = await scoreModelTestRun(modelTestRunView.value.runId, { items: entries })
+    modelTestRunView.value = buildModelTestRunView(data)
+    ElMessage.success('评分已保存')
+    await loadModelTestRuns()
+  } catch (error) {
+    ElMessage.error(error?.message || '保存评分失败')
+  } finally {
+    modelTestScoring.value = false
+  }
+}
+
+// ---------- P2：效果度量 ----------
+const metricsLoading = ref(false)
+const metricsError = ref('')
+const metricsView = ref(null)
+
+async function loadMetrics() {
+  metricsLoading.value = true
+  metricsError.value = ''
+  try {
+    const data = await fetchEffectMetrics()
+    metricsView.value = buildEffectMetricsView(data)
+  } catch (error) {
+    metricsView.value = null
+    metricsError.value = error?.message || '加载效果度量失败'
+  } finally {
+    metricsLoading.value = false
+  }
+}
+
 watch(activeTab, (tab) => {
   if (tab === 'aftersales') {
     if (!rmaRows.value.length) loadRma()
@@ -1567,6 +1892,11 @@ watch(activeTab, (tab) => {
     loadKnowledgeStatus()
   } else if (tab === 'history') {
     loadHistory()
+  } else if (tab === 'modeltest') {
+    if (!modelTestCases.value.length) loadModelTestCases()
+    loadModelTestRuns()
+  } else if (tab === 'metrics') {
+    loadMetrics()
   }
 })
 

@@ -12,6 +12,8 @@ from contexts.cs_operations.domain.models import (
     AfterSalesFacts,
     AnalysisRecord,
     KnowledgeRule,
+    ModelTestCase,
+    ModelTestRun,
     OrderFacts,
     ReturnRateSample,
     RmaRecord,
@@ -19,12 +21,16 @@ from contexts.cs_operations.domain.models import (
 from contexts.cs_operations.infrastructure.local_seed import (
     demo_after_sales_facts,
     demo_knowledge_rules,
+    demo_model_test_cases,
     demo_orders,
     demo_return_samples,
     demo_rma_records,
 )
 from shared.infrastructure.db.base import utcnow
-from shared.infrastructure.db.models.cs_operations import CsAnalysisModel
+from shared.infrastructure.db.models.cs_operations import (
+    CsAnalysisModel,
+    CsModelTestRunModel,
+)
 
 
 class LocalKnowledgeRuleRepository:
@@ -75,6 +81,10 @@ class LocalCsDemoDataRepository:
     def get_after_sales_facts(self) -> AfterSalesFacts:
         """返回售后四数字演示来源事实。"""
         return self._after_sales
+
+    def list_model_test_cases(self) -> list[ModelTestCase]:
+        """返回 18 题模型测试台题库（本地 JSON 只读种子）。"""
+        return list(demo_model_test_cases())
 
 
 def _as_utc(value: datetime | None) -> datetime | None:
@@ -168,3 +178,70 @@ class SqlCsAnalysisRepository:
         self._session.delete(row)
         _commit(self._session)
         return True
+
+    def list_all_analyses(self) -> list[AnalysisRecord]:
+        """返回全部快照（按创建时间升序，供效果度量统计）。"""
+        rows = self._session.scalars(
+            select(CsAnalysisModel).order_by(
+                CsAnalysisModel.created_at.asc(), CsAnalysisModel.id.asc()
+            )
+        ).all()
+        return [_analysis_to_domain(row) for row in rows]
+
+
+def _model_test_run_to_domain(row: CsModelTestRunModel) -> ModelTestRun:
+    """把模型测试台运行 ORM 行还原为领域对象。"""
+    return ModelTestRun(
+        run_id=row.id,
+        model_mode=row.model_mode,
+        test_set=row.test_set,
+        results_json=row.results_json,
+        summary_json=row.summary_json,
+        created_by=row.created_by,
+        created_at=_as_utc(row.created_at),
+    )
+
+
+class SqlCsModelTestRunRepository:
+    """模型测试台运行记录仓储（cs_model_test_runs）。"""
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def save_run(self, run: ModelTestRun) -> ModelTestRun:
+        """新增或覆盖保存运行记录（保留原 created_at），返回持久化结果。"""
+        row = self._session.get(CsModelTestRunModel, run.run_id)
+        if row is None:
+            row = CsModelTestRunModel(
+                id=run.run_id,
+                created_at=run.created_at or utcnow(),
+            )
+            self._session.add(row)
+        row.model_mode = run.model_mode
+        row.test_set = run.test_set
+        row.results_json = run.results_json
+        row.summary_json = run.summary_json
+        row.created_by = run.created_by
+        _commit(self._session)
+        self._session.refresh(row)
+        return _model_test_run_to_domain(row)
+
+    def get_run(self, run_id: str) -> ModelTestRun | None:
+        """按 ID 查询运行记录，不存在返回 None。"""
+        row = self._session.get(CsModelTestRunModel, run_id)
+        return _model_test_run_to_domain(row) if row is not None else None
+
+    def list_runs(
+        self, *, page: int = 1, page_size: int = 20
+    ) -> tuple[list[ModelTestRun], int]:
+        """按创建时间倒序分页返回运行记录与总数。"""
+        total = int(
+            self._session.scalar(select(func.count()).select_from(CsModelTestRunModel)) or 0
+        )
+        rows = self._session.scalars(
+            select(CsModelTestRunModel)
+            .order_by(CsModelTestRunModel.created_at.desc(), CsModelTestRunModel.id.desc())
+            .offset(max(0, (page - 1) * page_size))
+            .limit(page_size)
+        ).all()
+        return [_model_test_run_to_domain(row) for row in rows], total

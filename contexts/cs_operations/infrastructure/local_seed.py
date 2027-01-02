@@ -5,13 +5,16 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
+from pathlib import Path
 
 from contexts.cs_operations.domain.models import (
     AfterSalesFacts,
     AfterSalesSourceFact,
     CustomerProfile,
     KnowledgeRule,
+    ModelTestCase,
     OrderFacts,
     ReturnRateSample,
     RmaRecord,
@@ -656,3 +659,32 @@ def demo_after_sales_facts() -> AfterSalesFacts:
         refund_amount=AfterSalesSourceFact(189000, "资金退款流水"),
         closed_tickets=AfterSalesSourceFact(7, "客服工单状态"),
     )
+
+
+def demo_model_test_cases() -> tuple[ModelTestCase, ...]:
+    """读取本地 18 题模型测试台题库（model_test_18.json）。
+
+    Returns:
+        18 个 ModelTestCase（顺序与 JSON 一致）。
+
+    Raises:
+        ValueError: 题库文件内容不是列表。
+    """
+    path = Path(__file__).with_name("model_test_18.json")
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, list):
+        raise ValueError("model_test_18.json must contain a list")
+    cases: list[ModelTestCase] = []
+    for item in data:
+        cases.append(
+            ModelTestCase(
+                case_id=str(item.get("test_id", "")),
+                category=str(item.get("category", "")),
+                subcategory=str(item.get("subcategory", "")),
+                context=str(item.get("context", "")),
+                user_question=str(item.get("user_question", "")),
+                reference_answer=str(item.get("reference_answer", "")),
+                evaluation_points=tuple(str(point) for point in item.get("evaluation_points", [])),
+            )
+        )
+    return tuple(cases)

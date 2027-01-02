@@ -25,6 +25,7 @@ from contexts.cs_operations.infrastructure.repositories import (
     LocalCsDemoDataRepository,
     LocalKnowledgeRuleRepository,
     SqlCsAnalysisRepository,
+    SqlCsModelTestRunRepository,
 )
 from shared.infrastructure.db.session import create_db_engine, create_session_factory
 
@@ -70,6 +71,7 @@ def _service(session: Session, **kwargs: object) -> CsOperationsService:
         rules=LocalKnowledgeRuleRepository(),
         demo=LocalCsDemoDataRepository(),
         analyses=SqlCsAnalysisRepository(session),
+        model_tests=SqlCsModelTestRunRepository(session),
         **kwargs,
     )
 

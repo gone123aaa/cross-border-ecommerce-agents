@@ -10,6 +10,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from contexts.cs_operations.application.service import CsOperationsService
 from contexts.cs_operations.domain.models import (
+    CsModelError,
+    CsModelUnavailableError,
     CsNotFoundError,
     CsPermission,
     CsPermissionDenied,
@@ -26,9 +28,11 @@ from contexts.cs_operations.infrastructure.repositories import (
     LocalCsDemoDataRepository,
     LocalKnowledgeRuleRepository,
     SqlCsAnalysisRepository,
+    SqlCsModelTestRunRepository,
 )
 from shared.common.exception.base import (
     BadRequestError,
+    ConflictError,
     ForbiddenError,
     InternalError,
     NotFoundError,
@@ -86,6 +90,7 @@ class CsOperationsContainer:
             rules=self._rules,
             demo=self._demo,
             analyses=SqlCsAnalysisRepository(session),
+            model_tests=SqlCsModelTestRunRepository(session),
             model=model,
             model_name=self._settings.cs_model_name if model is not None else "",
         )
@@ -162,5 +167,9 @@ def translate_domain_errors() -> Iterator[None]:
         ) from exc
     except CsNotFoundError as exc:
         raise NotFoundError(str(exc)) from exc
+    except CsModelUnavailableError as exc:
+        raise ConflictError(str(exc)) from exc
+    except CsModelError as exc:
+        raise InternalError("本地推理服务异常") from exc
     except ValueError as exc:
         raise BadRequestError(str(exc)) from exc

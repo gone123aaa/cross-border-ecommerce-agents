@@ -7,10 +7,20 @@ import {
   CS_COMPLIANCE_STATUS_LABELS,
   CS_DRAFT_DEMO_CASES,
   CS_KNOWLEDGE_DEMO_QUERIES,
+  CS_MODEL_MODE_OPTIONS,
   CS_PRECHECK_DEMO_CASES,
   CS_RETURN_RATE_DEMO_CASES,
   CS_ROOT_CAUSE_DEMO_CASES,
   CS_SIZING_DEMO_CASES,
+  CS_TEST_LANGUAGE_OPTIONS,
+  buildEffectMetricsView,
+  buildModelTestCasesRows,
+  buildModelTestRunPayload,
+  buildModelTestRunView,
+  buildModelTestRunsRows,
+  buildModelTestScorePayload,
+  validateModelTestRunForm,
+  validateScoreItem,
   buildAfterSalesRows,
   buildC3Payload,
   buildCitationRows,
@@ -611,4 +621,148 @@ test('P1 合规预审：校验、载荷与视图', () => {
   assert.equal(view.salesRegionsText, 'US、EU')
   assert.equal(view.confirmer, '合规负责人（planner）')
   assert.ok(view.notes.length)
+})
+
+
+test('P2 草稿语言、隐私与规则版本视图', () => {
+  assert.deepEqual(CS_TEST_LANGUAGE_OPTIONS.map((item) => item.value), ['zh', 'en'])
+  const payload = buildDraftPayload({
+    orderNo: 'ORD-2026-0001',
+    customerExpression: 'T20 耳机能戴着游泳吗？',
+    language: 'en'
+  })
+  assert.equal(payload.language, 'en')
+  assert.equal('language' in buildDraftPayload({ orderNo: 'x', customerExpression: 'y' }), false)
+
+  const view = buildDraftView({
+    language: 'en',
+    privacy: {
+      passed: true,
+      credentialsOffered: true,
+      sensitiveItems: ['验证码'],
+      note: '请勿向客服提供验证码',
+      violations: []
+    },
+    ruleVersions: [
+      { ruleId: 't20_waterproof', version: 'v1', source: 'product_t20.md', section: '1.1', sha256: 'abcdef1234567890' }
+    ],
+    orderFacts: {},
+    c3Triage: {},
+    injection: {},
+    commitment: {},
+    draft: { text: 'Hello', mode: 'deterministic' }
+  })
+  assert.equal(view.language, 'en')
+  assert.equal(view.privacy.credentialsOffered, true)
+  assert.equal(view.privacy.passed, true)
+  assert.equal(view.privacy.label, '隐私与权限边界通过')
+  assert.equal(view.privacy.sensitiveItems[0], '验证码')
+  assert.equal(view.ruleVersions[0].versionText, 'v1')
+  assert.equal(view.ruleVersions[0].sourceText, 'product_t20.md §1.1')
+  assert.equal(view.ruleVersions[0].sha256Short, 'abcdef123456')
+})
+
+test('P2 测试台：模式表单、载荷、题库与运行视图', () => {
+  assert.deepEqual(CS_MODEL_MODE_OPTIONS.map((item) => item.value), ['lora', 'base'])
+  assert.deepEqual(validateModelTestRunForm({ modelMode: '' }), { modelMode: '请选择模型模式' })
+  assert.deepEqual(validateModelTestRunForm({ modelMode: 'lora' }), {})
+  assert.deepEqual(buildModelTestRunPayload({ modelMode: 'lora', caseIds: ['PRODUCT_001'] }), {
+    modelMode: 'lora',
+    caseIds: ['PRODUCT_001']
+  })
+  assert.deepEqual(buildModelTestRunPayload({ modelMode: 'base', caseIds: [] }), { modelMode: 'base' })
+
+  const cases = buildModelTestCasesRows([
+    {
+      caseId: 'PRODUCT_001',
+      category: '商品咨询',
+      subcategory: '商品参数咨询',
+      question: '上下文\n用户问题：能连两台电脑吗',
+      referenceAnswer: '参考回答',
+      evaluationPoints: ['能否准确回答', '是否补充说明']
+    }
+  ])
+  assert.equal(cases[0].caseId, 'PRODUCT_001')
+  assert.equal(cases[0].evaluationText, '能否准确回答；是否补充说明')
+
+  const run = buildModelTestRunView({
+    runId: 'run-1',
+    modelMode: 'lora',
+    createdBy: 'buyer',
+    summary: { caseCount: 2, scoredCases: 1, totalScore: 1, maxScore: 2, passedCases: 1 },
+    items: [
+      {
+        caseId: 'PRODUCT_001',
+        subcategory: '商品参数咨询',
+        question: 'q',
+        answer: 'a',
+        referenceAnswer: 'r',
+        evaluationPoints: ['p1'],
+        score: 1,
+        notes: '准确'
+      },
+      { caseId: 'PRODUCT_002', answer: 'b', score: 0, notes: '' }
+    ]
+  })
+  assert.equal(run.modelModeLabel, 'LoRA 微调')
+  assert.ok(run.summary.summaryText.includes('已评分 1/2 题'))
+  assert.equal(run.items[0].score, '1')
+  assert.equal(run.items[1].score, '0')
+
+  assert.equal(validateScoreItem('0'), '')
+  assert.equal(validateScoreItem('1'), '')
+  assert.equal(validateScoreItem(''), '')
+  assert.ok(validateScoreItem('2'))
+  assert.ok(validateScoreItem('0.5'))
+
+  const scorePayload = buildModelTestScorePayload(run.items)
+  assert.deepEqual(scorePayload.errors, [])
+  assert.deepEqual(scorePayload.entries, [
+    { caseId: 'PRODUCT_001', score: 1, notes: '准确' },
+    { caseId: 'PRODUCT_002', score: 0, notes: '' }
+  ])
+  assert.deepEqual(buildModelTestScorePayload([{ caseId: 'X', score: '', notes: '' }]).entries, [])
+  assert.ok(buildModelTestScorePayload([{ caseId: 'X', score: '3', notes: '' }]).errors.length)
+
+  const rows = buildModelTestRunsRows([
+    {
+      runId: 'run-1',
+      modelMode: 'base',
+      createdBy: 'planner',
+      createdAt: '2027-01-01T00:00:00',
+      summary: { totalScore: 1, maxScore: 2, scoredCases: 2, caseCount: 2 }
+    }
+  ])
+  assert.equal(rows[0].modelModeLabel, '基座（base）')
+  assert.ok(rows[0].summaryText.includes('1/2 分'))
+})
+
+test('P2 效果度量视图', () => {
+  const view = buildEffectMetricsView({
+    totalSnapshots: 4,
+    draftCount: 3,
+    citationChecks: 2,
+    citationSupported: 1,
+    citationPassRate: '0.5',
+    escalationCounts: { none: 1, manual_review: 1, product_safety: 1 },
+    manualReviewRate: '0.3333',
+    overclaimInterceptedCount: 2,
+    privacyViolationCount: 0,
+    sensitiveLeakCount: 0,
+    draftByMode: { deterministic: 2, llm: 1 },
+    manualEditRate: null,
+    notes: ['人工修改比例与处理时长需人工反馈记录']
+  })
+  const byLabel = Object.fromEntries(view.cards.map((item) => [item.label, item.value]))
+  assert.equal(byLabel['快照总数'], 4)
+  assert.equal(byLabel['引用通过率'], '50.00%')
+  assert.equal(byLabel['转人工率'], '33.33%')
+  assert.equal(byLabel['越权承诺拦截'], 2)
+  assert.equal(byLabel['人工修改比例'], '未采集')
+  assert.equal(view.escalationRows[2].value, 1)
+  assert.equal(view.modeRows[1].value, 1)
+  assert.ok(view.citationDetail.includes('1/2'))
+  assert.ok(view.notes.length)
+  const empty = buildEffectMetricsView({})
+  assert.equal(empty.cards.find((item) => item.label === '引用通过率').value, '—（无样本）')
 })

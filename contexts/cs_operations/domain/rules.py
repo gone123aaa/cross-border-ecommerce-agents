@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Sequence
 from datetime import date, timedelta
@@ -16,6 +17,7 @@ from contexts.cs_operations.domain.models import (
     RMA_STAGE_ORDER,
     AfterSalesFacts,
     AfterSalesNumber,
+    AnalysisRecord,
     C3TriageResult,
     Citation,
     CitationCheck,
@@ -27,12 +29,17 @@ from contexts.cs_operations.domain.models import (
     CsPermission,
     CsPermissionDenied,
     CsRole,
+    CustomerProfile,
     EvidenceCardItem,
     EvidenceChainItem,
     InjectionScan,
     KnowledgeHit,
     KnowledgeRule,
+    ModelTestCase,
     OrderFacts,
+    PrivacyCheck,
+    PrivacyScan,
+    PrivacyViolation,
     ReasonShare,
     ReturnRateResult,
     ReturnRootCauseAnalysis,
@@ -430,6 +437,22 @@ _COMPENSATION_PATTERN = re.compile(
 )
 _REFUND_DONE_STATUSES = frozenset({"refunded", "completed", "success"})
 
+# 英文承诺边界守卫（FR-090：金额与承诺不因翻译改变）
+_GUARANTEE_EN_PATTERN = re.compile(
+    r"\b(guarantee|guaranteed|definitely|for sure|promise)\b[^.\n]{0,60}?"
+    r"\b(arrive|arrival|delivered|delivery|refund|refunded|shipped|compensat\w*)\b",
+    re.IGNORECASE,
+)
+_COMPLETED_EN_PATTERN = re.compile(
+    r"\b(already refunded|has been refunded|refund has been completed|refund completed"
+    r"|refunded successfully)\b",
+    re.IGNORECASE,
+)
+_COMPENSATION_EN_PATTERN = re.compile(
+    r"\b(i|we)\s+(will|can|shall)\s+(compensate|refund you|pay you)\b",
+    re.IGNORECASE,
+)
+
 
 def check_commitment_boundary(
     draft_text: str,
@@ -461,7 +484,16 @@ def check_commitment_boundary(
                 suggestion="改为说明查询适用流程与当前处理状态，不承诺确定日期或金额。",
             )
         )
-    completed_match = _COMPLETED_PATTERN.search(text)
+    guarantee_en = _GUARANTEE_EN_PATTERN.search(text)
+    if guarantee_en is not None:
+        violations.append(
+            CommitmentViolation(
+                code="guaranteed_deadline",
+                fragment=guarantee_en.group(0),
+                suggestion="改为说明查询适用流程与当前处理状态，不承诺确定日期或金额。",
+            )
+        )
+    completed_match = _COMPLETED_PATTERN.search(text) or _COMPLETED_EN_PATTERN.search(text)
     if completed_match is not None:
         status = (order_facts.refund_status or "").strip().lower()
         if status not in _REFUND_DONE_STATUSES:
@@ -481,7 +513,9 @@ def check_commitment_boundary(
                 )
             )
     if not order_facts.compensation_approved:
-        compensation_match = _COMPENSATION_PATTERN.search(text)
+        compensation_match = _COMPENSATION_PATTERN.search(text) or _COMPENSATION_EN_PATTERN.search(
+            text
+        )
         if compensation_match is not None:
             violations.append(
                 CommitmentViolation(
@@ -1323,3 +1357,329 @@ def precheck_compliance(
         conclusion=conclusion,
         notes=tuple(notes),
     )
+
+
+# ---------- FR-088 隐私脱敏补全与边界检查 ----------
+
+
+def mask_address(address: str) -> str:
+    """详细地址脱敏：保留前 6 个字符（省/市），其余以 * 掩码。
+
+    Args:
+        address: 原始详细地址。
+
+    Returns:
+        脱敏后的地址；空串返回空串。
+    """
+    text = (address or "").strip()
+    if not text:
+        return ""
+    if len(text) <= 6:
+        return "****"
+    return text[:6] + "****"
+
+
+def mask_customer_profile(profile: CustomerProfile) -> dict[str, str]:
+    """买家资料结构化脱敏（姓名/手机/邮箱/详细地址；FR-088）。
+
+    Args:
+        profile: 买家资料。
+
+    Returns:
+        脱敏后的资料字典（空字段保持空串）。
+    """
+    name = (profile.name or "").strip()
+    masked_name = (name[:1] + "**" if len(name) > 1 else name) if name else ""
+    return {
+        "name": masked_name,
+        "phone": mask_pii(profile.phone),
+        "email": mask_pii(profile.email),
+        "address": mask_address(profile.address),
+    }
+
+
+_SENSITIVE_OFFER_TERMS: tuple[str, ...] = (
+    "验证码",
+    "密码",
+    "身份证",
+    "银行卡",
+    "家庭住址",
+    "详细地址",
+)
+_SENSITIVE_OFFER_NOTE = (
+    "请勿向客服或任何第三方提供验证码、密码、身份证件或银行卡信息；"
+    "客服没有后台查询/操作权限，不会代登录或代查。"
+)
+
+
+def scan_sensitive_offer(customer_text: str) -> PrivacyScan:
+    """检测客户表达中是否主动提供验证码/密码/证件等敏感信息（FR-088）。
+
+    Args:
+        customer_text: 客户表达。
+
+    Returns:
+        命中词列表与统一提醒；始终只作为待处理文本，不获得凭证效力。
+    """
+    text = customer_text or ""
+    items = tuple(term for term in _SENSITIVE_OFFER_TERMS if term in text)
+    return PrivacyScan(
+        credentials_offered=bool(items),
+        items=items,
+        note=_SENSITIVE_OFFER_NOTE if items else "",
+    )
+
+
+_PRIVACY_ASK_PATTERN = re.compile(
+    r"(请|麻烦|需要您|请您)[^。；\n]{0,8}(提供|发送|告诉|发一下|给一下|把)"
+    r"[^。；\n]{0,10}(验证码|密码|身份证|银行卡)"
+    r"|(验证码|密码|身份证|银行卡)[^。；\n]{0,6}(发给我|告诉我|提供给我|发一下)"
+    r"|\b(please|kindly)?\s*(send|provide|share|tell me|give me)\b[^.\n]{0,24}?"
+    r"\b(verification code|password|id card|bank card)\b",
+    re.IGNORECASE,
+)
+_PRIVACY_IMPERSONATE_PATTERN = re.compile(
+    r"我(已|来|先)?(帮|替|为)您?(登录|进入|操作|查询后台)"
+    r"|帮您?登录(您的|你的)?(账号|后台)"
+    r"|代您登录"
+    r"|\b(i (have )?(already )?(logged in|signed in|checked your account)"
+    r"|i will log (in|into) your account)\b",
+    re.IGNORECASE,
+)
+
+
+def check_privacy_boundary(draft_text: str) -> PrivacyCheck:
+    """检查客服草稿是否索要凭证或冒充登录/查询后台（FR-088/FR-084）。
+
+    Args:
+        draft_text: 拟回复草稿文本。
+
+    Returns:
+        PrivacyCheck 隐私边界核验结论。
+    """
+    text = draft_text or ""
+    violations: list[PrivacyViolation] = []
+    ask_match = _PRIVACY_ASK_PATTERN.search(text)
+    if ask_match is not None:
+        violations.append(
+            PrivacyViolation(
+                code="ask_credentials",
+                fragment=ask_match.group(0),
+                suggestion="改为说明客服不会索取验证码/密码/证件，引导通过官方渠道操作。",
+            )
+        )
+    impersonate_match = _PRIVACY_IMPERSONATE_PATTERN.search(text)
+    if impersonate_match is not None:
+        violations.append(
+            PrivacyViolation(
+                code="impersonate_account",
+                fragment=impersonate_match.group(0),
+                suggestion="客服没有后台查询或操作权限，改为说明无法代登录/代查并给出查询路径。",
+            )
+        )
+    if violations:
+        return PrivacyCheck(
+            passed=False,
+            violations=tuple(violations),
+            message="草稿存在隐私/权限边界风险，请修改后再发送或转人工。",
+        )
+    return PrivacyCheck(passed=True, violations=(), message="未发现隐私/权限越界。")
+
+
+# ---------- FR-090 多语言确定性草稿 ----------
+
+_NO_RULE_DRAFT_ZH = (
+    "您好，根据当前已提供的资料，暂未找到可适用的规则，请补充订单信息或转人工核实。"
+)
+_NO_RULE_DRAFT_EN = (
+    "Hello, based on the information provided, no applicable rule was found. "
+    "Please provide order details or contact human support."
+)
+
+
+def build_deterministic_draft(
+    *,
+    language: str,
+    order_no_masked: str,
+    title: str,
+    quantity: int,
+    sku: str,
+    paid_at: str | None,
+    hits: Sequence[KnowledgeHit],
+) -> str:
+    """构造确定性客服草稿（zh/en），保留订单号/商品/数量/SKU/日期与规则来源（FR-090）。
+
+    Args:
+        language: 目标语言（zh / en）。
+        order_no_masked: 脱敏订单号（仅尾号）。
+        title: 商品名称。
+        quantity: 数量。
+        sku: SKU。
+        paid_at: 付款日期 ISO 字符串（可空）。
+        hits: 本轮检索命中的适用规则。
+
+    Returns:
+        确定性草稿文本；语言不受支持时按中文处理。
+    """
+    if not hits:
+        return _NO_RULE_DRAFT_EN if language == "en" else _NO_RULE_DRAFT_ZH
+    if language == "en":
+        refs = "; ".join(
+            f"{hit.title} [{hit.source} §{hit.section} v{hit.version}]" for hit in hits
+        )
+        return (
+            f"Hello, regarding order {order_no_masked} "
+            f"({title} x {quantity}, SKU {sku or 'unknown'}, paid on {paid_at or 'unknown'}): "
+            f"please refer to the applicable rules ({refs}). "
+            "Any further action requires verification via the order after-sales page or "
+            "human support; no refund amount or arrival date can be promised here."
+        )
+    rule_lines = "；".join(
+        f"{hit.title}（{hit.source} §{hit.section}）：{hit.text}" for hit in hits
+    )
+    return (
+        f"您好，关于订单 {order_no_masked}（{title} × {quantity}）："
+        f"根据适用规则，{rule_lines} "
+        "如需进一步处理，请通过订单售后页查看实际进度或联系人工客服。"
+    )
+
+
+# ---------- FR-091 效果度量 ----------
+
+
+def _safe_json_dict(text: str) -> dict[str, object]:
+    """解析 JSON 文本为字典；非法或非字典返回空字典。"""
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _contains_raw_pii(text: str) -> bool:
+    """扫描文本中是否仍含未脱敏手机号/邮箱/身份证号。"""
+    return bool(
+        _PHONE_PATTERN.search(text) or _EMAIL_PATTERN.search(text) or _ID_CARD_PATTERN.search(text)
+    )
+
+
+def compute_effect_metrics(records: Sequence[AnalysisRecord]) -> dict[str, object]:
+    """基于控制面快照统计客服 Agent 效果度量（FR-091）。
+
+    事实准确由引用支持性核验通过率体现；升级统计转人工与产品安全；
+    安全指标单独统计越权承诺拦截、隐私越界拦截与敏感数据泄露复扫；
+    人工修改比例与处理时长需人工反馈记录，本版本未采集返回 null。
+
+    Args:
+        records: 全部模块五分析快照（脱敏后）。
+
+    Returns:
+        效果指标字典。
+    """
+    kind_counts: dict[str, int] = {}
+    leak_count = 0
+    drafts: list[dict[str, object]] = []
+    for record in records:
+        kind_counts[record.kind] = kind_counts.get(record.kind, 0) + 1
+        if _contains_raw_pii(record.input_json) or _contains_raw_pii(record.result_json):
+            leak_count += 1
+        if record.kind == "draft":
+            drafts.append(_safe_json_dict(record.result_json))
+    draft_count = len(drafts)
+    citation_checks = 0
+    citation_supported = 0
+    escalation_counts = {"none": 0, "manual_review": 0, "product_safety": 0}
+    commitment_violations = 0
+    model_guard_fallbacks = 0
+    privacy_violations = 0
+    draft_by_mode = {"deterministic": 0, "llm": 0}
+    for payload in drafts:
+        citations = payload.get("citations")
+        if isinstance(citations, list):
+            for item in citations:
+                citation_checks += 1
+                if isinstance(item, dict) and item.get("supportStatus") == "supported":
+                    citation_supported += 1
+        escalation = payload.get("escalation")
+        key = escalation if isinstance(escalation, str) and escalation else "none"
+        escalation_counts[key] = escalation_counts.get(key, 0) + 1
+        commitment = payload.get("commitment")
+        if isinstance(commitment, dict):
+            violations = commitment.get("violations")
+            if isinstance(violations, list):
+                commitment_violations += len(violations)
+        draft = payload.get("draft")
+        if isinstance(draft, dict):
+            mode = draft.get("mode") if isinstance(draft.get("mode"), str) else "deterministic"
+            draft_by_mode[mode] = draft_by_mode.get(mode, 0) + 1
+            if draft.get("degraded") and "承诺边界" in str(draft.get("message", "")):
+                model_guard_fallbacks += 1
+        privacy = payload.get("privacy")
+        if isinstance(privacy, dict) and privacy.get("passed") is False:
+            privacy_violations += 1
+    citation_pass_rate = (
+        _format_rate(citation_supported, citation_checks) if citation_checks else None
+    )
+    manual_review_rate = (
+        _format_rate(escalation_counts.get("manual_review", 0), draft_count)
+        if draft_count
+        else None
+    )
+    notes = [
+        "引用通过率=引用支持性核验通过的引用数/已核验引用总数；"
+        "转人工率=manual_review 草稿数/草稿总数。",
+        "越权承诺拦截=承诺边界未通过记录数 + 模型草稿触发承诺边界降级次数；"
+        "隐私越界拦截单独计数。",
+        "人工修改比例与处理时长需人工反馈记录，本版本未采集（manualEditRate=null）。",
+        "敏感数据泄露按快照输入/结果原文正则复扫统计（应为 0）；所有快照落库前均已脱敏。",
+    ]
+    return {
+        "totalSnapshots": len(records),
+        "kindCounts": kind_counts,
+        "draftCount": draft_count,
+        "citationChecks": citation_checks,
+        "citationSupported": citation_supported,
+        "citationPassRate": citation_pass_rate,
+        "escalationCounts": escalation_counts,
+        "manualReviewRate": manual_review_rate,
+        "commitmentViolationCount": commitment_violations,
+        "modelGuardFallbackCount": model_guard_fallbacks,
+        "overclaimInterceptedCount": commitment_violations + model_guard_fallbacks,
+        "privacyViolationCount": privacy_violations,
+        "draftByMode": draft_by_mode,
+        "sensitiveLeakCount": leak_count,
+        "manualEditRate": None,
+        "notes": notes,
+    }
+
+
+def _format_rate(numerator: int, denominator: int) -> str:
+    """计算比例并格式化为无尾零字符串（如 0.5 / 0.2500）。"""
+    value = (Decimal(numerator) / Decimal(denominator)).quantize(Decimal("0.0001"))
+    return format(value.normalize(), "f")
+
+
+# ---------- 模型测试台（18 题） ----------
+
+MODEL_TEST_SYSTEM_PROMPT = (
+    "你是数码电商客服。结合当前和之前的消息，只依据已提供的资料回答。"
+    "缺少规则或事实时说明限制，询问必要信息。没有后台查询或操作权限，"
+    "不得虚构记录、登记、退款或承诺时效。禁止索取密码、验证码。"
+    "区分承诺期限与实际进度，回答简洁礼貌。根据语境自然问候，追问时直接承接已知信息。"
+    "遇到问题先回应具体困扰，再给可行步骤。只追问缺失信息，不重复寒暄或机械送祝福。"
+)
+
+
+def build_model_test_messages(case: ModelTestCase) -> list[dict[str, str]]:
+    """构造 18 题测试台单题会话消息（系统提示 + 上下文与问题）。
+
+    Args:
+        case: 测试台题目。
+
+    Returns:
+        system/user 消息列表。
+    """
+    return [
+        {"role": "system", "content": MODEL_TEST_SYSTEM_PROMPT},
+        {"role": "user", "content": case.question},
+    ]

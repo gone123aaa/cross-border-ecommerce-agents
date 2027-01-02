@@ -93,6 +93,12 @@ FROZEN_ROUTES = {
     ("post", "/api/v1/cs-operations/returns/root-cause"),
     ("post", "/api/v1/cs-operations/sizing/case"),
     ("post", "/api/v1/cs-operations/compliance/precheck"),
+    ("get", "/api/v1/cs-operations/metrics"),
+    ("get", "/api/v1/cs-operations/model-tests/cases"),
+    ("post", "/api/v1/cs-operations/model-tests/runs"),
+    ("get", "/api/v1/cs-operations/model-tests/runs"),
+    ("get", "/api/v1/cs-operations/model-tests/runs/{runId}"),
+    ("post", "/api/v1/cs-operations/model-tests/runs/{runId}/score"),
 }
 
 _HTTP_METHODS = {"get", "post", "put", "patch", "delete"}
